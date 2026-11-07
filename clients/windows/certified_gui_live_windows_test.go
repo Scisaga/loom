@@ -33,12 +33,14 @@ func TestWindowsCertifiedGUIRuntimeLive(t *testing.T) {
 		t.Skip("requires an isolated live fixture and an interactive Windows desktop")
 	}
 	var fixture struct {
-		Root     string `json:"root"`
-		Target   string `json:"target"`
-		Resume   bool   `json:"resume"`
-		Capture  string `json:"capture,omitempty"`
-		Services bool   `json:"services,omitempty"`
-		FirstHop bool   `json:"first_hop,omitempty"`
+		Root         string `json:"root"`
+		Target       string `json:"target"`
+		Resume       bool   `json:"resume"`
+		Capture      string `json:"capture,omitempty"`
+		Services     bool   `json:"services,omitempty"`
+		FirstHop     bool   `json:"first_hop,omitempty"`
+		Deployed     bool   `json:"deployed,omitempty"`
+		TargetSHA256 string `json:"target_sha256,omitempty"`
 	}
 	body, err := os.ReadFile(input)
 	if err != nil || json.Unmarshal(body, &fixture) != nil || !filepath.IsAbs(fixture.Root) {
@@ -158,7 +160,7 @@ func TestWindowsCertifiedGUIRuntimeLive(t *testing.T) {
 	store := load()
 	publicHash := sha256.Sum256([]byte(store.PublicKey()))
 	identity := hex.EncodeToString(publicHash[:])
-	if fixture.Resume && !fixture.FirstHop && len(store.LKG().View.PolicyIDs) != 0 {
+	if fixture.Resume && !fixture.FirstHop && !fixture.Deployed && len(store.LKG().View.PolicyIDs) != 0 {
 		t.Fatal("restart restored the withdrawn authorization")
 	}
 	mark("joined", map[string]any{"device_id": store.LKG().View.DeviceID, "public_key_hash": identity, "resume": fixture.Resume})
@@ -171,6 +173,29 @@ func TestWindowsCertifiedGUIRuntimeLive(t *testing.T) {
 		rows := app.skin.lastPaths
 		if len(rows) != len(current.Selections)+len(current.BlockedScopes) {
 			return false
+		}
+		if fixture.Deployed {
+			for _, selection := range current.Selections {
+				found := false
+				for _, route := range testDeviceExecution(load().LKG().View).Routes {
+					if route.ID == selection.CandidateID && route.PolicyID == selection.PolicyID && route.FinalExit == selection.FinalExit {
+						found = true
+					}
+				}
+				if !found {
+					return false
+				}
+				visible := false
+				for _, row := range rows {
+					if row.Service == selection.Scope && row.Candidate == selection.CandidateID {
+						visible = true
+					}
+				}
+				if !visible {
+					return false
+				}
+			}
+			return true
 		}
 		state, health := "available", "可用"
 		if fixture.FirstHop {
@@ -265,7 +290,7 @@ func TestWindowsCertifiedGUIRuntimeLive(t *testing.T) {
 			if current.ViewDigest != s.LKG().ViewDigest || len(current.Selections) != count || len(s.LKG().View.PolicyIDs) != count || !pathsReported(current) {
 				return false
 			}
-			if authorized && current.Selections[0].FinalExit != "demo-exit" {
+			if authorized && !fixture.Deployed && current.Selections[0].FinalExit != "demo-exit" {
 				t.Fatal("GUI connected through a different final exit")
 			}
 			status = current
@@ -275,8 +300,16 @@ func TestWindowsCertifiedGUIRuntimeLive(t *testing.T) {
 	}
 	business := func() error {
 		proxy, _ := url.Parse("http://127.0.0.1:1080")
+		serverName := "demo.example"
+		if fixture.Deployed {
+			target, err := url.Parse(fixture.Target)
+			if err != nil || target.Scheme != "https" || len(fixture.TargetSHA256) != 64 {
+				return fmt.Errorf("invalid deployed HTTPS fixture")
+			}
+			serverName = target.Hostname()
+		}
 		transport := &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true,
-			TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "demo.example", MinVersion: tls.VersionTLS12}}
+			TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: serverName, MinVersion: tls.VersionTLS12}}
 		if edition == editionPortableTUN {
 			transport.Proxy = nil
 		}
@@ -287,11 +320,30 @@ func TestWindowsCertifiedGUIRuntimeLive(t *testing.T) {
 			return err
 		}
 		defer response.Body.Close()
-		body, err := io.ReadAll(io.LimitReader(response.Body, 1024))
-		if err != nil || response.StatusCode != http.StatusOK || string(body) != "demo-windows-business" {
+		body, err := io.ReadAll(io.LimitReader(response.Body, (2<<20)+1))
+		valid := string(body) == "demo-windows-business"
+		if fixture.Deployed {
+			digest := sha256.Sum256(body)
+			valid = len(body) > 0 && len(body) <= 2<<20 && hex.EncodeToString(digest[:]) == fixture.TargetSHA256 && (response.ContentLength < 0 || response.ContentLength == int64(len(body)))
+			if valid {
+				mark("deployed-business", map[string]any{"target": fixture.Target, "response_bytes": len(body), "sha256": hex.EncodeToString(digest[:]), "tls_hostname_verified": true, "capture": fixture.Capture})
+			}
+		}
+		if err != nil || response.StatusCode != http.StatusOK || !valid {
 			return fmt.Errorf("fixture HTTPS response mismatch")
 		}
 		return nil
+	}
+	if fixture.Deployed {
+		status := readback(true)
+		wait("deployed nodes deliver complete ordinary HTTPS", func() bool { return business() == nil })
+		mark("deployed-runtime", status)
+		captureProfileGUITestWindow(t, app, filepath.Join(evidence, "deployed-connected.png"))
+		signal("finish")
+		procSendMessage.Call(app.controls.primaryButton, 0x00F5, 0, 0)
+		wait("normal deployed disconnect", func() bool { return app.snapshot().state == guiStopped })
+		mark("deployed-stopped", app.snapshot().state)
+		return
 	}
 	if fixture.FirstHop {
 		wait("first-hop fallback delivers real HTTPS", func() bool { return business() == nil })

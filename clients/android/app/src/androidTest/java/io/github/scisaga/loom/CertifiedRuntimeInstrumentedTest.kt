@@ -31,9 +31,11 @@ import io.github.scisaga.loom.vpn.LoomVpnService
 import io.github.scisaga.loom.vpn.VpnConnectionPreference
 import io.github.scisaga.loom.vpn.VpnRuntime
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
 import java.net.InetAddress
 import java.net.Socket
+import java.net.URL
 import java.math.BigInteger
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -42,6 +44,7 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLSocket
+import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.TrustManagerFactory
 import org.json.JSONObject
 import org.json.JSONArray
@@ -77,7 +80,8 @@ class CertifiedRuntimeInstrumentedTest {
     fun formalJoinVpnAndWithdrawal() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val args = InstrumentationRegistry.getArguments()
-        assumeTrue("requires the isolated demo control fixture", args.getString("demoFixture") == "true")
+        assumeTrue("requires an owned live control fixture", args.getString("demoFixture") == "true")
+        val deployed = args.getString("demoDeployed") == "true"
         val device = UiDevice.getInstance(instrumentation)
         assertEquals("1", device.executeShellCommand("getprop ro.kernel.qemu").trim())
         val context = instrumentation.targetContext
@@ -167,8 +171,16 @@ class CertifiedRuntimeInstrumentedTest {
                 .put("public_key_sha256", publicHash).put("platform", state.getString("platform"))
                 .put("authenticated_latch", true).put("high_water", state.getJSONArray("high_water"))
                 .put("report_sequence", state.getString("report_sequence"))
+            if (deployed) {
+                val paths = JSONArray()
+                routing.status(profileID).value.currentPaths.forEach { path ->
+                    paths.put(JSONObject().put("scope", path.service).put("candidate", path.candidate)
+                        .put("final_exit", path.finalExit).put("chain", JSONArray(path.serverChain)).put("state", path.state))
+                }
+                value.put("actual_paths", paths)
+            }
             if (resume) {
-                val previous = JSONObject(File(directory, "demo-revoked.json").readText())
+                val previous = JSONObject(File(directory, if (deployed) "demo-deployed-before-restart.json" else "demo-revoked.json").readText())
                 for (field in listOf("profile_id", "public_key_sha256", "platform", "authenticated_latch")) {
                     assertEquals("upgrade must preserve the accepted demo identity: $field", previous.get(field), value.get(field))
                 }
@@ -210,6 +222,32 @@ class CertifiedRuntimeInstrumentedTest {
             awaitConnected()
         }
         fun business(): Boolean = runCatching {
+            if (deployed) {
+                val connection = URL(fixture.getString("target_url")).openConnection() as HttpsURLConnection
+                connection.connectTimeout = 5_000
+                connection.readTimeout = 10_000
+                connection.instanceFollowRedirects = false
+                try {
+                    val bytes = connection.inputStream.use { input ->
+                        val output = ByteArrayOutputStream()
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                            check(output.size() <= 2 * 1024 * 1024) { "HTTPS fixture response exceeded its bound" }
+                        }
+                        output.toByteArray()
+                    }
+                    val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                    val valid = connection.responseCode == 200 && bytes.isNotEmpty() && hash == fixture.getString("target_sha256") &&
+                        (connection.contentLengthLong < 0 || connection.contentLengthLong == bytes.size.toLong())
+                    if (valid) File(directory, "demo-deployed-business.json").writeText(JSONObject()
+                        .put("target", fixture.getString("target_url")).put("response_bytes", bytes.size).put("sha256", hash)
+                        .put("tls_hostname_verified", true).put("ordinary_vpn_socket", true).toString())
+                    return@runCatching valid
+                } finally { connection.disconnect() }
+            }
             Socket().use { socket ->
                 socket.connect(InetSocketAddress(fixture.getString("target_ip"), fixture.getInt("target_port")), 3_000)
                 socket.soTimeout = 3_000
@@ -271,6 +309,20 @@ class CertifiedRuntimeInstrumentedTest {
         }
         await("private join or protected restart must restore the certified profile") { enrollment.status(profileID).value.phase == EnrollmentPhase.READY }
         connect()
+        if (deployed) {
+            require(!independentServices)
+            await("deployed runtime must confirm the authorized Scope") { routing.status(profileID).value.currentPaths.size == 1 }
+            await("deployed nodes must deliver complete ordinary HTTPS") { business() }
+            kotlinx.coroutines.runBlocking { HealthReporter(context, profileID).send() }
+            mark("demo-deployed-connected.json")
+            await("controller must verify the deployed signed report", 120) { File(directory, "demo-deployed-finish").isFile }
+            click("connection-toggle")
+            await("normal disconnect must release deployed VPN") { VpnRuntime.status.value.phase == ConnectionPhase.DISCONNECTED }
+            kotlinx.coroutines.runBlocking { HealthReporter(context, profileID).send() }
+            mark("demo-deployed-stopped.json", connected = false)
+            await("controller must verify deployed stopped report", 120) { File(directory, "demo-deployed-stopped").isFile }
+            return
+        }
         website()
         if (args.getString("demoDNSRepair") == "true") {
             require(independentServices)

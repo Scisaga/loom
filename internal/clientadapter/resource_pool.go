@@ -328,6 +328,15 @@ type resourceReadback struct {
 	DescribedOutbounds     map[string]string `json:"described_outbounds"`
 	Forwarding             map[string]string `json:"forwarding"`
 	WireGuard              bool              `json:"wireguard"`
+	Physical               *resourcePhysical `json:"physical,omitempty"`
+}
+
+// Physical readings are optional local diagnostics, never application or
+// reachability proofs. nil maps/items mean unavailable, whereas an actual zero
+// remains zero. Counter history must not stand in for these live-object counts.
+type resourcePhysical struct {
+	WireGuardPeers    map[string]*int `json:"wireguard_peers"`
+	Hysteria2Sessions map[string]*int `json:"hysteria2_sessions"`
 }
 
 func decodeResourceReadback(body []byte) (resourceReadback, error) {
@@ -353,6 +362,15 @@ func decodeResourceReadback(body []byte) (resourceReadback, error) {
 	for scope, revision := range value.AuthorizationRevisions {
 		if scope == "" || !validSnapshotRevision(revision) {
 			return value, errors.New("invalid native resource authorization revision")
+		}
+	}
+	if value.Physical != nil {
+		for _, counts := range []map[string]*int{value.Physical.WireGuardPeers, value.Physical.Hysteria2Sessions} {
+			for tag, count := range counts {
+				if tag == "" || count != nil && *count < 0 {
+					return value, errors.New("invalid native physical resource count")
+				}
+			}
 		}
 	}
 	return value, nil

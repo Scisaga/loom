@@ -172,32 +172,30 @@ func rebuildReportMeasurements(ctx context.Context, tx *bolt.Tx, keys map[report
 	if _, err := parent.CreateBucket(reportMeasurementBucket); err != nil {
 		return err
 	}
-	codec := newContractCodec()
-	return tx.Bucket(observationBucket).ForEach(func(location, raw []byte) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		report, _, err := verifyStoredReportOriginal(raw, location, keys, codec)
-		if err != nil {
-			return err
-		}
-		return indexReportMeasurements(tx, location, report)
-	})
+	locations, err := collectReportMeasurementLocations(ctx, tx, keys, true)
+	if err != nil {
+		return err
+	}
+	return writeReportMeasurementLocations(ctx, tx, locations)
 }
 
-func verifyReportMeasurements(ctx context.Context, tx *bolt.Tx, keys map[reportOwner]string) error {
-	parent := tx.Bucket(reportIndexBucket)
-	if parent == nil || parent.Bucket(reportMeasurementBucket) == nil || parent.Bucket(reportMeasurementBucket).Sequence() != 0 {
-		return errors.New("measurement locations are unavailable")
-	}
-	index := parent.Bucket(reportMeasurementBucket)
+func collectReportMeasurementLocations(ctx context.Context, tx *bolt.Tx, keys map[reportOwner]string, verify bool) (map[string][]byte, error) {
 	expected := map[string][]byte{}
 	codec := newContractCodec()
-	if err := tx.Bucket(observationBucket).ForEach(func(key, raw []byte) error {
+	err := tx.Bucket(observationBucket).ForEach(func(key, raw []byte) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		report, _, err := verifyStoredReportOriginal(raw, key, keys, codec)
+		var report DeviceReport
+		var err error
+		if verify {
+			report, _, err = verifyStoredReportOriginal(raw, key, keys, codec)
+		} else {
+			err = decodeStoredReportWithCodec(raw, &report, codec)
+			if err == nil && !bytes.Equal(referenceOf(report).key(ReleaseDigest(raw)), key) {
+				err = errors.New("measurement index original differs from its storage key")
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -212,7 +210,56 @@ func verifyReportMeasurements(ctx context.Context, tx *bolt.Tx, keys map[reportO
 			}
 		}
 		return nil
-	}); err != nil {
+	})
+	return expected, err
+}
+
+// A fresh bbolt bucket splits its leaf only at commit. Inserting random sample
+// hashes into that growing leaf repeatedly shifts all later entries. Collapse
+// duplicate references first, then append in key order within the same atomic
+// transaction; originals and the canonical index meaning remain unchanged.
+func writeReportMeasurementLocations(ctx context.Context, tx *bolt.Tx, locations map[string][]byte) error {
+	index := tx.Bucket(reportIndexBucket).Bucket(reportMeasurementBucket)
+	return putReportMeasurementLocations(ctx, index, locations)
+}
+
+func putReportMeasurementLocations(ctx context.Context, index *bolt.Bucket, locations map[string][]byte) error {
+	if index == nil || index.Sequence() != 0 {
+		return errors.New("measurement locations are missing or have an independent sequence")
+	}
+	keys := make([]string, 0, len(locations))
+	for key := range locations {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		value := locations[key]
+		if previous := index.Get([]byte(key)); previous != nil {
+			if len(previous) < 4 {
+				return errors.New("measurement original location is truncated")
+			}
+			if bytes.Compare(previous, value) <= 0 {
+				continue
+			}
+		}
+		if err := index.Put([]byte(key), value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func verifyReportMeasurements(ctx context.Context, tx *bolt.Tx, keys map[reportOwner]string) error {
+	parent := tx.Bucket(reportIndexBucket)
+	if parent == nil || parent.Bucket(reportMeasurementBucket) == nil || parent.Bucket(reportMeasurementBucket).Sequence() != 0 {
+		return errors.New("measurement locations are unavailable")
+	}
+	index := parent.Bucket(reportMeasurementBucket)
+	expected, err := collectReportMeasurementLocations(ctx, tx, keys, true)
+	if err != nil {
 		return err
 	}
 	if err := index.ForEach(func(location, value []byte) error {
@@ -231,36 +278,6 @@ func verifyReportMeasurements(ctx context.Context, tx *bolt.Tx, keys map[reportO
 		return errors.New("measurement originals are missing from the index")
 	}
 	return nil
-}
-
-func ensureReportMeasurementIndex(ctx context.Context, tx *bolt.Tx) error {
-	parent := tx.Bucket(reportIndexBucket)
-	if parent == nil {
-		return errors.New("report index is missing")
-	}
-	if child := parent.Bucket(reportMeasurementBucket); child != nil {
-		if child.Sequence() != 0 {
-			return errors.New("measurement locations have an independent sequence")
-		}
-		return nil
-	}
-	if _, err := parent.CreateBucket(reportMeasurementBucket); err != nil {
-		return err
-	}
-	codec := newContractCodec()
-	return tx.Bucket(observationBucket).ForEach(func(key, raw []byte) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		var report DeviceReport
-		if err := decodeStoredReportWithCodec(raw, &report, codec); err != nil {
-			return err
-		}
-		if !bytes.Equal(referenceOf(report).key(ReleaseDigest(raw)), key) {
-			return errors.New("measurement index original differs from its storage key")
-		}
-		return indexReportMeasurements(tx, key, report)
-	})
 }
 
 // latestMeasurements reads exact specifications across reports. The highest

@@ -8,6 +8,8 @@ import io.github.scisaga.loom.enrollment.ManagedProfileStore
 import io.github.scisaga.loom.profiles.ProfileCatalog
 import io.github.scisaga.loom.vpn.ConnectionPhase
 import io.github.scisaga.loom.vpn.VpnRuntime
+import io.github.scisaga.loomcore.Loomcore
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -38,6 +40,53 @@ import kotlin.concurrent.thread
 /** Uses an already joined, disconnected profile; never replaces its identity. */
 @RunWith(AndroidJUnit4::class)
 class SelectorOperationInstrumentedTest {
+    @Test
+    fun startupPolicyChoiceConfirmsSuccessorBeforeCancelledServerReadIsReleased() = runBlocking {
+        val joined = joinedProfile()
+        val policies = JSONArray(joined.profile.policyCatalog).let { values ->
+            (0 until values.length()).map(values::getJSONObject).filter { policy ->
+                JSONArray(joined.profile.serviceCatalog).let { services ->
+                    (0 until services.length()).map(services::getJSONObject).any {
+                        it.getString("id") == policy.getString("service_id") && it.getString("kind") == "internet"
+                    }
+                }
+            }
+        }
+        val originalPolicy = JSONObject(Loomcore.androidPreference(joined.original).decodeToString()).optString("policy_id")
+        val replacement = policies.firstOrNull { it.getString("id") != originalPolicy &&
+            policies.any { original -> original.getString("id") == originalPolicy &&
+                original.getString("service_id") == it.getString("service_id") } }
+        assumeTrue("requires two authorized Internet Policies of one Service", replacement != null)
+        val next = checkNotNull(replacement)
+        SelectorServer(joined.profile).use { server ->
+            val blocked = server.blockNextRead(holdAfterClose = true)
+            val applying = async { runCatching { joined.routing.applyToRunning(joined.id, joined.profile) } }
+            try {
+                await(blocked.entered, "startup did not reach its real loopback GET")
+                joined.routing.select(joined.id, next.getString("service_id"), next.getString("id"))
+                await(blocked.closed, "new Policy did not cancel the startup socket before the old server completed")
+                assertTrue(withTimeout(2_000) { applying.await() }.exceptionOrNull() is SelectionSuperseded)
+                withTimeout(10_000) {
+                    while (joined.routing.status(joined.id).value.let { it.busy || !it.running } ||
+                        JSONArray(joined.reportCurrent().selections.decodeToString()).length() == 0) delay(10)
+                }
+                assertEquals("old server must still be held after successor complete CAS/readback", 1L, blocked.release.count)
+                assertEquals(next.getString("id"), JSONObject(Loomcore.androidPreference(checkNotNull(joined.identity.state()))
+                    .decodeToString()).getString("policy_id"))
+                blocked.release.countDown()
+                server.assertHealthy()
+            } finally {
+                blocked.release.countDown()
+                joined.routing.tunnelStopped(joined.id)
+                applying.cancel()
+                joined.identity.updateState { state -> Loomcore.chooseAndroidPolicy(state, originalPolicy) }
+                val restored = checkNotNull(joined.identity.state())
+                Loomcore.checkAndroidDeviceStateAdvance(restored, joined.original)
+                assertTrue(Loomcore.androidPreference(joined.original).contentEquals(Loomcore.androidPreference(restored)))
+            }
+        }
+    }
+
     @Test
     fun blockedNativeReadDoesNotHoldReportOrStopAndCannotCommitAfterStop() = runBlocking {
         val joined = joinedProfile()
@@ -144,6 +193,7 @@ class SelectorOperationInstrumentedTest {
         val routing: RouteManager,
     ) {
         suspend fun report(): RuntimeReportData = routing.reportData(id, original, profile.viewDigest, profile.viewDigest, profile.viewDigest)
+        suspend fun reportCurrent(): RuntimeReportData = routing.reportData(id, checkNotNull(identity.state()), profile.viewDigest, profile.viewDigest, profile.viewDigest)
 
         fun assertIdentityPreserved() {
             assertTrue("selector operation changed protected identity", original.contentEquals(identity.state()))
@@ -154,9 +204,10 @@ class SelectorOperationInstrumentedTest {
         assertTrue(message, latch.await(2, TimeUnit.SECONDS))
     }
 
-    private class BlockedRead {
+    private class BlockedRead(val holdAfterClose: Boolean = false) {
         val entered = CountDownLatch(1)
         val closed = CountDownLatch(1)
+        val release = CountDownLatch(1)
     }
 
     /** Local contract fixture only; it does not execute or attest a transport. */
@@ -183,19 +234,27 @@ class SelectorOperationInstrumentedTest {
         @Volatile private var stopping = false
         @Volatile private var active: Socket? = null
         private val failure = AtomicReference<Throwable?>()
+        private val handlers = java.util.concurrent.CopyOnWriteArrayList<Thread>()
+        private val sockets = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
+        private val gates = java.util.concurrent.CopyOnWriteArrayList<BlockedRead>()
         private val worker = thread(isDaemon = true, name = "demo-selector-loopback") {
             try {
-                while (!stopping) server.accept().use { socket ->
-                    active = socket
-                    try { serve(socket) } finally { active = null }
+                while (!stopping) {
+                    val socket = server.accept()
+                    sockets += socket
+                    handlers += thread(isDaemon = true) {
+                        try { socket.use { serve(it) } }
+                        catch (error: Throwable) { if (!stopping) failure.compareAndSet(null, error) }
+                        finally { sockets -= socket }
+                    }
                 }
             } catch (error: Throwable) {
                 if (!stopping) failure.compareAndSet(null, error)
             }
         }
 
-        fun blockNextRead(): BlockedRead = synchronized(lock) {
-            BlockedRead().also { check(blocked == null); blocked = it }
+        fun blockNextRead(holdAfterClose: Boolean = false): BlockedRead = synchronized(lock) {
+            BlockedRead(holdAfterClose).also { check(blocked == null); blocked = it; gates += it }
         }
 
         fun rejectAll() = synchronized(lock) {
@@ -272,6 +331,7 @@ class SelectorOperationInstrumentedTest {
                         // A reset also proves the client closed this real FD.
                     }
                     gate.closed.countDown()
+                    if (gate.holdAfterClose) check(gate.release.await(15, TimeUnit.SECONDS)) { "old server read was never released" }
                     return
                 }
                 val response = synchronized(lock) {
@@ -429,8 +489,11 @@ class SelectorOperationInstrumentedTest {
         override fun close() {
             stopping = true
             active?.close()
+            gates.forEach { it.release.countDown() }
+            sockets.forEach { it.close() }
             server.close()
             worker.join(2_000)
+            handlers.forEach { it.join(2_000); check(!it.isAlive) { "loopback handler did not stop" } }
             check(!worker.isAlive) { "loopback contract server did not stop" }
             assertHealthy()
         }

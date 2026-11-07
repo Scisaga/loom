@@ -152,9 +152,19 @@
  	return conn, nil
  }
  
-@@ -290,7 +361,12 @@
+@@ -289,8 +360,22 @@
+ 	return clientPacketConn, nil
  }
  
++// ActiveSessionCount observes only the currently published QUIC session. It
++// does not offer, authenticate, retain or close a connection.
++func (c *Client) ActiveSessionCount() int {
++	if current := c.conn.Load(); current != nil && current.active() {
++		return 1
++	}
++	return 0
++}
++
  func (c *Client) CloseWithError(err error) error {
 -	conn := c.conn
 +	c.connStateAccess.Lock()
@@ -166,7 +176,7 @@
  	if conn != nil {
  		conn.closeWithError(err)
  	}
-@@ -363,6 +439,7 @@
+@@ -363,6 +448,7 @@
  
  func (c *clientConn) Write(p []byte) (n int, err error) {
  	if !c.requestWritten {
@@ -174,7 +184,7 @@
  		buffer := protocol.WriteTCPRequest(c.destination.String(), p)
  		defer buffer.Release()
  		_, err = c.Stream.Write(buffer.Bytes())
-@@ -388,3 +465,13 @@
+@@ -388,3 +474,13 @@
  	c.Stream.CancelRead(0)
  	return c.Stream.Close()
  }
@@ -450,7 +460,7 @@
 +}
 --- /dev/null
 +++ b/.loom-sing-quic/hysteria2/execution_confirm_test.go
-@@ -0,0 +1,433 @@
+@@ -0,0 +1,455 @@
 +package hysteria2
 +
 +import (
@@ -882,6 +892,28 @@
 +			}
 +			<-done
 +		})
++	}
++}
++
++func TestPhysicalSessionCountDoesNotOfferOrRetainConnection(t *testing.T) {
++	client := &Client{ctx: context.Background(), connAccess: make(chan struct{}, 1)}
++	if client.ActiveSessionCount() != 0 || client.conn.Load() != nil || len(client.connAccess) != 0 {
++		t.Fatal("physical read created a session")
++	}
++	ctx, cancel := context.WithCancel(context.Background())
++	raw := &offerRawCloser{}
++	conn := &clientQUICConnection{quicConn: &offerQUICConnection{ctx: ctx, cancel: cancel}, rawConn: raw, connDone: make(chan struct{})}
++	client.conn.Store(conn)
++	if client.ActiveSessionCount() != 1 || client.conn.Load() != conn || raw.closed.Load() {
++		t.Fatal("physical read changed the published session")
++	}
++	cancel()
++	if client.ActiveSessionCount() != 0 || client.conn.Load() != conn || raw.closed.Load() {
++		t.Fatal("inactive session was counted or a read performed cleanup")
++	}
++	client.CloseWithError(errors.New("demo normal cleanup"))
++	if client.ActiveSessionCount() != 0 || !raw.closed.Load() {
++		t.Fatal("closed session remained active")
 +	}
 +}
 --- a/.loom-sing-quic/hysteria2/internal/protocol/proxy.go
@@ -7824,7 +7856,7 @@
 +}
 --- /dev/null
 +++ b/common/sourcepool/pool.go
-@@ -0,0 +1,933 @@
+@@ -0,0 +1,939 @@
 +package sourcepool
 +
 +import (
@@ -7888,6 +7920,8 @@
 +	generation      uint64
 +	closed          bool
 +	preparing       sync.WaitGroup
++	closingPhysical int    // diagnostic only: detached objects still completing Close
++	physicalChanges uint64 // diagnostic only: detect a Close crossing a physical sample
 +	closing         sync.WaitGroup
 +	closeError      error
 +	dirty           bool
@@ -8547,6 +8581,8 @@
 +	}
 +	value.closed = true
 +	delete(p.retired, value)
++	p.closingPhysical++
++	p.physicalChanges++
 +	p.closing.Add(1)
 +	go func() {
 +		defer p.closing.Done()
@@ -8554,6 +8590,8 @@
 +		err := closeEntry(value)
 +		p.mu.Lock()
 +		p.closeError = errors.Join(p.closeError, err)
++		p.closingPhysical--
++		p.physicalChanges++
 +		p.mu.Unlock()
 +	}()
 +}
@@ -12367,7 +12405,7 @@
 +}
 --- /dev/null
 +++ b/experimental/clashapi/resources.go
-@@ -0,0 +1,371 @@
+@@ -0,0 +1,376 @@
 +package clashapi
 +
 +import (
@@ -12416,6 +12454,7 @@
 +	DescribedOutbounds     map[string]string `json:"described_outbounds"`
 +	Forwarding             map[string]string `json:"forwarding"`
 +	WireGuard              bool              `json:"wireguard"`
++	Physical               physicalResources `json:"physical"`
 +}
 +
 +type resourceAuthorization struct {
@@ -12506,6 +12545,10 @@
 +	}
 +	s.resources.mu.Unlock()
 +	reply.WireGuard = s.resourcePool.WireGuard()
++	reply.Physical = physicalResources{WireGuardPeers: map[string]*int{}, Hysteria2Sessions: s.resourcePool.Hysteria2SessionCounts()}
++	if s.endpoint != nil {
++		reply.Physical.WireGuardPeers = physicalWireGuardPeers(s.endpoint.Endpoints())
++	}
 +	return reply
 +}
 +
@@ -12741,7 +12784,7 @@
 +}
 --- /dev/null
 +++ b/experimental/clashapi/resources_test.go
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,132 @@
 +package clashapi
 +
 +import (
@@ -12793,6 +12836,9 @@
 +		return value
 +	}
 +	initial := read()
++	if initial.Physical.WireGuardPeers == nil || len(initial.Physical.WireGuardPeers) != 0 || initial.Physical.Hysteria2Sessions == nil || len(initial.Physical.Hysteria2Sessions) != 0 {
++		t.Fatal("empty physical snapshot not returned along the formal HTTP read")
++	}
 +	desired := option.RuntimeResources{ExpectedRevision: initial.Revision, AuthorizationRevisions: map[string]string{}, Forwarding: map[string]option.ExecutionHopOptions{}, Outbounds: []option.Outbound{poolSender("demo-a", poolDigest("a"), "demo-coordinate")}}
 +	put := func() resourceReply {
 +		t.Helper()
@@ -19218,7 +19264,7 @@
  }
  
  func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.Hysteria2OutboundOptions) (adapter.Outbound, error) {
-@@ -83,17 +87,32 @@
+@@ -83,17 +87,34 @@
  	if err != nil {
  		return nil, err
  	}
@@ -19240,6 +19286,8 @@
  }
 +
 +func (h *Outbound) OutboundAuthenticationDigest() string { return h.authenticationDigest }
++
++func (h *Outbound) RuntimeHysteria2SessionCount() int { return h.client.ActiveSessionCount() }
  
  func (h *Outbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
  	switch N.NetworkName(network) {
@@ -19256,7 +19304,7 @@
  		return h.client.DialConn(ctx, destination)
  	case N.NetworkUDP:
  		conn, err := h.ListenPacket(ctx, destination)
-@@ -108,6 +127,24 @@
+@@ -108,6 +129,24 @@
  
  func (h *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
  	h.logger.InfoContext(ctx, "outbound packet connection to ", destination)
@@ -19281,7 +19329,7 @@
  	return h.client.ListenPacket(ctx)
  }
  
-@@ -118,3 +155,7 @@
+@@ -118,3 +157,7 @@
  func (h *Outbound) Close() error {
  	return h.client.CloseWithError(os.ErrClosed)
  }
@@ -26886,5 +26934,195 @@
 +				}
 +			}
 +		})
++	}
++}
+--- /dev/null
++++ b/common/sourcepool/physical.go
+@@ -0,0 +1,56 @@
++package sourcepool
++
++import C "github.com/sagernet/sing-box/constant"
++
++// Hysteria2SessionCounts samples actual senders, including detached objects
++// still leased by legal old flows. nil means that closure/publication crossed
++// this read. It never creates or borrows a sender, and does not claim that a
++// session is reachable. A nil item means that this object has no physical reader.
++func (p *Pool) Hysteria2SessionCounts() map[string]*int {
++	p.mu.Lock()
++	if p.closed || p.closingPhysical != 0 {
++		p.mu.Unlock()
++		return nil
++	}
++	generation, changes := p.generation, p.physicalChanges
++	entries := map[*entry]bool{}
++	for _, value := range p.active {
++		entries[value] = true
++	}
++	for value := range p.retired {
++		entries[value] = true
++	}
++	p.mu.Unlock()
++	result := map[string]*int{}
++	for value := range entries {
++		outbound := value.registration.Outbound
++		if outbound.Type() != C.TypeHysteria2 {
++			continue
++		}
++		tag := outbound.Tag()
++		reader, ok := outbound.(interface{ RuntimeHysteria2SessionCount() int })
++		if !ok {
++			result[tag] = nil
++			continue
++		}
++		count := reader.RuntimeHysteria2SessionCount()
++		if count < 0 {
++			result[tag] = nil
++			continue
++		}
++		previous, exists := result[tag]
++		if exists && previous == nil {
++			continue
++		}
++		if previous != nil {
++			count += *previous
++		}
++		result[tag] = &count
++	}
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	if p.closed || p.closingPhysical != 0 || p.generation != generation || p.physicalChanges != changes {
++		return nil
++	}
++	return result
++}
+--- /dev/null
++++ b/common/sourcepool/physical_test.go
+@@ -0,0 +1,65 @@
++package sourcepool_test
++
++import (
++	"context"
++	"net"
++	"testing"
++	"time"
++)
++
++func (v *transport) RuntimeHysteria2SessionCount() int {
++	if v.closed.Load() != 0 {
++		return 0
++	}
++	return 1
++}
++
++func awaitPhysicalSessions(t *testing.T, f *fixture, tag string, want int) {
++	t.Helper()
++	deadline := time.Now().Add(2 * time.Second)
++	for time.Now().Before(deadline) {
++		counts := f.pool.Hysteria2SessionCounts()
++		if counts != nil {
++			count, present := counts[tag]
++			if want == 0 && !present || count != nil && *count == want {
++				return
++			}
++		}
++		time.Sleep(time.Millisecond)
++	}
++	t.Fatal("physical sender session count did not converge", want)
++}
++
++func TestPhysicalSessionReadDoesNotWarmOrPinAndIncludesRetiredLease(t *testing.T) {
++	f := newFixture(t)
++	commit(t, f.pool, sender("demo-a", "old"), sender("demo-unused", "echo"))
++	if counts := f.pool.Hysteria2SessionCounts(); counts == nil || len(counts) != 0 || len(f.pool.Actual()) != 0 {
++		t.Fatal("a physical read warmed a description or invented sessions")
++	}
++	first, err := f.pool.Acquire(context.Background(), "demo-a")
++	if err != nil {
++		t.Fatal(err)
++	}
++	left, right := net.Pipe()
++	defer right.Close()
++	old, err := first.BindConn(left)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer old.Close()
++	first.Release()
++	awaitPhysicalSessions(t, f, "demo-a", 1)
++	commit(t, f.pool, sender("demo-a", "new"), sender("demo-unused", "echo"))
++	next, err := f.pool.Acquire(context.Background(), "demo-a")
++	if err != nil {
++		t.Fatal(err)
++	}
++	awaitPhysicalSessions(t, f, "demo-a", 2)
++	next.Release()
++	awaitPhysicalSessions(t, f, "demo-a", 1)
++	old.Close()
++	awaitPhysicalSessions(t, f, "demo-a", 0)
++	if len(f.pool.Actual()) != 0 {
++		t.Fatal("physical observation retained idle objects")
++	}
++}
+--- /dev/null
++++ b/experimental/clashapi/physical.go
+@@ -0,0 +1,28 @@
++package clashapi
++
++import (
++	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++)
++
++type physicalResources struct {
++	WireGuardPeers    map[string]*int `json:"wireguard_peers"`
++	Hysteria2Sessions map[string]*int `json:"hysteria2_sessions"`
++}
++
++func physicalWireGuardPeers(endpoints []adapter.Endpoint) map[string]*int {
++	result := map[string]*int{}
++	for _, endpoint := range endpoints {
++		if endpoint.Type() != C.TypeWireGuard {
++			continue
++		}
++		tag := endpoint.Tag()
++		result[tag] = nil
++		if reader, ok := endpoint.(interface{ ActualWireGuardPeerCount() (int, error) }); ok {
++			if count, err := reader.ActualWireGuardPeerCount(); err == nil && count >= 0 {
++				result[tag] = &count
++			}
++		}
++	}
++	return result
++}
+--- /dev/null
++++ b/experimental/clashapi/physical_test.go
+@@ -0,0 +1,29 @@
++package clashapi
++
++import (
++	"errors"
++	"github.com/sagernet/sing-box/adapter"
++	"testing"
++)
++
++type physicalWGEndpoint struct {
++	adapter.Endpoint
++	tag   string
++	count int
++	err   error
++}
++
++func (p *physicalWGEndpoint) Tag() string                            { return p.tag }
++func (p *physicalWGEndpoint) Type() string                           { return "wireguard" }
++func (p *physicalWGEndpoint) ActualWireGuardPeerCount() (int, error) { return p.count, p.err }
++
++func TestPhysicalWGReadUsesActualObjectCountAndKeepsUnknown(t *testing.T) {
++	values := physicalWireGuardPeers([]adapter.Endpoint{
++		&physicalWGEndpoint{tag: "demo-active", count: 2},
++		&physicalWGEndpoint{tag: "demo-idle", count: 0},
++		&physicalWGEndpoint{tag: "demo-unavailable", err: errors.New("demo closed")},
++	})
++	if len(values) != 3 || values["demo-active"] == nil || *values["demo-active"] != 2 || values["demo-idle"] == nil || *values["demo-idle"] != 0 || values["demo-unavailable"] != nil {
++		t.Fatal("physical count invented zero, confused counters or lost actual objects")
 +	}
 +}

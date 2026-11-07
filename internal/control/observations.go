@@ -176,9 +176,7 @@ func openObservationStore(root string, historicalKeys func() (map[reportOwner]st
 			return nil
 		})
 		if err == nil && !ready {
-			err = store.withDatabase(context.Background(), true, func(tx *bolt.Tx) error {
-				return ensureReportMeasurementIndex(context.Background(), tx)
-			})
+			err = ensureReportMeasurementIndexBounded(context.Background(), db)
 		}
 	}
 	if err != nil {

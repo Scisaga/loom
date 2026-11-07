@@ -39,6 +39,7 @@ import io.github.scisaga.loom.enrollment.ManagedProfileStore
 import io.github.scisaga.loom.enrollment.privateCall
 import io.github.scisaga.loom.profiles.ProfileCatalog
 import io.github.scisaga.loom.route.RouteManager
+import io.github.scisaga.loom.route.SelectionSuperseded
 import io.github.scisaga.loomcore.Loomcore
 import io.github.scisaga.loomcore.AndroidDeviceRequest
 import kotlinx.coroutines.CoroutineScope
@@ -233,6 +234,10 @@ class LoomVpnService : VpnService(), PlatformInterface {
             RouteManager.get(this).acceptRetainedRuntime(owner.profileID, next) { ownsRuntime(owner) }
         } catch (error: CancellationException) {
             throw error
+        } catch (_: SelectionSuperseded) {
+            // A newer user choice owns selector confirmation on this Box.
+            // Superseding the old call does not invalidate prepared resources.
+            return
         } catch (error: Throwable) {
             Log.w(TAG, "当前运行尚未完成选择回读；保留连接并等待重试")
             lifecycle.withLock {

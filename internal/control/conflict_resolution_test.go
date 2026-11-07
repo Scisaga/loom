@@ -70,6 +70,58 @@ func TestConflictResolutionCanonicalPublicCommandAndSignedOriginal(t *testing.T)
 	}
 }
 
+func TestHistoricalServiceResolutionPreservesOriginalAndCausalHistory(t *testing.T) {
+	f, history, refs := conflictTestFacts(t)
+	legacy := Service{ID: "demo-service", Name: "Demo historical service", Kind: "internet", Matchers: []ServiceMatcher{{Kind: "dns_suffix", Value: "demo.example"}}}
+	current := f.sign(t, 0, 3, &history[1], "demo-original-resolution", "conflict.resolve", "service", legacy.ID,
+		ConflictResolution{Conflicts: refs, Action: "put", Value: materialTestService(legacy.ID)}, refs...)
+	// Reconstruct only a finite historical writer's signed fixture. Production
+	// signing must continue to reject this retired Service representation.
+	original := current.contractObject(false)
+	original["payload"] = map[string]any{"action": "put", "conflicts": refs, "value": legacy}
+	unsigned, err := CanonicalEncode(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original["signature"] = base64.RawURLEncoding.EncodeToString(ed25519.Sign(f.keys[0], append([]byte(materialDomain), unsigned...)))
+	raw, err := CanonicalEncode(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := DecodeMaterial(raw)
+	if err != nil {
+		t.Fatal("historical signed resolution must remain readable", err)
+	}
+	if err := VerifyMaterial(decoded, f.keys[0].Public().(ed25519.PublicKey)); err != nil {
+		t.Fatal("historical resolution signature lost", err)
+	}
+	again, _, err := EncodeMaterial(decoded)
+	if err != nil || !bytes.Equal(raw, again) {
+		t.Fatal("historical signed bytes changed", err)
+	}
+	if err := ValidateAdmission(decoded, f.genesis, nil, history); err != nil {
+		t.Fatal("historical resolution lost causal validation", err)
+	}
+	if _, err := SignMaterial(decoded, f.keys[0]); err == nil {
+		t.Fatal("current signer issued a retired resolution")
+	}
+	if _, err := decoded.OperationRequest(); err == nil {
+		t.Fatal("historical original became a current management operation")
+	}
+	operation := Operation{Schema: 3, RequestID: "demo-new-retired-resolution", Operation: "conflict.resolve", TargetKind: "service", TargetID: legacy.ID, Dependencies: refs, Payload: decoded.Payload}
+	if _, err := EncodeOperation(operation); err == nil {
+		t.Fatal("current command accepted a retired resolution")
+	}
+	forward := f.sign(t, 0, 4, &decoded, "demo-forward-service", "service.put", "service", legacy.ID, materialTestService(legacy.ID), materialTestID(t, decoded))
+	projection, err := Project(f.genesis, nil, append(append(history, decoded), forward))
+	if err != nil || len(projection.InvalidMaterials) != 0 || len(projection.PendingMaterialIDs) != 0 || len(projection.NetworkIntent.Services) != 1 || projection.NetworkIntent.Services[0].RestrictToProbeTargets == nil {
+		t.Fatal("forward current Service could not follow the historical original", err, projection.InvalidMaterials)
+	}
+	if len(legacy.TargetMatchers()) != 0 || legacy.ValidateCurrent() == nil {
+		t.Fatal("historical resolution restored retired runtime permissions")
+	}
+}
+
 func TestConflictResolutionCausalCoverageAndLaterConcurrentFact(t *testing.T) {
 	f, facts, refs := conflictTestFacts(t)
 	value := materialTestService("demo-service")

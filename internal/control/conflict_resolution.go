@@ -43,8 +43,12 @@ func validateResolution(kind, id string, payload MaterialPayload, public bool) e
 		}
 		return nil
 	case "put":
-		if err := validateCurrentTransportPayload(value.Value); err != nil {
-			return err
+		// Signed historical resolutions retain their original payload meaning.
+		// Public operations and SignMaterial enforce the current write contract.
+		if public {
+			if err := validateCurrentTransportPayload(value.Value); err != nil {
+				return err
+			}
 		}
 		if public && kind == "device" {
 			device, ok := value.Value.(DevicePut)

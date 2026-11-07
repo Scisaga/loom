@@ -361,7 +361,6 @@ class RouteManager private constructor(context: Context) {
     // native CAS conflict needs a fresh read, not a saved stale recommendation.
     private suspend fun <T> rereadSelector(
         profileId: String, runtime: ProfileRuntime, input: SelectorInput,
-        acceptStartupPreference: Boolean = false,
         apply: suspend (SelectorInput) -> T,
     ): T {
         var current = input
@@ -374,7 +373,7 @@ class RouteManager private constructor(context: Context) {
                     if (!selectorOwnerCurrent(profileId, runtime, current) || attempt == 2) throw error
                     val state = checkNotNull(ManagedProfileStore.get(applicationContext, profileId).state())
                     val preference = Loomcore.androidPreference(state)
-                    if (!preference.contentEquals(current.preference) && !acceptStartupPreference) throw error
+                    if (!preference.contentEquals(current.preference)) throw error
                     current.copy(state = state, preference = preference)
                 }
             }
@@ -695,7 +694,7 @@ class RouteManager private constructor(context: Context) {
             selectorInput(profileId, runtime, profile, isCurrent).also { runtime.availableProfile = profile }
         }
         return selectorIO(profileId, runtime, input) {
-            rereadSelector(profileId, runtime, input, acceptStartupPreference = input.previousProfile == null) {
+            rereadSelector(profileId, runtime, input) {
                 applySelector(profileId, runtime, it)
             }
         }
@@ -747,21 +746,18 @@ class RouteManager private constructor(context: Context) {
                 if (JSONArray(profile.policyCatalog).objects().none { it.getString("id") == policyID && it.getString("service_id") == serviceID }) return@withLock null
                 runtime.firstHopRequest?.cancel()
                 ManagedProfileStore.get(applicationContext, profileId).updateState { state -> Loomcore.chooseAndroidPolicy(state, policyID) }
-                if (runtime.runningProfile == null) {
-                    if (runtime.selectorClient != null) {
-                        // The current startup will re-read the newly persisted
-                        // preference. Stop/removal still cancel its owner.
-                        runtime.mutableStatus.value = runtime.mutableStatus.value.copy(busy = true,
-                            detail = "已保存策略；正在应用到启动中的连接…")
-                        return@withLock null
-                    }
+                if (runtime.runningProfile == null && runtime.selectorClient == null) {
                     cancelSelector(runtime)
                     publish(profileId, runtime, evaluate(profileId, runtime, profile, emptyMap()), running = false)
                     return@withLock null
                 }
                 runtime.mutableStatus.value = runtime.mutableStatus.value.copy(busy = true, detail = "正在应用所选策略…")
                 val changedScope = if (service.getString("kind") == "local_network") "local_network:$serviceID" else "access"
-                selectorInput(profileId, runtime, profile, plannedScopes = listOf(changedScope)) to changedScope
+                // Startup has the same disposable call ownership as a running
+                // selection. Cancel its socket now; the server may still hold
+                // the old request, so the successor inherits complete CAS.
+                val scopes = if (runtime.runningProfile == null) JSONArray(profile.serviceScopes).strings() else listOf(changedScope)
+                selectorInput(profileId, runtime, profile, plannedScopes = scopes) to changedScope
             }
             if (input != null) {
                 val (call, changedScope) = input
@@ -771,7 +767,8 @@ class RouteManager private constructor(context: Context) {
                             rereadSelector(profileId, runtime, call) { current ->
                                 current.client.apply(listOf(AppliedSelector(changedScope, "reject", emptyList(), "", "unknown")))
                                 operation.withLock { requireSelectorInput(profileId, runtime, current) }
-                                applySelector(profileId, runtime, current, setOf(changedScope))
+                                applySelector(profileId, runtime, current,
+                                    if (current.previousProfile == null) null else setOf(changedScope))
                             }
                         } catch (error: Throwable) {
                             currentCoroutineContext().ensureActive()

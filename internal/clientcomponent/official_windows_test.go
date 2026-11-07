@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"testing"
-
-	"loom/internal/clientruntime"
+	"time"
 )
 
 func TestReviewedComponentNativeInstall(t *testing.T) {
@@ -45,7 +47,13 @@ func TestReviewedComponentNativeInstall(t *testing.T) {
 		t.Fatal("unsigned upstream sing-box unexpectedly passed Authenticode")
 	}
 	minimal := []byte(`{"log":{"level":"warn"},"outbounds":[{"type":"direct","tag":"direct"}]}`)
-	if err := clientruntime.RunSingBoxCheck(context.Background(), loaded.SingBox, minimal, t.TempDir()); err != nil {
-		t.Fatalf("pinned sing-box executable check failed: %v", err)
+	config := filepath.Join(t.TempDir(), "demo-check.json")
+	if err := os.WriteFile(config, minimal, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if output, err := exec.CommandContext(ctx, loaded.SingBox, "check", "-c", config).CombinedOutput(); err != nil {
+		t.Fatalf("pinned sing-box executable check failed: %v: %s", err, output)
 	}
 }

@@ -361,7 +361,11 @@ func windowsDeviceReport(lkg *control.DeviceViewEnvelope, activation clientadapt
 		routes[route.ID] = route
 	}
 	complete := report.Runtime.State == "running" && report.Runtime.AppliedViewDigest == lkg.ViewDigest
-	if complete {
+	partial := report.Runtime.State == "unknown" && report.Runtime.AppliedViewDigest == "" && report.Runtime.PermissionViewDigest == lkg.ViewDigest
+	// Activation contains only complete native selector readbacks. A confirmed
+	// scope remains reportable while another scope or sender resource is pending;
+	// it does not establish whole-runtime application or business sample proof.
+	if complete || partial {
 		report.Selections, err = clientadapter.ReportSelections(lkg.View, activation.State.Preference, activation.Selections)
 		if err != nil {
 			return control.DeviceReport{}, err
@@ -407,6 +411,61 @@ func windowsDeviceReport(lkg *control.DeviceViewEnvelope, activation clientadapt
 		return control.DeviceReport{}, err
 	}
 	return report, nil
+}
+
+func captureWindowsReport(store *deviceclient.ProtectedStore, lkg *control.DeviceViewEnvelope, activation clientadapter.Activation,
+	components []control.ComponentReadback, reportedAt time.Time, runtime control.RuntimeReadback) (*windowsReportAttempt, error) {
+	if _, err := store.Reload(); err != nil {
+		return nil, err
+	}
+	current := store.LKG()
+	if current == nil || current.ViewDigest != lkg.ViewDigest {
+		return nil, errWindowsConfigurationPending
+	}
+	preference := store.Preference()
+	if latest := store.LKG(); latest == nil || latest.ViewDigest != current.ViewDigest {
+		return nil, errWindowsConfigurationPending
+	}
+	if err := runtime.Validate(); err != nil {
+		return nil, err
+	}
+	// The UI writes through its own protected handle. Capture the latest durable
+	// intent without changing the running activation or any already queued report.
+	previous := activation.State.Preference
+	activation.State.Preference = preference
+	selections := make([]clientadapter.SelectionStatus, 0, len(activation.Selections))
+	discarded := false
+	for _, selection := range activation.Selections {
+		if _, err := clientadapter.ReportSelections(current.View, preference, []clientadapter.SelectionStatus{selection}); err != nil {
+			discarded = true
+			continue
+		}
+		selections = append(selections, selection)
+	}
+	activation.Selections = selections
+	changedScopes := map[string]bool{}
+	for _, scope := range clientmodel.ChangedSelectorScopes(previous, preference) {
+		changedScopes[scope] = true
+	}
+	blocked := make([]string, 0, len(activation.BlockedScopes))
+	for _, scope := range activation.BlockedScopes {
+		if !changedScopes[scope] {
+			blocked = append(blocked, scope)
+		}
+	}
+	activation.BlockedScopes = blocked
+	permissionsCurrent := runtime.HasCurrentPermissions(current.ViewDigest)
+	if !permissionsCurrent && (runtime.State == "running" || runtime.State == "unknown") {
+		runtime = windowsResourceReadback(current.ViewDigest, false, false)
+	} else if runtime.State == "running" && (!preference.Equal(previous) || discarded) {
+		runtime = windowsResourceReadback(current.ViewDigest, true, false)
+		runtime.ErrorCode = "selection_pending"
+	}
+	report, err := windowsDeviceReport(lkg, activation, components, reportedAt, runtime)
+	if err != nil {
+		return nil, err
+	}
+	return &windowsReportAttempt{report: report, facts: windowsRuntimeFactsDigest(activation, components, runtime)}, nil
 }
 
 func windowsActivationApplied(activation clientadapter.Activation, routes []clientmodel.RouteCandidate, scopeIDs ...string) bool {
@@ -861,22 +920,22 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 	lastFacts, lastReportedView := "", ""
 	queueReport := func() error {
 		now := time.Now()
-		facts := windowsRuntimeFactsDigest(activation, componentReadbacks, readback())
+		attempt, err := captureWindowsReport(store, lkg, activation, componentReadbacks, now, readback())
+		if err != nil {
+			return err
+		}
+		facts := attempt.facts
 		if facts == lastFacts && lastReportedView == lkg.ViewDigest && now.Sub(lastReportAt) < 60*time.Second ||
 			windowsReportMatches(pendingReport, lkg.ViewDigest, facts) {
 			return nil
 		}
-		report, err := windowsDeviceReport(lkg, activation, componentReadbacks, now, readback())
-		if err != nil {
-			return err
-		}
-		pendingReport = &windowsReportAttempt{report: report, facts: facts}
+		pendingReport = attempt
 		offerLatestWindows(reportRequests, pendingReport)
 		return nil
 	}
 	// Publish the locally applied selector before any full sampling round or
 	// report acknowledgement. Business success remains a separate observation.
-	if err := queueReport(); err != nil {
+	if err := queueReport(); err != nil && !errors.Is(err, errWindowsConfigurationPending) {
 		return err
 	}
 	if activationErr != nil {
@@ -909,9 +968,14 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 				}
 				continue
 			}
-			if windowsReportMatches(result.attempt, lkg.ViewDigest, windowsRuntimeFactsDigest(activation, componentReadbacks, readback())) {
+			current, captureErr := captureWindowsReport(store, lkg, activation, componentReadbacks, time.Now(), readback())
+			if captureErr != nil && !errors.Is(captureErr, errWindowsConfigurationPending) {
+				return captureErr
+			}
+			if captureErr == nil && windowsReportMatches(result.attempt, lkg.ViewDigest, current.facts) {
 				lastReportAt, lastFacts, lastReportedView = time.Now(), result.attempt.facts, result.attempt.report.ViewDigest
-				if err := writeWindowsRuntimeStatus(root, lkg, activation, true, selectorReadAt, readback()); err != nil {
+				reported := current.facts == windowsRuntimeFactsDigest(activation, componentReadbacks, readback())
+				if err := writeWindowsRuntimeStatus(root, lkg, activation, reported, selectorReadAt, readback()); err != nil {
 					return err
 				}
 			}

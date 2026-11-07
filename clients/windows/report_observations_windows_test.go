@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,12 +59,28 @@ func TestWindowsReportFiltersAtSnapshotKeepsUnselectedEvidence(t *testing.T) {
 	}
 	pending := windowsResourceReadback(lkg.ViewDigest, true, false)
 	partial, err := windowsDeviceReport(&lkg, activation, nil, at, pending)
-	if err != nil || len(partial.Selections) != 0 || len(partial.Observations) != 0 || partial.Runtime.AppliedViewDigest != "" || partial.Runtime.Resources != nil || !partial.Runtime.HasCurrentPermissions(lkg.ViewDigest) {
-		t.Fatal("partial application lost permission proof or manufactured complete path evidence", err)
+	if err != nil || len(partial.Selections) != 1 || len(partial.Observations) != 0 || partial.Runtime.AppliedViewDigest != "" || partial.Runtime.Resources != nil || !partial.Runtime.HasCurrentPermissions(lkg.ViewDigest) {
+		t.Fatal("partial application lost its confirmed scope or manufactured complete path evidence", err)
 	}
 	unconfirmed, err := windowsDeviceReport(&lkg, activation, nil, at, windowsResourceReadback(lkg.ViewDigest, false, false))
 	if err != nil || len(unconfirmed.Selections) != 0 || len(unconfirmed.Observations) != 0 {
 		t.Fatal("unconfirmed permissions admitted runtime measurements", err)
+	}
+	for _, readback := range []control.RuntimeReadback{
+		{State: "stopped"},
+		{State: "error", ErrorCode: "demo-runtime-failed"},
+		windowsResourceReadback("sha256:"+strings.Repeat("1", 64), true, false),
+		windowsResourceReadback("sha256:"+strings.Repeat("1", 64), true, true),
+	} {
+		report, err := windowsDeviceReport(&lkg, activation, nil, at, readback)
+		if err != nil || len(report.Selections) != 0 || len(report.Observations) != 0 {
+			t.Fatal("inactive or previous-View execution manufactured current selection evidence", readback, err)
+		}
+	}
+	changed := activation
+	changed.State.Preference = clientmodel.EmptyPreference()
+	if _, err := windowsDeviceReport(&lkg, changed, nil, at, pending); err == nil {
+		t.Fatal("partial confirmation reported a selector outside the current saved Policy")
 	}
 	expired := activation.State.Observations[2]
 	activation.State.Observations = []clientmodel.Observation{expired, expired}

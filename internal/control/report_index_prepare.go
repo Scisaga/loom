@@ -48,6 +48,9 @@ func PrepareReportIndex(ctx context.Context, root, adminSocket string, options .
 		return err
 	}
 	defer lock.Close()
+	if !mode.Verify && !mode.Rebuild {
+		return prepareReportIndexesBounded(ctx, root, mode.Stats)
+	}
 	var stats ReportIndexStats
 	err = withObservationDB(ctx, filepath.Join(root, "observations.db"), !mode.Verify, func(tx *bolt.Tx) (operationErr error) {
 		defer func() {
@@ -84,11 +87,31 @@ func PrepareReportIndex(ctx context.Context, root, adminSocket string, options .
 			}
 			return verifyReportMeasurements(ctx, tx, keys)
 		}
-		if mode.Rebuild {
-			if err := rebuildReportCounters(ctx, tx, keys); err != nil {
-				return err
-			}
-			return rebuildReportMeasurements(ctx, tx, keys)
+		if err := rebuildReportCounters(ctx, tx, keys); err != nil {
+			return err
+		}
+		return rebuildReportMeasurements(ctx, tx, keys)
+	})
+	if err == nil && mode.Stats != nil {
+		*mode.Stats = stats
+	}
+	return err
+}
+
+// Initialization is exclusive and finishes before a store is handed to any
+// producer or query. Only disposable locations are committed between batches.
+func prepareReportIndexesBounded(ctx context.Context, root string, stats *ReportIndexStats) (retErr error) {
+	if err := rejectObservationJSON(root); err != nil {
+		return err
+	}
+	db, _, err := openReportDatabase(ctx, filepath.Join(root, "observations.db"), false)
+	if err != nil {
+		return err
+	}
+	defer func() { retErr = errors.Join(retErr, db.Close()) }()
+	err = db.Update(func(tx *bolt.Tx) error {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if err := ensureReportIndexes(tx); err != nil {
 			return err
@@ -99,17 +122,47 @@ func PrepareReportIndex(ctx context.Context, root, adminSocket string, options .
 		if err := ensureReportEventIndex(ctx, tx); err != nil {
 			return err
 		}
-		if err := ensureReportMeasurementIndex(ctx, tx); err != nil {
+		if child := tx.Bucket(reportIndexBucket).Bucket(reportCountersBucket); child != nil {
+			return reportCountersReady(child)
+		}
+		var keys map[reportOwner]string
+		if first, _ := tx.Bucket(observationBucket).Cursor().First(); first != nil {
+			var err error
+			keys, err = loadReportVerificationKeys(ctx, root)
+			if err != nil {
+				return err
+			}
+		}
+		return rebuildReportCounters(ctx, tx, keys)
+	})
+	if err != nil {
+		return err
+	}
+	if err := ensureReportMeasurementIndexBounded(ctx, db); err != nil {
+		return err
+	}
+	if stats == nil {
+		return nil
+	}
+	var result ReportIndexStats
+	if err := db.View(func(tx *bolt.Tx) error {
+		if err := tx.Bucket(observationBucket).ForEach(func(_, raw []byte) error {
+			result.Originals++
+			result.OriginalBytes += int64(len(raw))
+			return ctx.Err()
+		}); err != nil {
 			return err
 		}
-		child := tx.Bucket(reportIndexBucket).Bucket(reportCountersBucket)
-		if child == nil {
-			return rebuildReportCounters(ctx, tx, keys)
-		}
-		return reportCountersReady(child)
-	})
-	if err == nil && mode.Stats != nil {
-		*mode.Stats = stats
+		return tx.Bucket(reportIndexBucket).Bucket(reportCountersBucket).ForEach(func(key, raw []byte) error {
+			if !isReportCounterLayoutKey(key) {
+				result.WGRows++
+			}
+			result.WGBytes += int64(len(raw))
+			return ctx.Err()
+		})
+	}); err != nil {
+		return err
 	}
-	return err
+	*stats = result
+	return nil
 }

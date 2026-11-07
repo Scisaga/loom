@@ -349,6 +349,12 @@ receiver 的当前完整权限校验；未被后续选路消费的首跳范围�
 授权冷建；旧清理不得影响同公钥的新对象。此目标尚须实际制品与运行验收，不能把关保活当作
 完整回收已经实现。
 
+资源现场回读复用认证回环 `/loom/resources` 的可选 `physical`，分别读取实际 WG 协议
+peer 与实际 Hy2 发送 QUIC 会话，不能以构造说明、资源摘要或累计 WG 公钥统计替代。
+仍被合法旧连接租用的同 tag 旧对象计入 Hy2 读数；采样跨越发布或物理关闭时保持 unknown，
+读取不持有 Lease、不保温或冷建。字段与空值语义见
+[发送资源的按需增量应用](../core/current-contract.md#发送资源的按需增量应用)。
+
 | 层 | 对应关系 |
 |---|---|
 | domain / signed wire | 现有设备、Service、Policy、资源和授权不变；测量和推荐不写入 View |
@@ -811,8 +817,9 @@ domain/wire 仍是既有身份、签名 envelope 与报告；persistent 仍只�
 Android 的本机 selector 同样遵守短锁提交：操作锁内只取得当前身份、Preference、运行配置对象、
 网络代与调用所有权；回环 socket、启动等待、CAS 应用与完整回读均在锁外。每份配置沿现有运行
 对象串行执行 selector I/O，报告读取和停止不等待该串行锁。运行中的新用户选择、认证配置接受、
-网络代或停止会取消旧调用的实际 socket；初次启动尚未应用时更改 Policy，则由同一有效启动重新
-读取已保存的 Preference。对象身份和 Preference 的提交校验阻止迟到结果，包括 A→B→A 选择，
+网络代或停止会取消旧调用的实际 socket；初次启动尚未应用时更改 Policy，也立即取消旧调用并在
+同一有效 VPN 实例上建立后继调用，按当前 Preference 完成必要 Scope，不等待旧服务端请求释放。
+对象身份和 Preference 的提交校验阻止迟到结果，包括 A→B→A 选择，
 覆盖新状态。该调用句柄和互斥只属于临时执行，不增加持久阶段、授权或管理对象。
 
 本机 API 启动只有一个总截止，不按重试次数重复支付 socket 超时；只重试尚未就绪的 I/O，
@@ -1378,6 +1385,13 @@ Selection；apply 成功但回读缺失、不一致或属于其他 Policy 时不
 原运行 owner 应用接收授权与来源选择的差量。签名报告独立发送，只保留一个待发送快照；旧 ACK
 只有在调用对象、View 和包含网络代的运行事实全部仍匹配时，才确认当前报告。报告序列继续由
 唯一受保护身份预留；队列和取消柄均是可丢弃运行值，不形成第二份状态或交付权威。
+
+Windows 在捕获每份新报告时重读同一个受保护 profile 中唯一持久的 Preference，并核对它与
+运行回读属于同一已接受 View。UI 已保存 B 而运行 owner 仍持有 A 时，报告保存的设置必须是 B；
+与 B 不匹配的旧 Scope 选择不进入该快照，其他仍独立确认的 Scope 可保留。此时整实例为
+`unknown`，applied 留空，不能借旧完整执行证明携带业务样本；当前权限证明仍须匹配该 View。
+已在较早时刻正确捕获的报告保留其原时间和内容，不因后来 Preference 改变而在共享交付层被
+重新解释或全局拒绝；其 ACK 只有与当前持久设置及运行事实再次匹配时才能确认当前状态。
 
 Installed、Portable TUN 与 Portable Mixed 只是 HostAdapter/交付差异：Installed 由 SCM 服务持有 machine DPAPI
 和 TUN，Portable TUN 由提权前台进程持有 user DPAPI 和 TUN，Portable Mixed 只提供同一 runtime 的 mixed

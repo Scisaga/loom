@@ -246,6 +246,30 @@ func TestResourceReadbackRejectsOldOrIncompleteDescriptionSchema(t *testing.T) {
 	}
 }
 
+func TestResourcePhysicalReadbackKeepsUnknownSeparateFromZero(t *testing.T) {
+	value := resourceReadback{Revision: "demo-current", AuthorizationRevisions: map[string]string{}, DescribedOutbounds: map[string]string{}, Outbounds: map[string]string{}, Forwarding: map[string]string{},
+		Physical: &resourcePhysical{WireGuardPeers: map[string]*int{"demo-idle": new(int), "demo-unavailable": nil}, Hysteria2Sessions: nil}}
+	body, _ := json.Marshal(value)
+	decoded, err := decodeResourceReadback(body)
+	if err != nil || decoded.Physical == nil || decoded.Physical.WireGuardPeers["demo-idle"] == nil || *decoded.Physical.WireGuardPeers["demo-idle"] != 0 || decoded.Physical.WireGuardPeers["demo-unavailable"] != nil || decoded.Physical.Hysteria2Sessions != nil {
+		t.Fatal("physical observation manufactured zero or discarded an actual zero", err)
+	}
+	for _, physical := range []string{
+		`{"wireguard_peers":{"demo-a":-1},"hysteria2_sessions":{}}`,
+		`{"wireguard_peers":{},"hysteria2_sessions":{"":0}}`,
+		`{"wireguard_peers":{"demo-a":0.5},"hysteria2_sessions":{}}`,
+		`{"wireguard_peers":{},"hysteria2_sessions":{},"unknown":true}`,
+	} {
+		var raw map[string]json.RawMessage
+		_ = json.Unmarshal(body, &raw)
+		raw["physical"] = json.RawMessage(physical)
+		bad, _ := json.Marshal(raw)
+		if _, err := decodeResourceReadback(bad); err == nil {
+			t.Fatal("malformed physical observation accepted")
+		}
+	}
+}
+
 // A new preference changes candidates, never the current authorization or the
 // descriptions still needed by an authorized connection on the old Policy.
 func TestCurrentViewDescriptionsDoNotShrinkWithSelectedCandidates(t *testing.T) {

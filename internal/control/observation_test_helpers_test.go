@@ -12,6 +12,29 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
+// Small manually assembled fixtures already own one writable transaction.
+// Production initialization uses the bounded builder before exposing a store.
+func ensureSmallFixtureMeasurementIndex(ctx context.Context, tx *bolt.Tx) error {
+	parent := tx.Bucket(reportIndexBucket)
+	if parent == nil {
+		return errors.New("report index is missing")
+	}
+	if child := parent.Bucket(reportMeasurementBucket); child != nil {
+		if child.Sequence() != 0 {
+			return errors.New("measurement locations have an independent sequence")
+		}
+		return nil
+	}
+	if _, err := parent.CreateBucket(reportMeasurementBucket); err != nil {
+		return err
+	}
+	locations, err := collectReportMeasurementLocations(ctx, tx, nil, false)
+	if err != nil {
+		return err
+	}
+	return writeReportMeasurementLocations(ctx, tx, locations)
+}
+
 func (store *ObservationStore) All() []DeviceReport {
 	result, err := store.Latest(context.Background())
 	if err != nil {
@@ -147,7 +170,7 @@ func testSetObservationReports(t *testing.T, source any, reports []DeviceReport,
 		if err := ensureReportIndexes(tx); err != nil {
 			return err
 		}
-		if err := ensureReportMeasurementIndex(context.Background(), tx); err != nil {
+		if err := ensureSmallFixtureMeasurementIndex(context.Background(), tx); err != nil {
 			return err
 		}
 		if _, err := tx.Bucket(reportIndexBucket).CreateBucket(reportCountersBucket); err != nil {
