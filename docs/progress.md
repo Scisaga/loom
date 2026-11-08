@@ -14,11 +14,22 @@
 用户在本会话要求先发布新版、更新现有节点，再执行 Android 模拟器与 Windows VM；程序更新、
 必要重启与发布已有授权，本地提交获准，未推送。身份、密钥、签名原件及不可回退进度仍须保全。
 
-当前唯一主要待办：确认 `public-tls148-correction-plan.json` 中现有公开 TLS 私钥的额外安全副本及
-两条 Nginx 证书引用修正，正常 reload 后重跑候选目录的正式发布，再签发对应预期组件事实并回读。
-这是具体证书部署授权，不要求新增设备。首次 HTTPS 门禁已拒绝域名错配；最终三个签名 current
-仍为原发布代，不能把节点程序更新或本地候选称为公开指针已推进。该限制不回退节点，也不挂起
-已经完成的 VM 业务。证据总入口为 `deploy/evidence/2026-11-08-node-update/final-result.json`。
+当前唯一主要待办：确认 `public-artifact148-path-plan.json` 中的一行公开制品路径 include，
+再正常 reload、重跑正式发布、签发对应预期组件事实并回读。原证书修正已获本会话明确授权并
+完成：经受保护管道复制现有证书及匹配私钥，只改两条引用，语法检查、正常 reload、同 master
+进程及实际 CA／域名校验通过，见 `public-tls148-authorized-application/result.json`。没有重启
+Loom control／客户端，也没有修改 DNS、NAT 或防火墙。
+
+随后正常发布又发现该站点未挂接公开制品路径，制品 URL 返回 404；另一认证入口的十二项制品
+已完整下载核对摘要，三个目标均完成验签准备，但全局门禁拒绝推进指针。失败及实际传输／复用
+计数见 `publish148-result.json`、`publish148/`；最终三个正常签名 current 仍为原发布代，见
+`public-pointer148-post-tls/`。这不是证书再次失败，也不回退已经更新的节点。
+
+补充方案复用其他节点现有的严格摘要路径规则，只提供已验签的公开 bin 普通文件。该目标
+全部文件均逐一核对完整摘要，并与独立验签的公开目录对应；完整现有配置的隔离语法检查通过，
+见 `public-artifact148-public-bin-audit.json`、`public-artifact148-candidate-syntax/`。上次确认明确
+限定“两条证书引用”，补充的站点路径尚未获准，因此未应用；新事实也未提前签发。证据总入口
+仍为 `deploy/evidence/2026-11-08-node-update/final-result.json`。
 
 三个 control 及 edge、两个启用的 relay 和六客户端均已更新、回读精确程序与实际 native，未启用
 职责保持原状。最终又完成五个远端新 SSH 会话与管理工作站本机回读，见
@@ -70,7 +81,7 @@ Policy 和密钥未因清理改变。自有模拟器、桌面及 Windows VM 正�
 `vm-deployed147/cleanup-owners148/`、`control-post-cleanup148/synchronization-proof.json`。
 阶段 4、三类短成本窗口及已取得的生命周期结果不重开；同 Hy2 实例回收后冷建连续链、长期成本
 和实体／蜂窝仍保留原限定。普通公网探测与特定目标优化按用户澄清处理，先前迁移二选一已撤去。
-核心工作项保持 open，尚未把公开发布与预期组件事实记为完成。
+核心工作项保持 open；证书绑定修正已完成，公开路径补充与正式发布、预期组件事实仍未完成。
 
 ## 阶段 4 起的当前续作
 
