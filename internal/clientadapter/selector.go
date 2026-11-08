@@ -66,7 +66,10 @@ func NewHTTPSelector(config string) (*HTTPSelector, error) {
 	}
 	dialer := &net.Dialer{Timeout: 3 * time.Second}
 	selector := &HTTPSelector{secret: control.Experimental.ClashAPI.Secret, started: time.Now(),
-		client: &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil,
+		// Callers also construct short-lived selectors for single metadata and
+		// diagnostic operations. Their local control sockets have no demand once
+		// the response is closed; an unowned idle pool would retain them forever.
+		client: &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true,
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				return dialer.DialContext(ctx, "tcp", "127.0.0.1:61800")
 			}}}}

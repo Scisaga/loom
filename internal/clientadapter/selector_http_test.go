@@ -11,9 +11,51 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestShortLivedSelectorsReleaseCompletedControlConnections(t *testing.T) {
+	var open atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/version" || r.Header.Get("Authorization") != "Bearer demo-secret" {
+			http.Error(w, "unexpected control request", http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(`{"version":"demo-native"}`))
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			open.Add(1)
+		case http.StateClosed:
+			open.Add(-1)
+		}
+	}
+	server.Start()
+	t.Cleanup(server.Close)
+	for range 8 {
+		selector, err := NewHTTPSelector(`{"experimental":{"clash_api":{"external_controller":"127.0.0.1:61800","secret":"demo-secret"}}}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(selector.client.CloseIdleConnections)
+		selector.SetDialer(func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+		})
+		if err := selector.Health(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deadline := time.Now().Add(time.Second)
+	for open.Load() != 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if remaining := open.Load(); remaining != 0 {
+		t.Fatalf("completed short-lived control clients retained %d idle connections", remaining)
+	}
+}
 
 func TestHTTPSelectorReadsBoundedCandidateMetadata(t *testing.T) {
 	const scope = "access"
