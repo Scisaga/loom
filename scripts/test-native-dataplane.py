@@ -27,8 +27,8 @@ TEST_GROUPS = (
         "./transport/wireguard")),
     ("quic", ".loom-sing-quic", ("./hysteria2",)),
     ("wireguard", ".loom-wireguard", ("./conn", "./device")),
-    ("gvisor-udp", ".loom-sing-tun", (
-        "-run=^TestGVisorUDPForwarderPreservesFragmentedPayload$", ".")),
+    ("gvisor", ".loom-sing-tun", (
+        "-run=^TestGVisor(UDPForwarderPreservesFragmentedPayload|LazyConn.*)$", ".")),
 )
 
 
@@ -81,7 +81,7 @@ def write_summary(directory, summary):
         counts = "/".join(str(tests[key]) for key in ("pass", "fail", "skip")) if tests else ""
         lines.append("| " + step["name"] + " | " + step["status"] + " | " + str(step["seconds"]) + " | " + counts + " |")
     lines += ["", "Coverage: execution codec, execution, source pool, WG, Hy2, selectors, WG transport;",
-              "nested sing-quic/hysteria2, wireguard-go/conn and device, in-memory gVisor UDP; each also with race.",
+              "nested sing-quic/hysteria2, wireguard-go/conn and device, in-memory gVisor UDP and TCP lazy-handshake termination/duplex; each also with race.",
               "Build: Linux amd64 with production data-plane tags. No signing, publication or deployment.",
               "Excludes host TUN/routes, device acceptance and production traffic."]
     if "error" in summary:

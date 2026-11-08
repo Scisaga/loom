@@ -1262,15 +1262,563 @@
  }
 --- a/.loom-sing-tun/stack_gvisor_lazy.go
 +++ b/.loom-sing-tun/stack_gvisor_lazy.go
-@@ -175,7 +175,7 @@
- 	} else if c.handshakeErr != nil {
+@@ -6,6 +6,7 @@
+ 	"context"
+ 	"net"
+ 	"os"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/sagernet/gvisor/pkg/tcpip"
+@@ -17,175 +18,176 @@
+ )
+ 
+ type gLazyConn struct {
+-	tcpConn       *gonet.TCPConn
+-	parentCtx     context.Context
+-	stack         *stack.Stack
+-	request       *tcp.ForwarderRequest
+-	localAddr     net.Addr
+-	remoteAddr    net.Addr
++	tcpConn    *gonet.TCPConn
++	parentCtx  context.Context
++	stack      *stack.Stack
++	request    *tcp.ForwarderRequest
++	localAddr  net.Addr
++	remoteAddr net.Addr
++
++	// Creating an endpoint and completing its SYN request each happen once.
++	// The mutex publishes the settled result to all net.Conn operations.
++	handshakeOnce sync.Once
++	requestOnce   sync.Once
++	handshakeMu   sync.Mutex
+ 	handshakeDone bool
+ 	handshakeErr  error
+ }
+ 
++func (c *gLazyConn) completeRequest(reset bool) {
++	c.requestOnce.Do(func() { c.request.Complete(reset) })
++}
++
+ func (c *gLazyConn) HandshakeContext(ctx context.Context) error {
++	c.handshakeOnce.Do(func() {
++		c.handshakeMu.Lock()
++		settled := c.handshakeDone
++		c.handshakeMu.Unlock()
++		if settled {
++			return
++		}
++		var wq waiter.Queue
++		handshakeCtx, cancel := context.WithCancel(ctx)
++		go func() {
++			select {
++			case <-c.parentCtx.Done():
++				wq.Notify(wq.Events())
++			case <-handshakeCtx.Done():
++			}
++		}()
++		endpoint, err := c.request.CreateEndpoint(&wq)
++		cancel()
++		c.completeRequest(err != nil)
++		c.handshakeMu.Lock()
++		defer c.handshakeMu.Unlock()
++		// Close/failure may have settled the request while CreateEndpoint waited.
++		// Its result wins; an endpoint obtained afterwards cannot resurrect it.
++		if c.handshakeDone {
++			if endpoint != nil {
++				endpoint.Close()
++			}
++			return
++		}
++		c.handshakeDone = true
++		if err != nil {
++			c.handshakeErr = gonet.TranslateNetstackError(err)
++			return
++		}
++		endpoint.SocketOptions().SetKeepAlive(true)
++		endpoint.SetSockOpt(common.Ptr(tcpip.KeepaliveIdleOption(15 * time.Second)))
++		endpoint.SetSockOpt(common.Ptr(tcpip.KeepaliveIntervalOption(15 * time.Second)))
++		c.tcpConn = gonet.NewTCPConn(&wq, endpoint)
++	})
++	c.handshakeMu.Lock()
++	defer c.handshakeMu.Unlock()
++	return c.handshakeErr
++}
++
++func (c *gLazyConn) HandshakeFailure(err error) error {
++	c.handshakeMu.Lock()
+ 	if c.handshakeDone {
+-		return nil
++		c.handshakeMu.Unlock()
++		return os.ErrInvalid
+ 	}
+-	defer func() {
+-		c.handshakeDone = true
+-	}()
+-	var (
+-		wq       waiter.Queue
+-		endpoint tcpip.Endpoint
+-	)
+-	handshakeCtx, cancel := context.WithCancel(ctx)
+-	go func() {
+-		select {
+-		case <-c.parentCtx.Done():
+-			wq.Notify(wq.Events())
+-		case <-handshakeCtx.Done():
+-		}
+-	}()
+-	endpoint, err := c.request.CreateEndpoint(&wq)
+-	cancel()
+-	if err != nil {
+-		gErr := gonet.TranslateNetstackError(err)
+-		c.handshakeErr = gErr
+-		c.request.Complete(true)
+-		return gErr
+-	}
+-	c.request.Complete(false)
+-	endpoint.SocketOptions().SetKeepAlive(true)
+-	endpoint.SetSockOpt(common.Ptr(tcpip.KeepaliveIdleOption(15 * time.Second)))
+-	endpoint.SetSockOpt(common.Ptr(tcpip.KeepaliveIntervalOption(15 * time.Second)))
+-	tcpConn := gonet.NewTCPConn(&wq, endpoint)
+-	c.tcpConn = tcpConn
++	c.handshakeDone = true
++	c.handshakeErr = err
++	c.handshakeMu.Unlock()
++	c.completeRequest(err != ErrDrop)
+ 	return nil
+ }
+ 
+-func (c *gLazyConn) HandshakeFailure(err error) error {
+-	if c.handshakeDone {
+-		return os.ErrInvalid
++func (c *gLazyConn) HandshakeSuccess() error { return c.HandshakeContext(context.Background()) }
++
++func (c *gLazyConn) connection() (*gonet.TCPConn, error) {
++	if err := c.HandshakeContext(context.Background()); err != nil {
++		return nil, err
+ 	}
+-	c.request.Complete(err != ErrDrop)
+-	c.handshakeDone = true
+-	c.handshakeErr = err
+-	return nil
++	c.handshakeMu.Lock()
++	defer c.handshakeMu.Unlock()
++	return c.tcpConn, c.handshakeErr
+ }
+ 
+-func (c *gLazyConn) HandshakeSuccess() error {
+-	return c.HandshakeContext(context.Background())
++func (c *gLazyConn) Read(b []byte) (int, error) {
++	conn, err := c.connection()
++	if err != nil {
++		return 0, err
++	}
++	return conn.Read(b)
++}
++func (c *gLazyConn) Write(b []byte) (int, error) {
++	conn, err := c.connection()
++	if err != nil {
++		return 0, err
++	}
++	return conn.Write(b)
++}
++func (c *gLazyConn) LocalAddr() net.Addr  { return c.localAddr }
++func (c *gLazyConn) RemoteAddr() net.Addr { return c.remoteAddr }
++func (c *gLazyConn) SetDeadline(t time.Time) error {
++	conn, err := c.connection()
++	if err != nil {
++		return err
++	}
++	return conn.SetDeadline(t)
++}
++func (c *gLazyConn) SetReadDeadline(t time.Time) error {
++	conn, err := c.connection()
++	if err != nil {
++		return err
++	}
++	return conn.SetReadDeadline(t)
++}
++func (c *gLazyConn) SetWriteDeadline(t time.Time) error {
++	conn, err := c.connection()
++	if err != nil {
++		return err
++	}
++	return conn.SetWriteDeadline(t)
+ }
+ 
+-func (c *gLazyConn) Read(b []byte) (n int, err error) {
+-	if !c.handshakeDone {
+-		err = c.HandshakeContext(context.Background())
+-		if err != nil {
+-			return
+-		}
+-	} else if c.handshakeErr != nil {
+-		return 0, c.handshakeErr
++func (c *gLazyConn) closePending() (*gonet.TCPConn, error) {
++	c.handshakeMu.Lock()
++	pending := !c.handshakeDone
++	if pending {
++		c.handshakeDone = true
++		c.handshakeErr = net.ErrClosed
+ 	}
+-	return c.tcpConn.Read(b)
++	conn, err := c.tcpConn, c.handshakeErr
++	c.handshakeMu.Unlock()
++	if pending {
++		c.completeRequest(true)
++	}
++	return conn, err
+ }
+-
+-func (c *gLazyConn) Write(b []byte) (n int, err error) {
+-	if !c.handshakeDone {
+-		err = c.HandshakeContext(context.Background())
+-		if err != nil {
+-			return
+-		}
+-	} else if c.handshakeErr != nil {
+-		return 0, c.handshakeErr
+-	}
+-	return c.tcpConn.Write(b)
+-}
+-
+-func (c *gLazyConn) LocalAddr() net.Addr {
+-	return c.localAddr
+-}
+-
+-func (c *gLazyConn) RemoteAddr() net.Addr {
+-	return c.remoteAddr
+-}
+-
+-func (c *gLazyConn) SetDeadline(t time.Time) error {
+-	if !c.handshakeDone {
+-		err := c.HandshakeContext(context.Background())
+-		if err != nil {
+-			return err
+-		}
+-	} else if c.handshakeErr != nil {
+-		return c.handshakeErr
+-	}
+-	return c.tcpConn.SetDeadline(t)
+-}
+-
+-func (c *gLazyConn) SetReadDeadline(t time.Time) error {
+-	if !c.handshakeDone {
+-		err := c.HandshakeContext(context.Background())
+-		if err != nil {
+-			return err
+-		}
+-	} else if c.handshakeErr != nil {
+-		return c.handshakeErr
+-	}
+-	return c.tcpConn.SetReadDeadline(t)
+-}
+-
+-func (c *gLazyConn) SetWriteDeadline(t time.Time) error {
+-	if !c.handshakeDone {
+-		err := c.HandshakeContext(context.Background())
+-		if err != nil {
+-			return err
+-		}
+-	} else if c.handshakeErr != nil {
+-		return c.handshakeErr
+-	}
+-	return c.tcpConn.SetWriteDeadline(t)
+-}
+-
+ func (c *gLazyConn) Close() error {
+-	if !c.handshakeDone {
+-		c.request.Complete(true)
+-		c.handshakeErr = net.ErrClosed
+-		return nil
+-	} else if c.handshakeErr != nil {
++	conn, err := c.closePending()
++	if err != nil {
+ 		return nil
+ 	}
+-	return c.tcpConn.Close()
++	return conn.Close()
+ }
+-
+ func (c *gLazyConn) CloseRead() error {
+-	if !c.handshakeDone {
+-		c.request.Complete(true)
+-		c.handshakeErr = net.ErrClosed
+-		return nil
+-	} else if c.handshakeErr != nil {
++	conn, err := c.closePending()
++	if err != nil {
  		return nil
  	}
 -	return c.tcpConn.CloseRead()
-+	return c.tcpConn.CloseWrite()
++	return conn.CloseRead()
  }
- 
+-
+ func (c *gLazyConn) CloseWrite() error {
+-	if !c.handshakeDone {
+-		c.request.Complete(true)
+-		c.handshakeErr = net.ErrClosed
+-		return nil
+-	} else if c.handshakeErr != nil {
++	conn, err := c.closePending()
++	if err != nil {
+ 		return nil
+ 	}
+-	return c.tcpConn.CloseRead()
++	return conn.CloseWrite()
+ }
+-
  func (c *gLazyConn) ReaderReplaceable() bool {
++	c.handshakeMu.Lock()
++	defer c.handshakeMu.Unlock()
+ 	return c.handshakeDone && c.handshakeErr == nil
+ }
+-
+-func (c *gLazyConn) WriterReplaceable() bool {
+-	return c.handshakeDone && c.handshakeErr == nil
+-}
+-
++func (c *gLazyConn) WriterReplaceable() bool { return c.ReaderReplaceable() }
+ func (c *gLazyConn) Upstream() any {
++	c.handshakeMu.Lock()
++	defer c.handshakeMu.Unlock()
+ 	return c.tcpConn
+ }
+--- /dev/null
++++ b/.loom-sing-tun/stack_gvisor_lazy_test.go
+@@ -0,0 +1,232 @@
++//go:build with_gvisor
++
++package tun
++
++import (
++	"bytes"
++	"context"
++	"errors"
++	"io"
++	"net"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/sagernet/gvisor/pkg/buffer"
++	"github.com/sagernet/gvisor/pkg/tcpip"
++	"github.com/sagernet/gvisor/pkg/tcpip/checksum"
++	"github.com/sagernet/gvisor/pkg/tcpip/header"
++	"github.com/sagernet/gvisor/pkg/tcpip/link/channel"
++	"github.com/sagernet/gvisor/pkg/tcpip/network/ipv4"
++	"github.com/sagernet/gvisor/pkg/tcpip/stack"
++	"github.com/sagernet/gvisor/pkg/tcpip/transport/tcp"
++)
++
++func lazyForwarderRequest(t *testing.T) (*gLazyConn, *channel.Endpoint) {
++	t.Helper()
++	s := stack.New(stack.Options{NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol}, TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol}})
++	t.Cleanup(s.Close)
++	link := channel.New(16, 1500, "")
++	t.Cleanup(link.Close)
++	if err := s.CreateNIC(1, link); err != nil {
++		t.Fatal(err)
++	}
++	remote := tcpip.AddrFrom4([4]byte{192, 0, 2, 1})
++	local := tcpip.AddrFrom4([4]byte{192, 0, 2, 2})
++	if err := s.AddProtocolAddress(1, tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: tcpip.AddressWithPrefix{Address: local, PrefixLen: 24}}, stack.AddressProperties{}); err != nil {
++		t.Fatal(err)
++	}
++	s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}})
++	requests := make(chan *tcp.ForwarderRequest, 1)
++	f := tcp.NewForwarder(s, 0, 4, func(r *tcp.ForwarderRequest) { requests <- r })
++	s.SetTransportProtocolHandler(tcp.ProtocolNumber, f.HandlePacket)
++	raw := make([]byte, header.IPv4MinimumSize+header.TCPMinimumSize)
++	ip := header.IPv4(raw)
++	ip.Encode(&header.IPv4Fields{TotalLength: uint16(len(raw)), TTL: 64, Protocol: uint8(tcp.ProtocolNumber), SrcAddr: remote, DstAddr: local})
++	ip.SetChecksum(^ip.CalculateChecksum())
++	tcpHeader := header.TCP(raw[header.IPv4MinimumSize:])
++	tcpHeader.Encode(&header.TCPFields{SrcPort: 4242, DstPort: 443, SeqNum: 1, DataOffset: header.TCPMinimumSize, Flags: header.TCPFlagSyn, WindowSize: 65535})
++	tcpHeader.SetChecksum(^tcpHeader.CalculateChecksum(header.PseudoHeaderChecksum(tcp.ProtocolNumber, remote, local, header.TCPMinimumSize)))
++	packet := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(raw)})
++	packet.RXChecksumValidated = true
++	link.InjectInbound(ipv4.ProtocolNumber, packet)
++	packet.DecRef()
++	select {
++	case r := <-requests:
++		return &gLazyConn{parentCtx: context.Background(), request: r}, link
++	case <-time.After(time.Second):
++		t.Fatal("real SYN did not reach TCP forwarder")
++		return nil, nil
++	}
++}
++
++func TestGVisorLazyConnCloseBeforeHandshake(t *testing.T) {
++	firsts := []string{"Close", "CloseRead", "CloseWrite"}
++	seconds := []string{"Close", "CloseRead", "CloseWrite", "Failure", "Handshake", "Read", "Write", "Deadline"}
++	call := func(c *gLazyConn, name string) error {
++		switch name {
++		case "Close":
++			return c.Close()
++		case "CloseRead":
++			return c.CloseRead()
++		case "CloseWrite":
++			return c.CloseWrite()
++		case "Failure":
++			return c.HandshakeFailure(errors.New("rejected"))
++		case "Handshake":
++			return c.HandshakeContext(context.Background())
++		case "Read":
++			_, e := c.Read(make([]byte, 1))
++			return e
++		case "Write":
++			_, e := c.Write([]byte{1})
++			return e
++		default:
++			return c.SetDeadline(time.Now())
++		}
++	}
++	for _, first := range firsts {
++		for _, second := range seconds {
++			t.Run(first+"/"+second, func(t *testing.T) {
++				c, _ := lazyForwarderRequest(t)
++				if e := call(c, first); e != nil {
++					t.Fatal(e)
++				}
++				defer func() {
++					if p := recover(); p != nil {
++						t.Errorf("terminal request completed again: %v", p)
++					}
++				}()
++				e := call(c, second)
++				if second == "Handshake" || second == "Read" || second == "Write" || second == "Deadline" {
++					if !errors.Is(e, net.ErrClosed) {
++						t.Errorf("post-close operation = %v, want net.ErrClosed", e)
++					}
++				}
++				if c.ReaderReplaceable() || c.WriterReplaceable() {
++					t.Error("closed pre-handshake request exposed an established stream")
++				}
++			})
++		}
++	}
++}
++
++func TestGVisorLazyConnConcurrentFailureAndClose(t *testing.T) {
++	for round := 0; round < 32; round++ {
++		c, _ := lazyForwarderRequest(t)
++		var wg sync.WaitGroup
++		start := make(chan struct{})
++		failures := make(chan any, 16)
++		for i := 0; i < 16; i++ {
++			wg.Add(1)
++			go func(i int) {
++				defer wg.Done()
++				defer func() {
++					if p := recover(); p != nil {
++						failures <- p
++					}
++				}()
++				<-start
++				switch i % 4 {
++				case 0:
++					_ = c.Close()
++				case 1:
++					_ = c.CloseRead()
++				case 2:
++					_ = c.CloseWrite()
++				case 3:
++					_ = c.HandshakeFailure(net.ErrClosed)
++				}
++			}(i)
++		}
++		close(start)
++		wg.Wait()
++		close(failures)
++		for p := range failures {
++			t.Errorf("concurrent completion panicked: %v", p)
++		}
++	}
++}
++
++func TestGVisorLazyConnHandshakeDuplex(t *testing.T) {
++	c, link := lazyForwarderRequest(t)
++	completed := make(chan error, 4)
++	for i := 0; i < 4; i++ {
++		go func() { completed <- c.HandshakeContext(context.Background()) }()
++	}
++	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
++	defer cancel()
++	packet := link.ReadContext(ctx)
++	if packet == nil {
++		t.Fatal("no actual SYN-ACK")
++	}
++	view := packet.ToView()
++	raw := append([]byte(nil), view.AsSlice()...)
++	view.Release()
++	packet.DecRef()
++	ip := header.IPv4(raw)
++	th := header.TCP(raw[ip.HeaderLength():])
++	serverSeq := th.SequenceNumber()
++	if !th.Flags().Contains(header.TCPFlagSyn | header.TCPFlagAck) {
++		t.Fatal("not SYN-ACK")
++	}
++	inject := func(payload []byte, ack uint32) {
++		remote := tcpip.AddrFrom4([4]byte{192, 0, 2, 1})
++		local := tcpip.AddrFrom4([4]byte{192, 0, 2, 2})
++		b := make([]byte, header.IPv4MinimumSize+header.TCPMinimumSize+len(payload))
++		h := header.IPv4(b)
++		h.Encode(&header.IPv4Fields{TotalLength: uint16(len(b)), TTL: 64, Protocol: uint8(tcp.ProtocolNumber), SrcAddr: remote, DstAddr: local})
++		h.SetChecksum(^h.CalculateChecksum())
++		tcpHeader := header.TCP(b[header.IPv4MinimumSize:])
++		tcpHeader.Encode(&header.TCPFields{SrcPort: 4242, DstPort: 443, SeqNum: 2, AckNum: ack, DataOffset: header.TCPMinimumSize, Flags: header.TCPFlagAck, WindowSize: 65535})
++		copy(tcpHeader[header.TCPMinimumSize:], payload)
++		tcpHeader.SetChecksum(^tcpHeader.CalculateChecksum(checksum.Checksum(payload, header.PseudoHeaderChecksum(tcp.ProtocolNumber, remote, local, uint16(header.TCPMinimumSize+len(payload))))))
++		// The in-memory NIC marks TCP checksum validation, as a real NIC may do.
++		p := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(b)})
++		p.RXChecksumValidated = true
++		link.InjectInbound(ipv4.ProtocolNumber, p)
++		p.DecRef()
++	}
++	inject(nil, serverSeq+1)
++	for i := 0; i < 4; i++ {
++		select {
++		case err := <-completed:
++			if err != nil {
++				t.Fatal(err)
++			}
++		case <-ctx.Done():
++			t.Fatal("concurrent handshake did not finish")
++		}
++	}
++	if !c.ReaderReplaceable() || !c.WriterReplaceable() {
++		t.Fatal("established connection not published")
++	}
++	if err := c.SetDeadline(time.Now().Add(time.Second)); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := c.Write([]byte("hello")); err != nil {
++		t.Fatal(err)
++	}
++	packet = link.ReadContext(ctx)
++	if packet == nil {
++		t.Fatal("no outbound payload")
++	}
++	view = packet.ToView()
++	raw = append([]byte(nil), view.AsSlice()...)
++	view.Release()
++	packet.DecRef()
++	ip = header.IPv4(raw)
++	th = header.TCP(raw[ip.HeaderLength():])
++	if !bytes.Equal(th[th.DataOffset():], []byte("hello")) {
++		t.Fatal("outbound bytes changed")
++	}
++	inject([]byte("reply"), serverSeq+6)
++	reply := make([]byte, 5)
++	if _, err := io.ReadFull(c, reply); err != nil || !bytes.Equal(reply, []byte("reply")) {
++		t.Fatal("inbound bytes changed", err)
++	}
++	_ = c.CloseWrite()
++	_ = c.CloseRead()
++	_ = c.Close()
++	_ = c.Close()
++}
 --- a/.loom-sing-tun/stack_gvisor_udp.go
 +++ b/.loom-sing-tun/stack_gvisor_udp.go
 @@ -45,7 +45,7 @@
@@ -8798,7 +9346,7 @@
 +}
 --- /dev/null
 +++ b/common/sourcepool/pool_test.go
-@@ -0,0 +1,1093 @@
+@@ -0,0 +1,1110 @@
 +package sourcepool_test
 +
 +import (
@@ -9831,14 +10379,31 @@
 +			original.WireGuard.Peers[0].Port = 51820
 +			apply := func(request option.RuntimeResources) {
 +				t.Helper()
-+				prepared, err := f.pool.Prepare(context.Background(), request)
-+				if err != nil {
-+					t.Fatalf("same authenticated peer coordinate update blocked by legal old flow: %v", err)
++				// Normal CAS can conflict with an actual concurrent WG prune.
++				// Re-prepare the same operation; do not treat that conflict as
++				// evidence that an old authorized lease blocks the update.
++				for attempt := 0; attempt < 4; attempt++ {
++					prepared, err := f.pool.Prepare(context.Background(), request)
++					if errors.Is(err, sourcepool.ErrConflict) {
++						continue
++					}
++					if err != nil {
++						t.Fatalf("same authenticated peer coordinate update blocked by legal old flow: %v", err)
++					}
++					err = prepared.Commit(context.Background())
++					closeErr := prepared.Close()
++					if closeErr != nil {
++						t.Fatal(closeErr)
++					}
++					if errors.Is(err, sourcepool.ErrConflict) {
++						continue
++					}
++					if err != nil {
++						t.Fatal(err)
++					}
++					return
 +				}
-+				defer prepared.Close()
-+				if err := prepared.Commit(context.Background()); err != nil {
-+					t.Fatal(err)
-+				}
++				t.Fatal("same coordinate update exhausted normal CAS retries")
 +			}
 +			apply(original)
 +			next := wgRequest("demo-a", "fdab:77::1", "fdab:79::1", true)
