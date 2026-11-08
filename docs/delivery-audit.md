@@ -8,27 +8,32 @@
 
 ## 当前修复与发布判定
 
-当前入口为[原生关闭修复、资源冷建与当前待办](progress.md#原生关闭修复资源冷建与当前待办)，
-总原件索引为 `deploy/evidence/2026-11-08-release149/final-result.json`。下文旧日期、旧发布代的
-“待冷建”“待签名／发布”仅保留当时范围，不能重新生成已完成工作。
+当前入口为[控制连接回收、当前签报与发布 151](progress.md#控制连接回收当前签报与发布-151)，
+总原件索引为 `deploy/evidence/2026-11-09-post149/final-result.json`，命令与全部失败在同目录
+`test-command-ledger.json`。下文旧日期、旧发布代的待办只保留当时范围。
 
 | 范围 | 当前结果 | 保留限定 |
 |---|---|---|
-| 阶段 4 | 正式 Policy 接管、旧流／精确撤权、Service 重建、三次扫码首业务链按前窗原件继承 | 没有为此次 native 修复重新跑完整矩阵 |
-| 阶段 6 | 修复真实 gVisor 重复完成导致的关闭崩溃；修后同 App／Box 的 Hy2 回收后冷建及新 HTTPS、独立 WG 业务、连续成本窗和原生迟到清理回归通过 | 成本含 Debug tracing／采样、充电与亮屏；新旧窗口不拼接、不推断续航。unknown 签报不改记 running；一窗清理顺序错误导致的最终 stopped ACK 缺失保留 |
-| 阶段 7 | Android VM 正式同签名覆盖升级、身份与进度、升级前后普通 VPN HTTPS 及 running／stopped 原件验签闭合；Windows VM 原精确包结果继承 | 特定公开制品目标的外部 TLS reset 未通过；蜂窝与 Windows 实体各项仍按缺条件挂起，不能由 VM 抵扣 |
-| 阶段 8／获授权部署 | 精确新 Linux／Android 候选已签名验证、六节点职责更新、公开发布代 149、正常组件期望和新鲜签报、三个 control 自动同步均已读回 | 未改 Windows 字节，其 native 不冒充新修订；Windows 无 Authenticode，仍为预览。未推送本地提交 |
+| 阶段 4 | 正式 Policy 接管、保旧流／精确撤权、Service 重建及扫码连续链按前窗精确制品继承；新库另做相应 Scope、传输与生命周期回归 | 未重复完整排列矩阵；用户选择与授权撤回仍分开 |
+| 阶段 6 | 修复共享 HTTPSelector 的无 owner 空闲连接；当前真机完成三类连续成本窗、同 Box 的 Hy2 Lease／回收／冷建及独立 WG 业务 | 成本含 Debug 观察开销、充电与亮屏；短暂 unknown 和接收 daemon 最终 stopped 未 ACK 如实保留；空 epoch 不证明连续性 |
+| 阶段 7 | Android VM 正式同签名升级及升级前后业务／签报；Windows x64 VM 实际 MSI 升级和三种形态的加入、业务、重启、签报、DPAPI／SID／路由保全均完成 | 初次 UI 时序失败保留；VM 不抵扣 ARM64、真实睡眠、物理网卡／DPI。蜂窝缺设备只挂该项 |
+| 阶段 8／获授权部署 | 精确候选、来源、签名／lineage、篡改拒绝和安装预检已执行；六节点更新，公开发布代 151、正常组件期望及新鲜报告、三个 control 权威投影自动收敛 | Linux／Android native 与 Windows native 来源分别绑定；Windows Authenticode 仍是未签预览；未推送本地提交 |
 
-原件分别见 `2026-11-08-stage6-run4/`、`2026-11-08-stage6-run5/`、
-`2026-11-08-stage6-recovery6/`、`2026-11-08-stage6-vm149/` 和 `2026-11-08-release149/`，均位于
-`deploy/evidence/`。手机原加密身份及其他配置槽保全，测试身份正常删除，自有实例、VM、
-worker 和映射均退出；清理执行器的停止门禁已纠正，缺 ACK 的失败不被改写。
+实际源码、AAR／APK／CLI／Windows 包与 manifest 关系见 `source-inventory151.json`；
+真机成本及其采样边界见 `cost-final-summary151.json`。本轮私有总目录中的 `run5/`、
+`android-vm151/`、`windows151/`、`release151/` 和 `audit-r5-final/` 分别保留原始结果。
+Android 直接 Debug→Release 的签名冲突已确认，未绕过。所有原身份、密钥、认证进度、latch、
+报告序列及历史签名保全；测试新身份正常删除，自有实例、worker、映射和 VM 已清理。
 
-特定制品目标的原样 ClientHello 在绕过 Loom 数据面的同一外部路径仍被 reset；目标本机的
-Nginx 与 Loom 公共入口均返回 ServerHello。该对照只缩小故障范围，不证明完整业务成功，
-触发者仍未知。下一主要入口为该专项定位；没有因它回退已发布指针、修改宿主网络或将其他
-目标成功抵扣。默认 Go 的 opt-in 跳过、实际启用的原生／制品／VM 用例及全部失败分别记账；
-当前工作项仍 open，不能声称全平台或全部长期验收通过。
+默认跳过不计为通过；相关用例显式执行。一次完整制品测试达到整组预算后，仅补跑未完成项，
+已有通过和原超时同时保留。接收 daemon 正常退出只证明本地停止，未送达的最终 ACK 不冒充
+已交付。各 control 的本机证书读回是 owner／时间相关运行投影，不能以相互不同判定 CRDT
+不收敛；其权威绑定与全部其他权威字段已分别核对。
+
+当前外部缺项及唯一主要入口见上链进度顶部。特定 Android 制品目标仍没有完整成功的普通
+VPN HTTPS 原件；已有原样 ClientHello 的外部 reset 与目标本机对照，触发者未知。其他 HTTPS
+和诊断 ServerHello 不抵扣它。长时／非充电成本、正式 Windows 签名和各实体能力分别保留，
+不作全平台或全量业务已通过的结论，也不挂起已完成的候选准备与获授权发布。
 
 ## 节点更新与虚拟机续验
 

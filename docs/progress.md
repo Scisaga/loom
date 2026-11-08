@@ -9,7 +9,72 @@
 用户随后已要求继续当前计划，恢复范围及实际结果见下一节。历史原始证据保持原义；实体终验和
 正式入口回读仍按各任务实际范围判定。
 
+## 控制连接回收、当前签报与发布 151
+
+当前总入口为 `deploy/evidence/2026-11-09-post149/final-result.json`，完整执行、失败、来源和
+清理索引为同目录 `test-command-ledger.json`。本节继续发布 149 后的成果，不重开前三阶段或
+阶段 4 的完整矩阵。以下历史章节中的“当前”“待验”和“下一入口”只指各自版本与窗口。
+
+当前剩余项目按具体范围保留：
+
+- 特定公开制品目标的 Android 外部 TLS reset 尚未定位。原样 ClientHello 的跨路径、记录边界
+  和目标本机对照均已保存；ServerHello 诊断不等于完整 HTTPS。新版对其他目标的成功不能
+  抵扣该目标。下一唯一主要入口是同目录 `TLS-path-current-summary.json` 的最小复现及来源定位。
+- 真实蜂窝切换缺设备；Windows ARM64、真实睡眠、物理网卡和显示硬件各自缺实体条件。
+  现有两种 VM 的软件验收已经执行，不再以这些缺项挂起所有交付准备。
+- Windows Authenticode 仍待 provider 条件及维护者逐次批准；精确源码、未签 EXE／MSI、
+  native 原始补丁与许可证已准备在本地。当前 Windows 制品保持既定预览限定。
+- 真机成本仍含 Kotlin Debug 诊断、有限采样与观察器，设备充电且亮屏；没有正式 Release
+  真机续航或长期上界结论。接收端只有另行声明的短窗和签报样本，未取得其全部取消请求计数。
+- 临时接收 daemon 正常退出并写本地 stopped，但没有取得该次最终 stopped 签报 ACK；
+  手机及两个 VM 的正式正常断开均另有 ACK。接收方 owner 退出不抵扣这项交付限定。
+
+实际修复与验证：
+
+- Android 完整选择确认现在唤醒既有合并报告 worker，保留当前 View、Preference、逐 Scope
+  回读和 applied 门禁；正常 native 日志显式为 warning，额外测量日志只在 Debug 生成。
+  原样旧包的业务／回读成功而报告错过确认，以及修后自动 running／stopped，分别保留。
+- 新的成本复核发现临时 HTTPSelector 留下无 owner 的空闲控制连接。确定性软件反例先失败，
+  修复后普通／race 通过；响应关闭即释放本机控制 socket，不关闭当前选择需求或旧业务 Lease。
+  共享修复适用于三端应用，最终应用源码为 `022df271`。Linux 独立 native 和 Android 传输补丁
+  保持 `.30`，Windows native 保持独立的 `.27`；Android 组合库重新构建并核对真实映射字节。
+- 新 Debug 包按原签名覆盖真机，完成完整闲置窗、持续双向业务窗和正常增加 Service 测量项的
+  窗口。原始签报中的短暂 unknown 保留，未改记 running；成本、实际 Peer／会话、FD／线程、
+  测量及签报字节、CPU／内存、UID 流量和设备状态见 `cost-final-summary151.json`。
+  同一 Box 下，A 旧流在 B Direct 后继续；正式 Service 重建结束最后业务 Lease 后，实际发送
+  对象清零而描述保留，再选 A 冷建 Hy2 并完成普通 HTTPS。独立 WG 新业务在实际 Peer 存活、
+  Hy2 会话为零时成功。冷建时间是正式选择到实际就绪的观测上界，包含分发和轮询开销，
+  不冒充内部创建时间。Hy2 场景的空 WG epoch 列表不作为 WG 连续性证明；迟到释放仍由精确
+  原生集成回归覆盖。原件在 `run5/phone/`。
+- Android VM 正式包同签名覆盖升级，身份、密钥、latch 与进度保全；升级前后均经正常 VPN
+  完成普通 HTTPS 和自动 running／stopped。Windows x64 VM 实际升级 MSI，并对 Installed、
+  Portable TUN、Portable Mixed 分别完成正常加入、业务、重启和最终签报。原 DPAPI、SID、
+  catalog 和路由基线保全。两个首步 UI 观察器失败先保留，再仅修正窗口／控件就绪等待，
+  沿同一新邀请和原测试数据正常复验；产品字节未因此改变。
+- 精确新候选签名、来源、篡改拒绝、安装预检和同签名升级均已执行。Debug 与 Release 的
+  实际签名及 lineage 另行核对，直接升级冲突没有通过卸载、清数据或换身份绕过。
+  六节点先完成全部身份预检，独立操作有界并行；仅传变化程序和签名元数据，复用原 native
+  文件；control 保留认证成员分组正常更新。公开校验完成后，三个 current 前进到发布代 151，
+  再经正常组件期望事实及新鲜当前 View 报告闭合。完整权威字段、fact frontier、targets 和
+  endpoint 绑定自动收敛；各 owner 的证书本机状态分别回读，不误当需要跨节点相等的 CRDT 值。
+  原件在 `release151/`。生产 Policy、密钥、宿主网络和 NAT 未改，本地提交未推送。
+- 本次发布源准备遗漏前代签名元数据，正常验证因此保守完整读取了未变 payload；实际传输记录
+  保留。准备入口已补齐经独立验签的前代 catalog／manifest 原文，后续满足前提的未变制品可
+  只做 HTTPS 路径／长度检查；未增加验证回执，也未为此重建或重启客户端。
+
+默认 Go 跳过按真实原因分类，未计为业务通过；受影响的 native Scope／传输、精确制品及
+VM 用例已显式启用。完整制品专项一次达到 Go 整组测试预算，已通过项保留，仅对未完成项
+声明足够测试预算补验；产品超时不变。旧诊断 FD 窗缺乏当前运行证明且停止未确认，不用作
+健康闲置对照。全部失败和复验均见台账。
+
+手机原身份、受保护配置和其他加密槽保全；本轮新身份正常删除，邀请、worker、ADB／SSH
+映射、自有 namespace、slirp 和两个 VM 正常退出。停止后已独立验签报告全库及快照／测量
+引用，并核对 authority 与数据库的字节、身份、mtime 和目录清单不变，见
+`audit-r5-final/summary.json`。历史签名原件和认证进度没有回退。
+
 ## 原生关闭修复、资源冷建与当前待办
+
+本节保留发布 149 当时的历史范围；当前版本与待办以上节为准。
 
 当前总入口为 `deploy/evidence/2026-11-08-release149/final-result.json`；完整命令、制品来源及失败
 索引见同目录 `test-command-ledger.json`。本节覆盖后续真机窗口、受影响的精确候选及已授权发布；
