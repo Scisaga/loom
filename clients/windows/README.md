@@ -20,17 +20,15 @@ those targets. With the restriction off, the URLs do not form an Internet allowl
 There is no separate Destinations editor, Probe object, or geographic classifier.
 LAN authorization remains independent. See the [current business baseline](../../docs/core/control-model.md#服务与策略的当前业务基线).
 
-The previous per-Service preference shape is an implementation and forward-migration
-gap. Its presence in source, storage, screenshots, or tests does not constrain the
-target. New field definitions and migration are not complete; preserve existing
-identity, signed originals, high-water/floor, latch, and report sequence. Do not use
-an old migration command as proof that this new selection model is implemented.
-
-The existing `migrate-policy-selection` command converts an earlier global mode
-to the old per-Service model. It is not the migration for the current target.
-A new forward replacement must retain original protected bytes, verify an actual
-fact-frontier advance, and preserve identity and anti-rollback progress. Ordinary
-startup must not gain an old-format runtime fallback.
+The current protected preference contains one Internet Policy and independent
+LAN choices. Historical global or per-Service settings are inputs to an explicit
+forward replacement. The `migrate-policy-selection` command consumes a certified
+replacement View with `-state`, `-view`, and `-evidence`; UI and data-plane locks
+must be available. It preserves the original protected bytes, identity, keys,
+high-water/floor, latch, and report sequence. The replacement must advance the
+authenticated fact frontier. An ambiguous historical choice remains pending for
+the user to select through the normal UI. Ordinary startup accepts only the
+current model and does not execute historical configuration.
 
 Invitation QR codes, links and files carry only a transaction credential and
 minimal pinned TLS coordinates. They contain no policies, device names or member
@@ -160,6 +158,12 @@ and digest match. Portable Mixed does not report an unloaded Wintun DLL. Normal
 stop releases these handles before upgrade or uninstall; no component-report
 state is persisted separately.
 
+After a normal disconnect has joined data-plane cleanup and private workers,
+the profile sends one final `stopped` report with the latest protected intent
+and no running selection or application proof. The existing report timeout
+bounds delivery even though the runtime context is canceled. An offline control
+can prevent its ACK; process exit alone does not establish delivery.
+
 The client accepts only private authenticated device data and a complete
 certified `DeviceView`. Current runtime state comes from verified LKG and
 HostAdapter readback.
@@ -172,11 +176,13 @@ Build all editions for amd64 and arm64 on the repository host:
 bash ./scripts/build-windows-clients.sh
 ```
 
-Build the reviewed Windows data plane on the same repository host with
-`scripts/build-dataplane.sh windows/amd64 windows/arm64`. The script defaults to
-Linux targets when none are specified. `build-windows-clients.sh` consumes
-prebuilt, signed `loom-windows-dataplane-<version>-<arch>.zip` inputs from its
-configured component directory. It derives the required version from the current
+The current Windows application consumes the separately reviewed `.27` data
+plane. Reproduce it from the exact source and build inputs recorded in that
+native package. The current repository patch and build script produce `.29` for
+the Linux/Android release; those sources cannot be relabeled as the reviewed
+Windows `.27` artifact. `build-windows-clients.sh` consumes prebuilt, signed
+`loom-windows-dataplane-<version>-<arch>.zip` inputs from its configured component
+directory. It derives the required version from the current
 `clientcomponent.DataPlaneVersion` and authenticates both architectures before
 building any edition. Renaming an older signed package does not make it current.
 

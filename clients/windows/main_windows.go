@@ -1209,8 +1209,52 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 	}
 }
 
+func captureWindowsStoppedReport(store *deviceclient.ProtectedStore, reportedAt time.Time) (control.DeviceReport, error) {
+	if _, err := store.Reload(); err != nil {
+		return control.DeviceReport{}, err
+	}
+	lkg := store.LKG()
+	if lkg == nil {
+		return control.DeviceReport{}, errors.New("stopped Windows profile has no certified LKG")
+	}
+	generation, err := windowsNetworkGeneration()
+	if err != nil {
+		return control.DeviceReport{}, err
+	}
+	components, componentErr := windowsComponentReadbacks(0, clientcomponent.RuntimePaths{}, nil)
+	if componentErr != nil {
+		log.Printf("stopped Windows component readback incomplete: %v", componentErr)
+	}
+	activation := clientadapter.Activation{State: clientadapter.State{Preference: store.Preference(), NetworkGeneration: generation}}
+	attempt, err := captureWindowsReport(store, lkg, activation, components, reportedAt, control.RuntimeReadback{State: "stopped"})
+	if err != nil {
+		return control.DeviceReport{}, err
+	}
+	return attempt.report, nil
+}
+
 func runWindowsCertifiedProfile(ctx context.Context, root string, store *deviceclient.ProtectedStore,
-	profile clientruntime.WindowsRuntimeProfile) error {
+	profile clientruntime.WindowsRuntimeProfile) (retErr error) {
+	defer func() {
+		// The generation has returned only after its data plane and private
+		// workers have exited. Reuse the normal report timeout without inheriting
+		// the canceled runtime context or claiming cleanup failures as stopped.
+		if ctx.Err() != nil && retErr == context.Canceled {
+			retErr = nil
+		}
+		if ctx.Err() == nil || retErr != nil {
+			return
+		}
+		final, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		defer cancel()
+		report, err := captureWindowsStoppedReport(store, time.Now())
+		if err == nil {
+			err = deviceclient.Report(final, store, report)
+		}
+		if err != nil {
+			log.Printf("final private signed Windows stopped report unavailable: %v", err)
+		}
+	}()
 	var round uint64
 	for {
 		err := runWindowsGeneration(ctx, root, store, profile, func(ctx context.Context, identity deviceclient.IdentityStore) (control.DeviceViewEnvelope, error) {

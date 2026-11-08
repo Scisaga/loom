@@ -1393,6 +1393,12 @@ Windows 在捕获每份新报告时重读同一个受保护 profile 中唯一持
 已在较早时刻正确捕获的报告保留其原时间和内容，不因后来 Preference 改变而在共享交付层被
 重新解释或全局拒绝；其 ACK 只有与当前持久设置及运行事实再次匹配时才能确认当前状态。
 
+用户正常停止 Windows profile 时，先等待该运行代的数据面清理及私有 worker 全部退出，
+再从最新受保护身份、View 和 Preference 捕获一次 `stopped` 报告。它不携带旧 Selection、
+业务样本、applied 或运行中的 native 组件证明；发送复用现有报告的有界超时，并脱离已经取消
+的运行 context。清理失败不能声称正常 stopped，控制面不可达时如实保留未收到 ACK 的限定；
+不新增持久交付队列，不以 owner 退出替代签报交付证明。
+
 Installed、Portable TUN 与 Portable Mixed 只是 HostAdapter/交付差异：Installed 由 SCM 服务持有 machine DPAPI
 和 TUN，Portable TUN 由提权前台进程持有 user DPAPI 和 TUN，Portable Mixed 只提供同一 runtime 的 mixed
 入口且不改路由。三者消费同一个 profile envelope、候选派生、选择函数、selector 回读和报告 wire；不得各自
