@@ -82,6 +82,8 @@ class CertifiedRuntimeInstrumentedTest {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue("requires an owned live control fixture", args.getString("demoFixture") == "true")
         val deployed = args.getString("demoDeployed") == "true"
+        val automaticReports = args.getString("demoAutomaticReports") == "true"
+        val reportDiagnostics = args.getString("demoReportDiagnostics") == "true"
         val device = UiDevice.getInstance(instrumentation)
         assertEquals("1", device.executeShellCommand("getprop ro.kernel.qemu").trim())
         val context = instrumentation.targetContext
@@ -124,6 +126,14 @@ class CertifiedRuntimeInstrumentedTest {
         val profileID = ProfileCatalog.get(context).state.value.viewedProfileId
         val enrollment = EnrollmentManager.get(context)
         val routing = RouteManager.get(context)
+        var nextReportDiagnostic = 0L
+        var reportDiagnosticIndex = 0
+        fun observeReport() {
+            if (!reportDiagnostics || System.nanoTime() < nextReportDiagnostic) return
+            val value = kotlinx.coroutines.runBlocking { readRuntimeReportDiagnostic(context, profileID) }
+            File(directory, "demo-report-diagnostic-${reportDiagnosticIndex++}.json").writeText(value.toString())
+            nextReportDiagnostic = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        }
         fun click(tag: String) {
             android.util.Log.i("LoomCertifiedFixture", "UI action: $tag")
             compose.onNodeWithTag(tag).performScrollTo().performClick()
@@ -211,8 +221,13 @@ class CertifiedRuntimeInstrumentedTest {
         }
         fun connect() {
             compose.onNodeWithTag("tab-connection").performClick()
-            val phase = VpnRuntime.status.value.phase
-            if (phase == ConnectionPhase.DISCONNECTED || phase == ConnectionPhase.ERROR || VpnRuntime.status.value.activeProfileId != profileID) {
+            val runtime = VpnRuntime.status.value
+            val sameRuntime = when (runtime.phase) {
+                ConnectionPhase.STARTING -> runtime.requestedProfileId == profileID
+                ConnectionPhase.CONNECTED -> runtime.activeProfileId == profileID
+                else -> false
+            }
+            if (!sameRuntime) {
                 click("connection-toggle")
                 // Consent is exercised on this disposable emulator's system UI.
                 device.wait(Until.findObject(By.res("android:id/button1")), 3_000)?.click()
@@ -313,14 +328,20 @@ class CertifiedRuntimeInstrumentedTest {
             require(!independentServices)
             await("deployed runtime must confirm the authorized Scope") { routing.status(profileID).value.currentPaths.size == 1 }
             await("deployed nodes must deliver complete ordinary HTTPS") { business() }
-            kotlinx.coroutines.runBlocking { HealthReporter(context, profileID).send() }
+            if (!automaticReports) kotlinx.coroutines.runBlocking { HealthReporter(context, profileID).send() }
             mark("demo-deployed-connected.json")
-            await("controller must verify the deployed signed report", 120) { File(directory, "demo-deployed-finish").isFile }
+            await("controller must verify the deployed signed report", 120) {
+                observeReport()
+                File(directory, "demo-deployed-finish").isFile
+            }
             click("connection-toggle")
             await("normal disconnect must release deployed VPN") { VpnRuntime.status.value.phase == ConnectionPhase.DISCONNECTED }
-            kotlinx.coroutines.runBlocking { HealthReporter(context, profileID).send() }
+            if (!automaticReports) kotlinx.coroutines.runBlocking { HealthReporter(context, profileID).send() }
             mark("demo-deployed-stopped.json", connected = false)
-            await("controller must verify deployed stopped report", 120) { File(directory, "demo-deployed-stopped").isFile }
+            await("controller must verify deployed stopped report", 120) {
+                observeReport()
+                File(directory, "demo-deployed-stopped").isFile
+            }
             return
         }
         website()

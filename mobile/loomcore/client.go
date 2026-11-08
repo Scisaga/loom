@@ -227,6 +227,9 @@ func androidHostConfig(view control.DeviceView, raw, secret string, websites ...
 	if err := json.Unmarshal([]byte(raw), &document); err != nil {
 		return "", err
 	}
+	// An omitted level enables native trace logging. Android's normal runtime
+	// keeps warning/error diagnostics without tracing every packet and request.
+	document["log"] = map[string]any{"level": "warn"}
 	exclusions := map[string]bool{}
 	if len(websites) == 1 {
 		prefixes, err := websites[0].Exclusions()

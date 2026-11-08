@@ -557,7 +557,12 @@ class LoomVpnService : VpnService(), PlatformInterface {
             val reporter = HealthReporter(this@LoomVpnService, profileID)
             launch {
                 RouteManager.get(this@LoomVpnService).status(profileID).collect {
-                    if (!activeSession() || VpnRuntime.status.value.phase != ConnectionPhase.STARTING) return@collect
+                    if (!activeSession()) return@collect
+                    // A measurement can report while its selector CAS is still
+                    // pending. Completion must wake the same bounded worker so
+                    // that the later confirmed execution is also reported.
+                    if (!it.busy) reportWakeups.trySend(Unit)
+                    if (VpnRuntime.status.value.phase != ConnectionPhase.STARTING) return@collect
                     runtimeOwner(profileID)?.let { owner -> confirmFirstSelection(owner) }
                 }
             }

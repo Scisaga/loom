@@ -182,6 +182,12 @@ func TestAndroidSharesAuthorityAndDerivesOnlyHostRuntime(t *testing.T) {
 	var original, derived map[string]json.RawMessage
 	_ = json.Unmarshal([]byte(testDeviceExecution(state.LKG.View).RuntimeProfile.Config), &original)
 	_ = json.Unmarshal([]byte(profile.Config), &derived)
+	var logging struct {
+		Level string `json:"level"`
+	}
+	if json.Unmarshal(derived["log"], &logging) != nil || logging.Level != "warn" {
+		t.Fatal("Android runtime must explicitly disable native debug/trace logging")
+	}
 	assertRuntimeSelectorRejectionOnly(t, original["outbounds"], derived["outbounds"])
 	if len(derived["inbounds"]) == 0 || len(derived["experimental"]) == 0 {
 		t.Fatal("Android host adapter lost its capture facilities")

@@ -3,6 +3,7 @@ package io.github.scisaga.loom.route
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import io.github.scisaga.loom.BuildConfig
 import io.github.scisaga.loom.enrollment.ManagedProfile
 import io.github.scisaga.loom.enrollment.ManagedProfileStore
 import io.github.scisaga.loom.enrollment.EnrollmentManager
@@ -889,7 +890,7 @@ class RouteManager private constructor(context: Context) {
                 if(runtime.linkObservationViewDigest==profile.viewDigest) runtime.linkObservations ?: "[]".encodeToByteArray() else "[]".encodeToByteArray(),
                 generation, object : AndroidMeasurementObserver {
                 override fun diagnostic(line: String) {
-                    emitEchoDiagnostic(line) { Log.d("Loom", it) }
+                    if (BuildConfig.DEBUG) emitEchoDiagnostic(line) { Log.d("Loom", it) }
                 }
                 override fun completed(body: ByteArray) = runBlocking(ownerContext) {
                     operation.withLock {
@@ -903,7 +904,7 @@ class RouteManager private constructor(context: Context) {
                     // Reporting consumes this already accepted batch without
                     // waiting for selector I/O or another measurement task.
                     onCompleted()
-                    emitMeasurementCompletionDiagnostics(body,
+                    if (BuildConfig.DEBUG) emitMeasurementCompletionDiagnostics(body,
                         emit = { Log.i("Loom", it) }, failed = { Log.w("Loom", "measurement-completed diagnostic unavailable") })
                     refreshFromMeasurements(profileId, profile)
                 }
