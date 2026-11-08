@@ -11,62 +11,66 @@
 
 ## 节点更新与虚拟机续验
 
-用户在本会话随后要求先发布新版、更新现有各节点，再充分执行 Android 模拟器与 Windows VM。
-本次程序更新、必要重启和正式发布已有授权；下节未生产激活的限定属于原窗口。身份、密钥、
-原始签名、认证进度和宿主网络保全继续适用。用户另行允许本地提交，不允许推送。
+用户在本会话要求先发布新版、更新现有节点，再执行 Android 模拟器与 Windows VM；程序更新、
+必要重启与发布已有授权，本地提交获准，未推送。身份、密钥、签名原件及不可回退进度仍须保全。
 
-当前待办：完成两类 VM 的原身份重启／覆盖、签名报告与精确清理；公开发布单独等待证书
-绑定修正授权，不再重复六节点迁移。当前入口为 `deploy/evidence/2026-11-08-node-update/`。
+当前唯一主要待办：确认 `public-tls148-correction-plan.json` 中现有公开 TLS 私钥的额外安全副本及
+两条 Nginx 证书引用修正，正常 reload 后重跑候选目录的正式发布，再签发对应预期组件事实并回读。
+这是具体证书部署授权，不要求新增设备。首次 HTTPS 门禁已拒绝域名错配；最终三个签名 current
+仍为原发布代，不能把节点程序更新或本地候选称为公开指针已推进。该限制不回退节点，也不挂起
+已经完成的 VM 业务。证据总入口为 `deploy/evidence/2026-11-08-node-update/final-result.json`。
 
-三个 control 及 edge、两个启用的 relay 和六客户端均已回读正式候选的精确程序及实际 native；
-未启用职责保持原状。前组报告库一致副本经正式索引入口准备，全部报告键、原文字节、序列
-及其余持久数据保全；源节点备份经解压、CRC、完整摘要和长度验证后换入候选，管理成员
-在原库完成索引准备。结果见 `report-copy147-r3/`、`control-rescue147-local-backup-final/`、
-`control-first-group147/` 与 `control-management147/`。整库密码学审计未执行，部分传输不计备份。
+三个 control 及 edge、两个启用的 relay 和六客户端均已更新、回读精确程序与实际 native，未启用
+职责保持原状。最终又完成五个远端新 SSH 会话与管理工作站本机回读，见
+`fleet148-final-readback-result.json`；三个发布目标的正常签名读回在 `public-pointer148-final/`。
+前组报告库经一致副本、正式索引入口准备、全部原文／键／序列及其他持久桶等价检查、源节点
+备份解压 CRC／全摘要验证后换入，管理成员在原库准备索引。原件入口为 `report-copy147-r3/`、
+`control-rescue147-local-backup-final/`、`control-first-group147/`、`control-management147/`。
+未执行的生产整库密码学审计仍不计通过；两个 VM 的新报告原件已分别逐份验签。
 
-十一项正常前向事实已接受并同步；六身份及固定密钥、latch、认证进度和报告序列经正式迁移
-及独立审计保全。旧的多个 Internet 意图有歧义，按契约保留为待选择，不擅自选择新路径；
-接收与服务职责已运行，不把空 selections 说成六节点自身新业务全通。独立 WG 只补齐本机
-监听输入，消费已有映射或现场核实的本机公网坐标，没有修改 NAT、DNS 或防火墙。旧 owner
-自有接口和相关路由随正常停止精确清理；其他宿主网络保留。一台节点的外部安全链新增了
-来源限定 SSH 拒绝规则，原样保留并单列差异。自有 perf 缓存硬链接造成一次清理拒绝，精确
-去掉该缓存后正常重试通过；没有放宽安装器保护。最终回读见 `fleet147-final-activation-result.json`，
-逐节点结果在 `client-cutover147-r5/`、`client-cutover147-node2-r2/`、`client-cutover147-node6/`。
+十一项前向事实已由正常入口签发并同步，Service 网址保留、旧探测对象正常退役、既有固定
+WG 公钥登记；身份、固定密钥、latch、认证进度与报告序列经正式迁移和独立审计保全。旧的
+多个 Internet 意图有歧义，按契约保留待选择，不擅自选路；接收与服务职责正常运行，空 selections
+不计六节点自身新业务通过。WG 只补齐本机监听输入，使用既有映射或现场核实的本机公网坐标。
+旧 owner 自有接口／路由由正常停止精确清理；未手工修改宿主路由、DNS、NAT 或防火墙。外部
+安全链新增的来源限定 SSH 拒绝规则原样保留，自有 perf 缓存硬链接造成的清理拒绝经精确缓存
+清理与正常重试解决。各拒绝、工具修正及中间候选保留，不放宽安装器、不拼造初始网络快照。
 
-三个分发目标已准备新字节；首次发布因一个认证公开域名返回另一域名证书而未推进任何指针。
-另一入口的新制品完整下载校验通过。原失败见 `publish147-result.json`；仅改两条 Nginx 证书
-引用并安全复制已有证书／匹配私钥的方案在 `public-tls147-correction-plan.json`，未获本次明确
-授权前不应用。公开发布不阻塞已更新节点上的 VM 候选业务验证，预期组件事实留待正常发布
-通过后再签发。Android 与 Windows 的正常加入、完整 HTTPS 和 running 原件已经取得；
-首次权限弹窗、窗口等待及导出观察器失败均保留，重启／覆盖和最终清理结果仍按单独证据判定。
+现场反例及修复：历史 Service 冲突解决原件误经过当前写入限制，现区分历史读取与当前签发，
+原签名／规范原文／因果检查保留；测量索引无序插入及整库集合 GC 改为有界窗口、可删除临时
+子树及完成后的原子移入；Android 启动旧选择取消和 Windows 持久偏好捕获沿前节结果继承。
+节点更新后的 Windows 正式断开另取得实际反例：UI 停止后观察窗内无 stopped ACK，后台仍为
+旧 running。现先等数据面清理及 worker 退出，再以原报告超时从最新受保护状态发送最终 stopped，
+失败不冒充交付。旧失败见 `vm-deployed147/windows-real-r5/`，修复后的正式包结果见
+`vm-deployed147/windows-real148/`。只重建 Windows 应用，Linux／Android 和 native 未重复替换。
 
-现场实际反例及修复：历史 Service 冲突解决原件错误地经过当前写入限制，现已区分历史读取
-与当前签发；原签名、规范原文和因果验证保持。首次测量定位索引的无序插入及整库集合 GC
-已有采样反例，初始化改为有界窗口、可删除临时子树和完成后的原子移入。重复引用、取消、
-崩溃残留、正常重开及原件等价的普通／race 回归通过。较早维护超时、观察器错误及各候选
-来源保留在同目录；测试执行器的整数精度、进程回读时序、规则结构比较与文件描述符修正，
-不改变原 APK 来源，也不冒充产品或网络缺陷。
+Linux 客户端／角色程序来源为本地 `79a8ba29`，Android 正式包为 `b4425b15`，Windows 修复包
+为 `1aa665bd`；均未推送。当前候选目录复用 Linux／Android 及两个 Windows native 包的原字节，
+替换六个 Windows 应用制品；引导脚本字节保留，仅其清单发布坐标正常前进。完整来源、签名目录
+和相关验证见 `source-inventory148.json`、`catalog148-ready.json`、`catalog148-related-tests-result.json`。
+Windows 两架构 MSI 已由既有 WiX 构建器与校验器处理；EXE／MSI 无 Authenticode，仍为预览。
+Linux／Android native 为 `.29`，Windows 保持独立审查的 `.27`，没有换版本字符串冒充同一结果。
 
-源码已按授权在本地提交为 `79a8ba29` 与 `b4425b15`，没有推送。Linux 双架构、Windows
-三形态双架构及 Android 正式签名候选已准备；完整来源见 `source-inventory147.json`。
-Windows MSI 已经现有构建器和验证器处理，但 EXE／MSI 尚无 Authenticode，仍为预览包；
-平台清单签名与代码签名分别记账。Android 发行证书匹配现网正式包，模拟器正式包已正常覆盖
-升级并保留应用标识及首次安装时间；Debug 证书不同，原手机与 Debug 数据未卸载或清空。
-完整本地目录的发布测试已显式执行，无相关跳过，见 `catalog147-release-test-result.json`。
-默认根测试、设备、VM 与实体用例分别记账，不将根检查通过或默认跳过解释为全部业务通过。
+Android 发行证书匹配原正式包，模拟器正式包完成正常覆盖升级，并在加入后再次覆盖、恢复同一
+profile／公钥／平台／latch，验证 high-water 与报告序列不下降、普通 VPN HTTPS 及 running／stopped
+原件。Debug 证书不同，原手机与 Debug 数据未卸载或清空。Windows 通过正式 GUI 加入、精确包
+业务、同一 DPAPI profile 的应用升级与正常重启、两次完整代理 HTTPS、最终 stopped ACK；保存
+实际 CONNECT 头避免把环境代理豁免当作产品流量。两类结果与边界见
+`vm-deployed147/final-business-audit148.json`、`vm-deployed147/ordinary-business-boundary-proof148.json`。
+首次权限弹窗、窗口就绪、旧监听导出与观察器假设失败保留原义，不由测试脚本退出代替业务结果。
 
-用户已澄清：普通公网网址用于探测，特定网站用于实际目标的路径优化。先前将访问限制和
-目标优化混为迁移二选一的问题已撤去。前向操作保留 Service 网址，经正常新事实退役旧探测
-对象，并登记与原固定私钥一致的既有 WG 公钥；职责、可选 Policy 集、身份与密钥保全。
-这些前向事实已由正常入口签发。新的 Windows VM 报告／DPAPI 定向回归、三形态精确启动和
-Android 模拟器扫码已执行；节点更新后的业务、原件和重启另见 `vm-deployed147/`，不与历史结果合并。
-实体 ARM64、真实睡眠、物理网络／显示和蜂窝分别保留缺项，已完成的阶段 4 不重新开启。
+新 Windows 的报告／DPAPI 定向实际测试通过；新六包与 MSI 的真实字节、错钥／篡改拒绝及目录
+投影显式验证通过，无相关跳过。根 Go 检查通过，默认跳过仍是显式输入／opt-in 类，另有无测试
+文件包，不计业务通过。额外 Windows vet 保留未改 Win32 文件中的既有指针提示，未抑制，见
+`windows-stopped148-vet-review.json`。实体 ARM64、睡眠／物理网络／DPI 与蜂窝各自未验，不由 VM 抵扣。
 
-节点更新后的 Windows 正式断开反例：UI 已停止，但控制面在独立观察窗内仍只有旧 running
-原件，见 `vm-deployed147/windows-real-r5/`。原运行循环退出时直接取消私有生产者，未发送最终
-stopped；源码已补为先等待正常清理与 worker 退出，再用原报告超时捕获最新受保护状态并发送。
-相关 DPAPI／报告定向回归实际通过，精确新 Windows 制品及正常 GUI 的 stopped ACK 仍待续验。
-本修复只重建 Windows 应用包，不重启未改的 Linux／Android 或重打 native 字节。
+两测试身份在签报收齐后通过正常新事实删除，三个控制成员墓碑投影一致；原有身份、Service、
+Policy 和密钥未因清理改变。自有模拟器、桌面及 Windows VM 正常退出，精确测试材料清理；
+受保护证据保留，已删除测试身份不得重新加入。见 `vm-deployed147/cleanup-authorizations148/`、
+`vm-deployed147/cleanup-owners148/`、`control-post-cleanup148/synchronization-proof.json`。
+阶段 4、三类短成本窗口及已取得的生命周期结果不重开；同 Hy2 实例回收后冷建连续链、长期成本
+和实体／蜂窝仍保留原限定。普通公网探测与特定目标优化按用户澄清处理，先前迁移二选一已撤去。
+核心工作项保持 open，尚未把公开发布与预期组件事实记为完成。
 
 ## 阶段 4 起的当前续作
 
