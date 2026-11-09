@@ -1677,6 +1677,39 @@ func writeInactiveStatus(store *deviceclient.Store, options Options, state strin
 	value.PossiblePermissionRestoration = store.PossiblePermissionRestoration()
 	return value, WriteStatus(options.Status, value)
 }
+
+// The generation's workers and owned resources have already exited. Preserve
+// their cancellation while giving the final producer report one bounded private
+// request; local termination alone cannot mark that report acknowledged.
+func reportStoppedRuntime(ctx context.Context, store *deviceclient.Store, options Options) error {
+	status, err := writeInactiveStatus(store, options, "stopped")
+	if err != nil {
+		return err
+	}
+	preference, err := clientadapter.ReportedPolicyID(store.LKG().View, status.Preference)
+	if err != nil {
+		fmt.Fprintln(options.Log, "final stopped report preference unavailable")
+		return nil
+	}
+	// Keep the existing individual private-request bound and the installed
+	// service's stop deadline. The old producer's canceled context still carries
+	// its authenticated endpoint dialer, but cannot cancel this last request.
+	pending, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	components, _ := linuxComponentReadbacks(pending, 0)
+	attempt := &runtimeReportAttempt{status: status, report: control.DeviceReport{
+		ViewDigest: status.ViewDigest, ReportedAt: options.Now().UnixMilli(),
+		NetworkGeneration: status.NetworkGeneration, PolicyID: preference,
+		Selections: []control.ReportSelection{}, Observations: []control.Observation{},
+		Components: components, Runtime: control.RuntimeReadback{State: "stopped"},
+	}}
+	err = deviceclient.Report(pending, store, attempt.report)
+	if err != nil {
+		fmt.Fprintln(options.Log, "final stopped report was not acknowledged")
+	}
+	return writeReportConfirmation(options.Status, attempt, runtimeReportResult{attempt: attempt, err: err})
+}
+
 func waitForRepair(ctx context.Context, store *deviceclient.Store, options Options, failure error) error {
 	components, _ := linuxComponentReadbacks(ctx, 0)
 	for {
@@ -1780,8 +1813,7 @@ func Run(ctx context.Context, options Options) (retErr error) {
 			return errors.Join(err, statusErr)
 		}
 		if ctx.Err() != nil {
-			_, err := writeInactiveStatus(store, options, "stopped")
-			return err
+			return reportStoppedRuntime(ctx, store, options)
 		}
 		if errors.Is(err, errRuntimeAddressChanged) {
 			continue
@@ -1793,7 +1825,7 @@ func Run(ctx context.Context, options Options) (retErr error) {
 			return err
 		}
 		if ctx.Err() != nil {
-			return nil
+			return reportStoppedRuntime(ctx, store, options)
 		}
 	}
 }
