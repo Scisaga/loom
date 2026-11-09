@@ -221,6 +221,13 @@ internal fun serviceBusinessProbeInputs(
     }
 }
 
+// One actual read per operation phase. The returned body and authenticated
+// digest come from the same complete protected record, never an earlier I/O.
+internal fun currentRouteState(identity: ManagedProfileStore, expectedView: String): ByteArray? {
+    val (state, view) = identity.stateWithAcceptedViewDigest() ?: return null
+    return state.takeIf { view == expectedView }
+}
+
 /** Applies the shared pure selection and only publishes selector readback. */
 class RouteManager private constructor(context: Context) {
     private val applicationContext = context.applicationContext
@@ -253,9 +260,13 @@ class RouteManager private constructor(context: Context) {
     // fences an A→B→A user choice with byte-identical saved preferences.
     private fun selectorInput(profileId: String, runtime: ProfileRuntime, profile: ManagedProfile, hostCurrent: () -> Boolean = { true },
         plannedScopes: Collection<String> = JSONArray(profile.serviceScopes).strings()): SelectorInput {
-        val identity = ManagedProfileStore.get(applicationContext, profileId)
-        check(catalog.contains(profileId) && identity.acceptedViewDigest() == profile.viewDigest) { "运行配置已替换" }
-        val state = checkNotNull(identity.state())
+        return checkNotNull(selectorInputIfCurrent(profileId, runtime, profile, hostCurrent, plannedScopes)) { "运行配置已替换" }
+    }
+
+    private fun selectorInputIfCurrent(profileId: String, runtime: ProfileRuntime, profile: ManagedProfile, hostCurrent: () -> Boolean = { true },
+        plannedScopes: Collection<String> = JSONArray(profile.serviceScopes).strings()): SelectorInput? {
+        if (!catalog.contains(profileId)) return null
+        val state = currentRouteState(ManagedProfileStore.get(applicationContext, profileId), profile.viewDigest) ?: return null
         cancelSelector(runtime)
         val client = SelectorClient(profile.config)
         planSelectorScopes(runtime, client, plannedScopes)
@@ -272,21 +283,21 @@ class RouteManager private constructor(context: Context) {
     }
 
     private fun selectorInputCurrent(profileId: String, runtime: ProfileRuntime, input: SelectorInput): Boolean {
-        if (!selectorOwnerCurrent(profileId, runtime, input)) return false
-        return ManagedProfileStore.get(applicationContext, profileId).state()?.let {
-            Loomcore.androidPreference(it).contentEquals(input.preference)
-        } == true
+        val state = selectorOwnerState(profileId, runtime, input) ?: return false
+        return Loomcore.androidPreference(state).contentEquals(input.preference)
     }
 
-    private fun selectorOwnerCurrent(profileId: String, runtime: ProfileRuntime, input: SelectorInput): Boolean {
+    private fun selectorOwnerState(profileId: String, runtime: ProfileRuntime, input: SelectorInput): ByteArray? {
         if (!input.hostCurrent() || !catalog.contains(profileId) || synchronized(profiles) { profiles[profileId] !== runtime } ||
             runtime.selectorClient !== input.client ||
             runtime.runningProfile !== input.previousProfile && runtime.runningProfile !== input.profile ||
             runtime.generation != input.generation
-        ) return false
-        val identity = ManagedProfileStore.get(applicationContext, profileId)
-        return identity.acceptedViewDigest() == input.profile.viewDigest
+        ) return null
+        return currentRouteState(ManagedProfileStore.get(applicationContext, profileId), input.profile.viewDigest)
     }
+
+    private fun selectorOwnerCurrent(profileId: String, runtime: ProfileRuntime, input: SelectorInput): Boolean =
+        selectorOwnerState(profileId, runtime, input) != null
 
     private fun requireSelectorInput(profileId: String, runtime: ProfileRuntime, input: SelectorInput) {
         if (!selectorInputCurrent(profileId, runtime, input)) throw SelectionSuperseded()
@@ -371,8 +382,8 @@ class RouteManager private constructor(context: Context) {
             } catch (error: SelectionSuperseded) {
                 currentCoroutineContext().ensureActive()
                 current = operation.withLock {
-                    if (!selectorOwnerCurrent(profileId, runtime, current) || attempt == 2) throw error
-                    val state = checkNotNull(ManagedProfileStore.get(applicationContext, profileId).state())
+                    val state = selectorOwnerState(profileId, runtime, current)
+                    if (state == null || attempt == 2) throw error
                     val preference = Loomcore.androidPreference(state)
                     if (!preference.contentEquals(current.preference)) throw error
                     current.copy(state = state, preference = preference)
@@ -554,9 +565,8 @@ class RouteManager private constructor(context: Context) {
     private fun hasInitialSelectionLocked(profileId: String, profile: ManagedProfile): Boolean {
         val runtime = runtime(profileId)
         val identity = ManagedProfileStore.get(applicationContext, profileId)
-        if (runtime.runningProfile !== profile || !catalog.contains(profileId) ||
-            identity.acceptedViewDigest() != profile.viewDigest) return false
-        val state = identity.state() ?: return false
+        if (runtime.runningProfile !== profile || !catalog.contains(profileId)) return false
+        val state = currentRouteState(identity, profile.viewDigest) ?: return false
         val policyID = JSONObject(Loomcore.androidPreference(state).decodeToString()).optString("policy_id")
         return runtime.application?.hasInitialSelection(policyID, runtime.actual, runtime.actualTargets,
             runtime.actualPolicies, runtime.actualChoices,
@@ -826,8 +836,8 @@ class RouteManager private constructor(context: Context) {
             requestContext.ensureActive()
             val owner=runtime(profileId)
             val running=owner.runningProfile ?: return@withLock null
-            if(running.recordID!=profile.recordID || identity.acceptedViewDigest()!=profile.viewDigest)return@withLock null
-            val body=identity.state() ?: return@withLock null
+            if(running.recordID!=profile.recordID)return@withLock null
+            val body=currentRouteState(identity,profile.viewDigest) ?: return@withLock null
             Triple(owner,owner.generation,owner.measurementSnapshot) to (running to body)
         } ?: return
         val (ownership,requestData)=input
@@ -874,8 +884,8 @@ class RouteManager private constructor(context: Context) {
         lateinit var request: AndroidDeviceRequest
         val input = operation.withLock {
             val runtime = runtime(profileId)
-            if (!measurementProfileCurrent(runtime, profile) || identity.acceptedViewDigest() != profile.viewDigest) return@withLock null
-            val state = identity.state() ?: return@withLock null
+            if (!measurementProfileCurrent(runtime, profile)) return@withLock null
+            val state = currentRouteState(identity, profile.viewDigest) ?: return@withLock null
             val generation = runtime.generation
             val selections = JSONArray(runtime.application?.selectors.orEmpty().filter {
                 it.candidate != "reject" && runtime.actual[it.selector] == it.candidate
@@ -896,7 +906,7 @@ class RouteManager private constructor(context: Context) {
                     operation.withLock {
                         check(owner?.isActive != false && catalog.contains(profileId) && runtime.firstHopRequest === request &&
                             measurementProfileCurrent(runtime, profile) && runtime.generation == generation &&
-                            identity.state()?.let { Loomcore.androidPreference(it).contentEquals(preference) } == true && identity.acceptedViewDigest() == profile.viewDigest) { "首跳测量输入已替换" }
+                            currentRouteState(identity, profile.viewDigest)?.let { Loomcore.androidPreference(it).contentEquals(preference) } == true) { "首跳测量输入已替换" }
                         runtime.resourceObservations = Loomcore.mergeAndroidResourceObservations(
                             runtime.resourceObservations ?: previous, body, profile.resourceCacheIdentity, generation)
                         completedAtElapsed = SystemClock.elapsedRealtime()
@@ -912,7 +922,7 @@ class RouteManager private constructor(context: Context) {
                     val changed=operation.withLock {
                         if(owner?.isActive==false||!catalog.contains(profileId)||runtime.firstHopRequest!==request||
                             !measurementProfileCurrent(runtime, profile)||runtime.generation!=generation||runtime.actualRevisions["access"]!=expectedRevision||
-                            identity.acceptedViewDigest()!=profile.viewDigest||identity.state()?.let { !Loomcore.androidPreference(it).contentEquals(preference) }!=false) return@withLock false
+                            currentRouteState(identity,profile.viewDigest)?.let { !Loomcore.androidPreference(it).contentEquals(preference) }!=false) return@withLock false
                         val result=JSONObject(Loomcore.mergeAndroidTCPRecoveryObservations(currentBody(runtime,runtime.actual),
                             runtime.selectionMemory ?: ByteArray(0),runtime.nativeObservations,body,generation,System.currentTimeMillis()).decodeToString())
                         runtime.nativeObservations=result.getJSONArray("native_observations").toString().encodeToByteArray()
@@ -931,8 +941,7 @@ class RouteManager private constructor(context: Context) {
             operation.withLock {
                 val runtime = runtime(profileId)
                 if (owner?.isActive == false || runtime.firstHopRequest !== request || !measurementProfileCurrent(runtime, profile) ||
-                    runtime.generation != input.second || identity.state()?.let { Loomcore.androidPreference(it).contentEquals(input.third) } != true ||
-                    identity.acceptedViewDigest() != profile.viewDigest) return@withLock
+                    runtime.generation != input.second || currentRouteState(identity, profile.viewDigest)?.let { Loomcore.androidPreference(it).contentEquals(input.third) } != true) return@withLock
                 runtime.resourceObservations = sampled
                 if (!sampled.contentEquals(input.first)) {
                     runCatching { protected.put(ProfileStorage.resourceObservations(profileId), sampled) }
@@ -1045,9 +1054,9 @@ class RouteManager private constructor(context: Context) {
         val input = operation.withLock {
             if (runtime.runningProfile !== profile || runtime.application == null ||
                 runtime.selectorClient != null || runtime.mutableStatus.value.busy ||
-                !catalog.contains(profileId) || ManagedProfileStore.get(applicationContext, profileId).acceptedViewDigest() != profile.viewDigest
+                !catalog.contains(profileId)
             ) return@withLock null
-            selectorInput(profileId, runtime, profile, plannedScopes = onlyScopes ?: JSONArray(profile.serviceScopes).strings())
+            selectorInputIfCurrent(profileId, runtime, profile, plannedScopes = onlyScopes ?: JSONArray(profile.serviceScopes).strings())
         } ?: return
         try {
             selectorIO(profileId, runtime, input) {
@@ -1084,12 +1093,12 @@ class RouteManager private constructor(context: Context) {
             val runtime = runtime(profileId)
             val identity = ManagedProfileStore.get(applicationContext, profileId)
             if (runtime.runningProfile !== profile || runtime.application == null || runtime.selectorClient != null ||
-                !catalog.contains(profileId) || identity.acceptedViewDigest() != profile.viewDigest) return@withLock null
+                !catalog.contains(profileId)) return@withLock null
+            val state = currentRouteState(identity, profile.viewDigest) ?: return@withLock null
             val application = checkNotNull(runtime.application)
             val scopes = JSONArray(profile.serviceScopes).strings().toSet()
             val selected = if (!application.hasCompleteReadback(scopes, runtime.actual, runtime.actualTargets, runtime.actualPolicies, runtime.actualChoices)) scopes
             else {
-                val state = identity.state() ?: return@withLock null
                 val preference = JSONObject(Loomcore.androidPreference(state).decodeToString())
                 val lan = preference.optJSONObject("lan_policy_ids")
                 application.blockedSelectedScopes(preference.optString("policy_id"),
@@ -1113,9 +1122,8 @@ class RouteManager private constructor(context: Context) {
             }
             if (runtime.runningProfile !== profile || runtime.application==null || runtime.selectorClient!=null ||
                 runtime.mutableStatus.value.busy || runtime.selectionMemory==null || !catalog.contains(profileId) ||
-                runtime.actualPolicies["access"].isNullOrBlank() ||
-                ManagedProfileStore.get(applicationContext,profileId).acceptedViewDigest()!=profile.viewDigest) return@withLock null
-            selectorInput(profileId,runtime,profile,plannedScopes = emptyList())
+                runtime.actualPolicies["access"].isNullOrBlank()) return@withLock null
+            selectorInputIfCurrent(profileId,runtime,profile,plannedScopes = emptyList())
         } ?: return
         try {
             selectorIO(profileId,runtime,input) {
