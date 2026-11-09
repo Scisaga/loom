@@ -8,17 +8,22 @@
 
 ## 当前修复与发布判定
 
-当前入口为[TLS 路径边界与真机浏览器完整下载](progress.md#tls-路径边界与真机浏览器完整下载)，
-总原件索引为 `deploy/evidence/2026-11-09-tls-hop-localization/final-result.json`，命令、失败和
-清理在同目录 `test-command-ledger.json`。应用与 native 保持发布 152，各制品精确来源见
-`deploy/evidence/2026-11-09-stopped-report/source-inventory152.json`。
+本会话遗留已拆为独立 issue，优先入口为
+[Android 性能定位与优化](https://github.com/Scisaga/loom/issues/23)，完整分工与具体条件见
+[当前交接](progress.md#会话交接资源合理性与后续-issue)。创建 issue 不抵扣业务完成或性能验收；
+资源成本尚待归因及必要优化，不再用架构描述或 VM 功能通过证明合理。
+
+当前入口为[Android 保数据签名升级与 Release 成本](progress.md#android-保数据签名升级与-release-成本)，
+私有原件在 `deploy/evidence/2026-11-10-release-forward/`。正常公开制品和 native 保持发布 152，
+本轮仅增加私有签名过渡准备工具，真机已实际升级到原正式 Release APK；精确关系见
+同目录 `source-inventory.json`。前一 TLS 专项保持原日期与范围，不重新成为全局阻塞。
 
 | 范围 | 当前结果 | 保留限定 |
 |---|---|---|
 | 阶段 4 | 正式交互、保旧流／精确撤权、Service 重建及扫码连续链按精确前窗继承 | 本轮不重复完整矩阵，也不把用户选择等同撤权 |
-| 阶段 6 | 前窗真机生命周期与三类成本继承；发布 152 的 Linux 最终签报修复继承，新隔离接收端正常停止又取得 ACK 与原件审计 | 历史缺 ACK 不改记；本轮手机仅独立确认服务端接收最终 stopped；没有新增成本窗口 |
-| 阶段 7 | 未变 Android／Windows 精确 VM 结果继承；当前真机经正式加入与 UI 连接，用 Chrome 完整下载原制品目标并验摘要 | 新 RUN 的单一浏览器／传输／窗口结果；原 Conscrypt 指纹 reset 仍在，具体来源设备未知 |
-| 阶段 8／获授权部署 | 发布 152 的候选、篡改拒绝、预检、六节点更新和权威收敛继承；本轮六节点最新并行只读回查通过 | 没有新产品字节或发布代；来源分别继承，未新增实体平台或 Authenticode 结论；未推送 |
+| 阶段 6 | 原 native 生命周期按精确来源继承；新正式 Release 完成空闲、持续 HTTPS、探测项增长三段独立连续成本窗口，同一 Box 内分别核对真实会话与描述；接收端最终 ACK 及全库审计通过 | USB 供电、亮屏、同 UID 工作负载与观察器成本均保留；当前 Release 尚缺测量请求总数的聚合读回，不以样本数代替；手机最终 ACK 返回未独立观测 |
+| 阶段 7 | 新 Android VM 完成真实保数据签名升级及升级前后正式 UI、首业务和自动签报；真机完成原四身份保全、正式 Release 加入与业务；Windows VM 复核执行通道和本地签名／电源能力 | Windows 已验业务按未变精确制品继承；真实蜂窝及各实体能力仍独立缺条件；原 TLS 指纹 reset 的具体来源未知 |
+| 阶段 8／获授权部署 | 发布 152 的候选、预检和六节点更新继承；私有 APK 过渡工具实际输出与设备安装字节一致，SDK 证书／能力验证、篡改拒绝及真实前向升级闭合 | 过渡仅限已验平台范围；正常公开 APK 不替换，原密钥及身份保全；当前无新产品字节或发布代；未推送 |
 
 前窗 TLS 原件在 `deploy/evidence/2026-11-09-tls-source-target/`；本轮原样握手、双序列绑定和
 有界 TTL 对照在 `deploy/evidence/2026-11-09-tls-hop-localization/hop-analysis.json`。相邻 TTL
@@ -31,8 +36,14 @@
 受保护槽、另一 VPN、测试实例和映射均恢复／清理。最终签报先交付，再停止自有 control；
 全库验签及 authority／数据库保全证据在 `browser/audit/result/summary.json`。
 
-蜂窝和各 Windows 实体能力、正式 Windows 签名、Debug→Release 升级冲突及长时／非充电
-成本继续按各自缺项保留；不据此挂起已具条件的测试和发布，也不声称全平台或全量业务通过。
+Debug→Release 保数据交付缺口已在实际 VM 与真机闭合；旧证书 instrumentation 在生产 Android
+仍被允许的实测限定保持，不以终态能力标志冒充拒绝。SignPath 开通史按操作者确认保留，
+当前尚未定位具体提交接线；本地无证书和旧 issue 都不是未开通的证据。Windows 签名准备见
+`windows/signing-readiness-current.json`。蜂窝、各 Windows 实体能力、实际非充电、更长观察
+及测量请求聚合读回继续分别保留，不阻塞已具条件的工作或获授权发布。
+成本数值已交付不等于空闲开销已优化；当前优先入口为
+`research/Android-WireGuard-comparison-analysis.json`。实际 Hy2 窗口及其观察器成本与纯 WG
+不混同；逐次签报的全制品摘要计算已核实，CPU 归因与同机同口径对照尚待执行。
 
 ## 节点更新与虚拟机续验
 

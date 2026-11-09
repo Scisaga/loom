@@ -9,7 +9,102 @@
 用户随后已要求继续当前计划，恢复范围及实际结果见下一节。历史原始证据保持原义；实体终验和
 正式入口回读仍按各任务实际范围判定。
 
+## 会话交接：资源合理性与后续 issue
+
+本次只整理遗留、创建 issue 与交接材料，没有新增性能修复、应用成本窗口或生产变更。
+资源成本还不能按合理通过验收；下一主要入口是
+[Android 性能定位与优化](https://github.com/Scisaga/loom/issues/23)，每次推进一个核心 issue，
+从实际归因、必要修复到正式业务和同条件复测闭环。缺独立外部条件时只挂起对应项。
+
+| 入口 | 剩余结果与条件 |
+|---|---|
+| [Android 成本](https://github.com/Scisaga/loom/issues/23) | 真机 CPU／内存归因、观察器成本分离、实际优化与同条件复测；Android VM 成本另行实测 |
+| [Windows 成本](https://github.com/Scisaga/loom/issues/24) | 同机 x64 VM 的应用进程连续数据、WireGuardNT 对照与必要优化；整个 QEMU 的累计／峰值不抵扣 |
+| [测量计数](https://github.com/Scisaga/loom/issues/25) | 实际发起、失败、取消、共享与预算统计沿正常执行链回读，不以样本数代替 |
+| [Android 签名交付](https://github.com/Scisaga/loom/issues/26) | 最终 guarded 工具来源收口、历史测试证书平台能力审计及自有材料终检；保数据升级成果继承 |
+| [停止签报 ACK](https://github.com/Scisaga/loom/issues/27) | 补手机客户端真实返回证据；服务端已收到及已验签的 stopped 原件保持原义 |
+| [TLS 路径](https://github.com/Scisaga/loom/issues/28) | 特定握手 reset 的归属需要对应链路观测；Chrome 正常完整下载已验，不无限重放 |
+| [长期与规模成本](https://github.com/Scisaga/loom/issues/29) | 更长 USB 供电观察可执行；真实非充电续航仅该部分缺条件 |
+| [Windows 实体](https://github.com/Scisaga/loom/issues/30) | ARM64、真实睡眠、物理网卡和显示逐项缺实体条件，不用 VM 抵扣 |
+| [Windows 签名](https://github.com/Scisaga/loom/issues/5) | 开通史按操作者确认保留，待恢复实际项目／策略／凭据消费者接线及 Authenticode 交付 |
+| [蜂窝专项](https://github.com/Scisaga/loom/issues/16) | 缺真实蜂窝条件，独立挂起；不要求新增设备或阻塞其余工作 |
+
+上述新建／更新正文均已从 GitHub 独立读回核对，旧的独立 DNS 自动化 issue 不属于本次续作。
+受保护交接根为 `deploy/evidence/2026-11-10-release-forward/handoff/`：
+`next-session-prompt.txt` 可直接复制到新会话，`current-state.json` 保存工作区与制品坐标，
+`issue-readback.json` 保存远端正文核对。先核对实际 HEAD／工作区／远端，不回退到旧远端，
+不丢弃未提交的工具与文档；旧来源清单的工具引用更正见新的交接快照，不改写历史原件。
+
+以下章节保留已完成成果及其精确范围，不因新 issue 重开完整验收矩阵。
+
+## Android 保数据签名升级与 Release 成本
+
+本轮私有入口为 `deploy/evidence/2026-11-10-release-forward/`。本节继续现有发布代的精确制品，
+保留原四个手机配置及其身份、密钥、签名原件、floor、high-water、latch 和报告序列。
+Android／Windows 的已验范围继续按各自来源继承；没有重跑前三阶段或完整 Forward 矩阵。
+
+当前实际结果：
+
+- 新建的未加入 Android VM 经正常邀请和 UI 加入、普通 VPN HTTPS、自动 running 与 stopped
+  签报后，实际执行 Debug 到既有 Release 签名的保数据升级，再完成正式 Release 的恢复、
+  首业务和停止。原件审计在 `vm/audit/result/summary.json`；报告中实际 APK 与加载库的独立
+  绑定在 `vm/audit/actual-component-bindings.json`。VM 已正常退出，新身份和网关通过正常
+  control CLI 删除，墓碑与签名历史保留。
+- 真机也已通过同一路径升级到原公开 Release APK，UID、原目录及每个原身份和认证进度
+  均经 Keystore 解密与 native 验证，旧 Debug 产品回装被实际拒绝，见 `phone/upgrade/result.json`。
+  这不依靠卸载、清数据、重加入或替换原身份。
+- 原先仅允许数据交接的证明被实际 AndroidX 签名权限归属拒绝。现复用 SDK 生成临时兼容证明、
+  清除旧能力的终态证明，再安装精确原 Release。仓库入口为
+  `clients/android/scripts/prepare-debug-release-upgrade.py`；其输出与实际安装的过渡包逐字一致，
+  SDK 独立验证和篡改拒绝见 `android/reproducible-entry-final-result.json` 及
+  `android/final-tool-tamper-result.json`。这些私有平台过渡物不替换公开 APK，不新增 Loom 协议。
+- 生产版 Android 仍允许已安装旧证书的 instrumentation；旧能力标志全为 false 不证明该权限
+  已撤销。此项实测保留，不能把 VM 的全局可调试属性或 SDK 能力读取冒充平台拒绝。
+  自有观察器随后更新为原 Release 签名；原 Debug 密钥只收紧本机权限，字节没有更改或复制。
+- 真机正式 Release 已通过新测试配置的文件加入、Policy 选择和正常连接，完成连续空闲、普通
+  HTTPS 业务和合法探测项增长三段窗口。同一 Box 保持，当前选择所持有的真实 Hy2 会话与
+  描述条目分别回读，不把空闲等同于没有需求。成本摘要见 `phone/actual-Release-cost-summary.json`；
+  三段独立窗口及其采集、导航、失败与重试均
+  保存在 `phone/cost-r2/`。原观察器的回环 I/O 预检失败后改为复用现有受限 HTTP 客户端，
+  未改变产品或 native 字节。测量请求总数尚无聚合读口，不以签报样本数冒充发测／失败／取消次数。
+- 对上述成本的 WireGuard 对照分析见 `research/Android-WireGuard-comparison-analysis.json`。
+  该窗口是正式 Release 的进程成本，包含自有观察器、亮屏和正常控制工作，实际传输为 Hy2；
+  不能当作 Loom WG 成本、整机 CPU 或非充电续航。持续进程 CPU 开销仍需优先剖析。
+  源码核对确认每次签报都完整计算当前 APK 和实际加载库的摘要；这是待测的具体热点，
+  尚无调用栈证据证明其成本占比。同机既有 WireGuard 使用 Go 用户态后端，单次系统快照与
+  本窗口的时间、工作负载及内存读法不同，不据此制造性能倍数或泄漏结论。
+- 正常 UI 断开后，最终 stopped 在 control 存活时已接收；独立客户端 ACK 返回仍未额外观测。
+  接收端正常退出并取得真实最终 ACK，随后停止 control。全库原件与快照／样本引用的独立审计
+  见 `phone/audit/result/summary.json`，数据库及权威原件字节、身份、mtime 和清单保持。
+  原四个身份完整字节一致，临时配置经正式 UI 删除，自有私有 JAR、映射、namespace、slirp、
+  接收端及 control 已清理，原 VPN 正常恢复。正常测试代码恢复时只将自有测试包版本向前推进，
+  不卸载、不降级产品、不清数据，也不改原 APK 来源。
+- Windows VM 已正常开机、通过原执行通道读取本地签名与电源能力并退出。原精确候选重新验摘要，
+  接续顺序为先签自有 EXE，再重组 MSI 并签署 MSI，见 `windows/signing-readiness-current.json`。
+  原 VM 的正常业务范围按未变应用与独立 native 来源继承，实体条件不由 VM 抵扣。
+
+Android VM 与 Windows VM 的连续进程资源成本尚缺可交付基线；已有加入、升级、业务及签报
+验收不抵扣该项，真机成本也不转记为 VM 测量。现有归档核对见
+`research/VM-resource-measurement-status.json`。后续须分开记录应用进程、来宾系统与宿主虚拟化
+进程，并绑定各自精确制品、实际传输和工作负载；VM 的分配额度不代表 Loom 的实际消耗。
+Windows 与官方 WireGuardNT 的实现及统计口径对照见
+`research/Windows-WireGuard-comparison-analysis.json`。补读的宿主 service 累计和峰值只属于
+整个 VM 的启动／检查周期，不补记为应用空闲窗口。Windows 运行签报复用该会话开始时的
+组件读回，不继承 Android 逐次签报完整摘要计算的成本归因。
+
+SignPath 开通史按操作者本会话确认保留。当前尚未定位本轮项目、策略与凭据消费者引用；
+旧 issue 和空的本地证书库都不证明云端未开通。现有 Gmail 插件列为已安装，但实际读取接口
+返回不可用；可定位的核对和更正见 `windows/provider-history-current-result.json`。没有重新申请
+账户或提交外部签名请求，原清单验签、未签名预览与其他平台验收继续。
+
+非充电条件的只读核对在 `cost/actual-power-control-prerequisite.json`；现有 USB 集线器没有
+供电切换能力，未使用模拟电池命令。真实蜂窝、各 Windows 实体条件、实际非充电及更长观察仍
+逐项保留，不成为其他工作或获授权发布的全局门槛。当前 TLS 指纹的链路侧归属沿下一节保留，
+没有因此重复网络故障或修改宿主网络。
+
 ## TLS 路径边界与真机浏览器完整下载
+
+本节保留前一专项的版本与场景；签名升级与成本的最新结果以上节为准。
 
 当前总入口为 `deploy/evidence/2026-11-09-tls-hop-localization/final-result.json`，命令、失败与
 清理索引为同目录 `test-command-ledger.json`。本节继续发布 152 后的专项，应用与 native 字节

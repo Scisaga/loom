@@ -199,6 +199,41 @@ the issuing control, connect through the normal VPN action, and confirm the sign
 from the private control service. Cellular/Wi-Fi transition evidence is required
 for runtime acceptance and is tracked in [implementation status](../../docs/progress.md).
 
+### Existing Debug installation to the existing Release signer
+
+For an owned API 33+ installation whose original SDK Debug key is still available,
+`scripts/prepare-debug-release-upgrade.py` prepares a private signature handoff.
+It reads the same protected release-signing input, passes passwords to the pinned
+SDK signer through stdin, and preserves every non-signature APK entry, including
+the native libraries and source provenance. It performs no installation or publication:
+
+```bash
+python3 scripts/prepare-debug-release-upgrade.py \
+  --debug-apk /absolute/demo-debug.apk --release-apk /absolute/demo-release.apk \
+  --debug-keystore /absolute/demo-debug.keystore --sdk /absolute/android-sdk \
+  --output /absolute/demo-private-handoff
+```
+
+The actual AndroidX signature-permission ownership prevented a data-only handoff
+in device testing. The generated order is therefore compatibility transition,
+terminal transition, then the exact original Release APK. The compatibility proof
+temporarily permits the old signer to hand off installed data and signature
+permissions; the terminal proof sets all old capabilities false. Shared UID,
+rollback and authentication capabilities are never granted. An independent SDK
+reader verifies the two exact original certificates, both proofs and their
+capabilities; signed-payload tampering is rejected before handoff signing.
+
+These flags do not establish revocation of every platform use of signing history.
+The tested production Android build still allowed the installed old-certificate
+instrumentation package, while an old Debug product update was actually rejected.
+Keep the old key protected and update any owned observer to the Release signer.
+Do not publish these private API 33+ transitions as generic updates for older
+Android versions, replace the normal public APK, or claim that tool output alone
+proves an on-device upgrade. Actual acceptance must retain the UID and all
+profiles, decrypt their original Keystore slots, validate identities and monotonic
+progress, and exercise normal Release join, connection, business and reports.
+Regenerable observation caches may refresh without changing those identities.
+
 `scripts/emulator-smoke.sh` runs the empty-profile UI check on an explicitly
 selected API 35+ emulator. Use a fresh test profile; the script preserves existing
 app data and system proxy, DNS, and VPN consent settings. The opt-in
