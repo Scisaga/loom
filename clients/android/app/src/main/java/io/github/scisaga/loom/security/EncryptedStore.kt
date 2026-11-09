@@ -118,6 +118,7 @@ class EncryptedStore(context: Context) {
     }
 
     private fun encryptionKey(allowCreate: Boolean): SecretKey {
+        if (!allowCreate) return requireExistingEncryptionKey(keyStore)
         if (!keyStore.containsAlias(STORAGE_ALIAS)) {
             check(allowCreate && directory.listFiles()?.none { it.isFile } == true) {
                 "受保护存储的 Keystore 密钥缺失；原始数据已保留"
@@ -139,14 +140,21 @@ class EncryptedStore(context: Context) {
     }
 
     private fun validateName(name: String) {
-        require(name.matches(Regex("[a-z0-9][a-z0-9.-]{0,63}"))) { "受保护数据名称无效" }
+        require(name.matches(protectedNamePattern)) { "受保护数据名称无效" }
     }
 
     companion object {
         private val storageLock = Any()
+        private val protectedNamePattern = Regex("[a-z0-9][a-z0-9.-]{0,63}")
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val STORAGE_ALIAS = "loom-private-storage-v1"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val FORMAT_VERSION: Byte = 1
+
+        internal fun requireExistingEncryptionKey(keyStore: KeyStore): SecretKey {
+            val key = keyStore.getKey(STORAGE_ALIAS, null)
+            check(key is SecretKey) { "受保护存储的 Keystore 密钥缺失或类型不符；原始数据已保留" }
+            return key
+        }
     }
 }

@@ -42,6 +42,19 @@ data class EnrollmentStatus(
     val possiblePermissionRestoration: Boolean = false,
 )
 
+/** The caller holds the existing commit lock; a short confirmation owns no new authority. */
+internal suspend fun consumeConfigurationResponse(
+    store: ManagedProfileStore,
+    expectedView: String,
+    envelope: ByteArray?,
+    unchanged: (ByteArray) -> Unit,
+    changed: suspend (ByteArray, ByteArray) -> Unit,
+) {
+    val (current, currentView) = checkNotNull(store.stateWithAcceptedViewDigest()) { "设备身份不存在" }
+    if (currentView != expectedView) return
+    if (envelope == null || envelope.isEmpty()) unchanged(current) else changed(current, envelope)
+}
+
 class EnrollmentManager private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -136,7 +149,7 @@ class EnrollmentManager private constructor(context: Context) {
             }
             state to digest
         }
-        val envelope = try {
+        val envelope: ByteArray? = try {
             val request = Loomcore.newAndroidConfigurationRequest(input.first, background, round)
             privateCall(request::run, request::cancel)
         } catch (cancelled: CancellationException) {
@@ -148,17 +161,23 @@ class EnrollmentManager private constructor(context: Context) {
         }
         currentCoroutineContext().ensureActive()
         operation.withLock {
-            if (!ProfileCatalog.get(appContext).contains(profileId) || store.acceptedViewDigest() != input.second) return true
-            // Apply only the envelope to the latest record. In particular, a
-            // report sequence reserved during the HTTP wait cannot be lost.
-            val current = checkNotNull(store.state()) { "设备身份不存在" }
-            val next = Loomcore.acceptAndroidCertifiedView(current, envelope)
-            if (store.certifiedViewDigest(next) == input.second) {
-                store.saveState(next)
-                if (!background) ready(profileId, store.decodeProfile(next), "认证配置已是最新")
-            } else {
-                acceptCertifiedUnlocked(profileId, store, next)
-            }
+            if (!ProfileCatalog.get(appContext).contains(profileId)) return true
+            consumeConfigurationResponse(store, input.second, envelope,
+                unchanged = { current ->
+                    if (!background) ready(profileId, store.decodeProfile(current), "认证配置已是最新")
+                },
+                changed = { current, received ->
+                    // Merge into the actual current record; a report sequence
+                    // reserved during the HTTP wait must never be lost.
+                    val next = Loomcore.acceptAndroidCertifiedView(current, received)
+                    if (store.certifiedViewDigest(next) == input.second) {
+                        store.saveState(next)
+                        if (!background) ready(profileId, store.decodeProfile(next), "认证配置已是最新")
+                    } else {
+                        acceptCertifiedUnlocked(profileId, store, next)
+                    }
+                },
+            )
         }
         return true
     }

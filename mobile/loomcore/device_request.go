@@ -3,6 +3,7 @@ package loomcore
 import (
 	"context"
 	"errors"
+	"reflect"
 	"time"
 
 	"loom/internal/control"
@@ -52,8 +53,18 @@ func NewAndroidConfigurationRequest(body []byte, waitForChange bool, round int64
 		if err != nil {
 			return nil, err
 		}
-		return control.CanonicalEncode(envelope)
+		return androidConfigurationChange(*state.LKG, envelope)
 	}}, nil
+}
+
+// Both values are owned outputs of the authenticated input/fetch boundaries.
+// Full domain equality implies identical canonical bytes; ViewDigest alone
+// cannot identify an unchanged member proof or fact frontier.
+func androidConfigurationChange(previous, envelope control.DeviceViewEnvelope) ([]byte, error) {
+	if reflect.DeepEqual(previous, envelope) {
+		return nil, nil
+	}
+	return control.CanonicalEncode(envelope)
 }
 
 func NewAndroidEnrollmentRequest(body []byte) (*AndroidDeviceRequest, error) {

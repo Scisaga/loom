@@ -15,17 +15,20 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/unix"
 	"loom/internal/control"
 )
+
+var androidRuntimeComponentCache androidComponentCache
 
 // AndroidRuntimeComponents measures the APK backing this executing Go module.
 // Libbox and loomcore are bound into the same native library. The host supplies
 // only its primary package path and the versions embedded in executing code.
 func AndroidRuntimeComponents(apkPath, sourceCommit, dataPlaneVersion string) []byte {
 	pc := uint64(reflect.ValueOf(AndroidRuntimeComponents).Pointer())
-	components, err := measureAndroidComponents(apkPath, sourceCommit, dataPlaneVersion, runtime.GOARCH, pc, func() ([]byte, error) {
+	components, err := androidRuntimeComponentCache.measure(apkPath, sourceCommit, dataPlaneVersion, runtime.GOARCH, pc, func() ([]byte, error) {
 		return os.ReadFile("/proc/self/maps")
 	})
 	if err != nil {
@@ -134,28 +137,24 @@ func loadedLibrary(apk *os.File, size int64, name string, machine elf.Machine, c
 }
 
 func measureAndroidComponents(path, source, version, arch string, pc uint64, readMaps func() ([]byte, error)) ([]control.ComponentReadback, error) {
-	name, machine, err := androidLibrary(arch)
-	if err != nil {
-		return nil, err
-	}
 	apk, err := os.Open(path)
 	if err != nil {
 		return nil, errors.New("APK unavailable")
 	}
 	defer apk.Close()
-	var before, after unix.Stat_t
-	if unix.Fstat(int(apk.Fd()), &before) != nil || before.Mode&unix.S_IFMT != unix.S_IFREG || before.Size <= 0 || before.Size > 512<<20 {
-		return nil, errors.New("APK file identity unavailable")
-	}
-	maps, err := readMaps()
+	identity, err := readAndroidComponentIdentity(apk, pc, readMaps)
 	if err != nil {
-		return nil, errors.New("process mappings unavailable")
+		return nil, err
 	}
-	mapping, err := mappingForPC(maps, pc)
-	if err != nil || mapping.inode != before.Ino || mapping.major != uint64(unix.Major(before.Dev)) || mapping.minor != uint64(unix.Minor(before.Dev)) || mapping.offset > ^uint64(0)-(pc-mapping.start) {
-		return nil, errors.New("APK is not backing executing code")
+	return measureOpenAndroidComponents(apk, source, version, arch, pc, readMaps, identity)
+}
+
+func measureOpenAndroidComponents(apk *os.File, source, version, arch string, pc uint64, readMaps func() ([]byte, error), identity androidComponentIdentity) ([]control.ComponentReadback, error) {
+	name, machine, err := androidLibrary(arch)
+	if err != nil {
+		return nil, err
 	}
-	library, libraryErr := loadedLibrary(apk, before.Size, name, machine, mapping.offset+pc-mapping.start)
+	library, libraryErr := loadedLibrary(apk, identity.size, name, machine, identity.mapping.offset+pc-identity.mapping.start)
 	components := []control.ComponentReadback{}
 	commit, err := hex.DecodeString(source)
 	if err != nil || len(commit) != 20 || hex.EncodeToString(commit) != source {
@@ -164,7 +163,7 @@ func measureAndroidComponents(path, source, version, arch string, pc uint64, rea
 	for _, item := range []struct {
 		id, version string
 		reader      io.Reader
-	}{{"agent", source, io.NewSectionReader(apk, 0, before.Size)}, {"sing-box", version, library}} {
+	}{{"agent", source, io.NewSectionReader(apk, 0, identity.size)}, {"sing-box", version, library}} {
 		if item.reader == nil || control.ValidateText(item.version) != nil {
 			libraryErr = errors.New("native component unavailable")
 			continue
@@ -175,13 +174,112 @@ func measureAndroidComponents(path, source, version, arch string, pc uint64, rea
 		}
 		components = append(components, control.ComponentReadback{ComponentID: item.id, Platform: "android-" + arch, Version: item.version, ArtifactDigest: "sha256:" + hex.EncodeToString(hash.Sum(nil))})
 	}
-	maps, err = readMaps()
-	if err != nil {
-		return nil, errors.New("process mappings unavailable after measurement")
-	}
-	current, err := mappingForPC(maps, pc)
-	if err != nil || current != mapping || unix.Fstat(int(apk.Fd()), &after) != nil || before.Dev != after.Dev || before.Ino != after.Ino || before.Size != after.Size || before.Mtim != after.Mtim || before.Ctim != after.Ctim {
+	current, err := readAndroidComponentIdentity(apk, pc, readMaps)
+	if err != nil || current != identity {
 		return nil, errors.New("executing APK changed during measurement")
 	}
 	return components, libraryErr
+}
+
+// androidComponentCache is one deletable in-process measurement, never a
+// component authority. Holding the measured APK open prevents inode reuse from
+// making a replacement file appear to be the original backing executable.
+type androidComponentCache struct {
+	mu         sync.Mutex
+	apk        *os.File
+	identity   androidComponentIdentity
+	source     string
+	version    string
+	arch       string
+	pc         uint64
+	components []control.ComponentReadback
+}
+
+type androidComponentIdentity struct {
+	device, ino uint64
+	size        int64
+	mtime       unix.Timespec
+	ctime       unix.Timespec
+	mapping     executableMapping
+}
+
+func readAndroidComponentFile(apk *os.File) (androidComponentIdentity, error) {
+	var value unix.Stat_t
+	if unix.Fstat(int(apk.Fd()), &value) != nil || value.Mode&unix.S_IFMT != unix.S_IFREG || value.Size <= 0 || value.Size > 512<<20 {
+		return androidComponentIdentity{}, errors.New("APK file identity unavailable")
+	}
+	return androidComponentIdentity{device: value.Dev, ino: value.Ino, size: value.Size, mtime: value.Mtim, ctime: value.Ctim}, nil
+}
+
+func readAndroidComponentIdentity(apk *os.File, pc uint64, readMaps func() ([]byte, error)) (androidComponentIdentity, error) {
+	maps, err := readMaps()
+	if err != nil {
+		return androidComponentIdentity{}, errors.New("process mappings unavailable")
+	}
+	identity, err := readAndroidComponentFile(apk)
+	if err != nil {
+		return androidComponentIdentity{}, err
+	}
+	mapping, err := mappingForPC(maps, pc)
+	if err != nil || mapping.inode != identity.ino || mapping.major != uint64(unix.Major(identity.device)) || mapping.minor != uint64(unix.Minor(identity.device)) || mapping.offset > ^uint64(0)-(pc-mapping.start) {
+		return androidComponentIdentity{}, errors.New("APK is not backing executing code")
+	}
+	identity.mapping = mapping
+	return identity, nil
+}
+
+func (value androidComponentIdentity) file() androidComponentIdentity {
+	value.mapping = executableMapping{}
+	return value
+}
+
+func (cache *androidComponentCache) clearLocked() {
+	if cache.apk != nil {
+		cache.apk.Close()
+	}
+	cache.apk = nil
+	cache.components = nil
+	cache.identity = androidComponentIdentity{}
+	cache.source, cache.version, cache.arch, cache.pc = "", "", "", 0
+}
+
+func (cache *androidComponentCache) measure(path, source, version, arch string, pc uint64, readMaps func() ([]byte, error)) ([]control.ComponentReadback, error) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	apk, err := os.Open(path)
+	if err != nil {
+		cache.clearLocked()
+		return nil, errors.New("APK unavailable")
+	}
+	retained := false
+	defer func() {
+		if !retained {
+			apk.Close()
+		}
+	}()
+	identity, err := readAndroidComponentIdentity(apk, pc, readMaps)
+	if err != nil {
+		cache.clearLocked()
+		return nil, err
+	}
+	if cache.apk != nil && cache.identity == identity && cache.source == source && cache.version == version && cache.arch == arch && cache.pc == pc {
+		before, beforeErr := readAndroidComponentFile(cache.apk)
+		current, currentErr := readAndroidComponentIdentity(apk, pc, readMaps)
+		after, afterErr := readAndroidComponentFile(cache.apk)
+		if beforeErr != nil || currentErr != nil || afterErr != nil || before != identity.file() || current != identity || after != identity.file() {
+			cache.clearLocked()
+			return nil, errors.New("executing APK changed during cached readback")
+		}
+		return append([]control.ComponentReadback(nil), cache.components...), nil
+	}
+	cache.clearLocked()
+	components, err := measureOpenAndroidComponents(apk, source, version, arch, pc, readMaps, identity)
+	if err != nil {
+		return components, err
+	}
+	cache.apk, cache.identity = apk, identity
+	cache.source, cache.version, cache.arch, cache.pc = source, version, arch, pc
+	cache.components = append([]control.ComponentReadback(nil), components...)
+	retained = true
+	return components, nil
 }

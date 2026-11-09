@@ -364,7 +364,14 @@ func fetchConfiguration(ctx context.Context, store IdentityStore, wait bool, rou
 			if err != nil || len(body) != 0 || response.Header.Get(control.DeviceConfigDigestHeader) != digest || waiting != "" && response.Header.Get(control.DeviceConfigWaitHeader) != waiting {
 				return envelope, errors.New("unchanged device configuration was not confirmed")
 			}
-			envelope = *previous
+			// The private store supplied this already authenticated value. A
+			// short confirmation carries no new envelope to verify or accept.
+			if wait {
+				unchanged.Store(true)
+				// A confirmation must not cancel another member's fresh value.
+				return control.DeviceViewEnvelope{}, errConfigurationUnchanged
+			}
+			return *previous, nil
 		} else if _, err := readCanonicalResponse(response, &envelope); err != nil {
 			return control.DeviceViewEnvelope{}, err
 		}
@@ -377,13 +384,7 @@ func fetchConfiguration(ctx context.Context, store IdentityStore, wait bool, rou
 				return control.DeviceViewEnvelope{}, err
 			}
 			if current == digest {
-				if response.StatusCode != http.StatusNoContent {
-					return control.DeviceViewEnvelope{}, errors.New("configuration wait was not acknowledged")
-				}
-				unchanged.Store(true)
-				// Another authenticated member may already have a new envelope.
-				// A timeout confirmation cannot win that race and cancel it.
-				return control.DeviceViewEnvelope{}, errConfigurationUnchanged
+				return control.DeviceViewEnvelope{}, errors.New("configuration wait was not acknowledged")
 			}
 		}
 		return envelope, nil

@@ -227,10 +227,17 @@ internal class ManagedProfileStore internal constructor(
         transform(current).also(::saveState)
     }
 
-    fun acceptedViewDigest(): String = synchronized(stateLock) {
-        val body = state() ?: return@synchronized ""
-        cachedDigest ?: authenticatedView(body).also { cachedDigest = it }
+    // state() always reads the actual protected record. Its complete-byte
+    // comparison binds cachedDigest to this private validated value; callers
+    // supply no body and consume this snapshot under their commit lock, not
+    // across a network wait.
+    internal fun stateWithAcceptedViewDigest(): Pair<ByteArray, String>? = synchronized(stateLock) {
+        val body = state() ?: return@synchronized null
+        val digest = cachedDigest ?: authenticatedView(body).also { cachedDigest = it }
+        body to digest
     }
+
+    fun acceptedViewDigest(): String = stateWithAcceptedViewDigest()?.second.orEmpty()
     fun possiblePermissionRestoration(): Boolean = synchronized(stateLock) {
         val body = state() ?: return@synchronized false
         cachedRisk ?: restorationRisk(body).also { cachedRisk = it }

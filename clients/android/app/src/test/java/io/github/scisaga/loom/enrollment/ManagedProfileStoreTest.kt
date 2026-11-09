@@ -42,6 +42,49 @@ class ManagedProfileStoreTest {
     }
 
     @Test
+    fun currentBodyAndDigestShareOneActualReadAndReuseOnlyExactValidatedBytes() {
+        val storage = MemoryStorage()
+        var validations = 0
+        var digests = 0
+        val handle = ManagedProfileStore(storage, profileId,
+            validate = { validations++; check(it.decodeToString() != "demo-damaged") },
+            checkAdvance = { _, _ -> },
+            authenticatedView = { digests++; it.decodeToString() },
+            project = { null },
+        )
+        storage.put(stateKey, "demo-first".encodeToByteArray())
+        val first = checkNotNull(handle.stateWithAcceptedViewDigest())
+        assertArrayEquals("demo-first".encodeToByteArray(), first.first)
+        assertEquals("demo-first", first.second)
+        assertEquals(1, storage.reads[stateKey])
+        first.first.fill(0)
+        assertEquals("demo-first", handle.stateWithAcceptedViewDigest()!!.second)
+        assertEquals("demo-first", handle.acceptedViewDigest())
+        assertEquals(3, storage.reads[stateKey])
+        assertEquals(1, validations)
+        assertEquals(1, digests)
+
+        storage.put(stateKey, "demo-second".encodeToByteArray())
+        val second = checkNotNull(handle.stateWithAcceptedViewDigest())
+        assertArrayEquals("demo-second".encodeToByteArray(), second.first)
+        assertEquals("demo-second", second.second)
+        assertEquals(4, storage.reads[stateKey])
+        assertEquals(2, validations)
+        assertEquals(2, digests)
+
+        storage.rejectRead = true
+        assertThrows(IllegalStateException::class.java) { handle.stateWithAcceptedViewDigest() }
+        storage.rejectRead = false
+        assertEquals("demo-second", handle.stateWithAcceptedViewDigest()!!.second)
+        assertEquals(3, validations)
+        assertEquals(3, digests)
+        storage.put(stateKey, "demo-damaged".encodeToByteArray())
+        assertThrows(IllegalStateException::class.java) { handle.stateWithAcceptedViewDigest() }
+        storage.remove(stateKey)
+        assertNull(handle.stateWithAcceptedViewDigest())
+    }
+
+    @Test
     fun currentCertifiedFileImportKeepsIdentityChoiceAndRetiresSeparatePreference() {
         val storage = MemoryStorage()
         val original = "demo-current-identity".encodeToByteArray()
@@ -246,10 +289,16 @@ class ManagedProfileStoreTest {
 
     private class MemoryStorage : ProfileByteStore {
         private val records = mutableMapOf<String, ByteArray>()
+        val reads = mutableMapOf<String, Int>()
+        var rejectRead = false
         var rejectWrite = false
         var dropWrite = false
         var dropKey: String? = null
-        override fun get(key: String) = records[key]?.copyOf()
+        override fun get(key: String): ByteArray? {
+            reads[key] = (reads[key] ?: 0) + 1
+            check(!rejectRead) { "protected read failed" }
+            return records[key]?.copyOf()
+        }
         override fun put(key: String, value: ByteArray) {
             check(!rejectWrite) { "atomic write failed" }
             if (!dropWrite && key != dropKey) records[key] = value.copyOf()

@@ -1,13 +1,55 @@
 package loomcore
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"loom/internal/control"
 	"loom/internal/deviceclient"
 )
+
+func TestAndroidConfigurationChangeOmitsOnlyTheSameCompleteEnvelope(t *testing.T) {
+	previous, body := androidFixture(t, 7, false)
+	identical := previous.Clone()
+	if result, err := androidConfigurationChange(*previous.LKG, *identical.LKG); err != nil || result != nil {
+		t.Fatal("unchanged authenticated configuration was encoded again", err)
+	}
+	// The complete View is unchanged, but the signed fact frontier advanced.
+	next, _ := androidFixture(t, 8, false)
+	if next.LKG.ViewDigest != previous.LKG.ViewDigest {
+		t.Fatal("test needs an unchanged execution View")
+	}
+	result, err := androidConfigurationChange(*previous.LKG, *next.LKG)
+	want, _ := control.CanonicalEncode(*next.LKG)
+	if err != nil || len(result) == 0 || !bytes.Equal(result, want) {
+		t.Fatal("new authenticated frontier was omitted or its signed bytes changed", err)
+	}
+	current, sequence, err := deviceclient.AdvanceReportSequence(previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	currentBytes, _ := deviceclient.EncodeIdentityState(current)
+	accepted, err := AcceptAndroidCertifiedView(currentBytes, result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := decodeState(accepted)
+	if err != nil || state.ReportSequence != sequence || state.PrivateKey != previous.PrivateKey ||
+		!reflect.DeepEqual(state.LKG, next.LKG) || !state.AuthenticatedLatch {
+		t.Fatal("configuration response lost concurrent sequence or exact authority", err)
+	}
+	if err := CheckAndroidDeviceStateAdvance(accepted, body); err != nil {
+		t.Fatal("configuration response regressed its authenticated input", err)
+	}
+	damaged := next.Clone()
+	damaged.LKG.Signature = previous.LKG.Signature
+	if result, err := androidConfigurationChange(*previous.LKG, *damaged.LKG); err == nil || result != nil {
+		t.Fatal("a different invalid envelope bypassed the normal canonical verifier")
+	}
+}
 
 func TestAndroidPrivateRequestCancellationAndConcurrentProgress(t *testing.T) {
 	state, body := androidFixture(t, 7, false)
