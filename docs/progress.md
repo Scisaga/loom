@@ -9,7 +9,58 @@
 用户随后已要求继续当前计划，恢复范围及实际结果见下一节。历史原始证据保持原义；实体终验和
 正式入口回读仍按各任务实际范围判定。
 
+## TLS 路径边界与真机浏览器完整下载
+
+当前总入口为 `deploy/evidence/2026-11-09-tls-hop-localization/final-result.json`，命令、失败与
+清理索引为同目录 `test-command-ledger.json`。本节继续发布 152 后的专项，应用与 native 字节
+没有改变；阶段 4、阶段 6 成本和两个 VM 的已验范围沿各自精确来源继承，没有重开完整矩阵。
+
+当前待办按具体条件保留：
+
+- 当前真机 Conscrypt 原样握手在特定路径上的 reset 仍未归属。本轮缩小了触发边界，尚不能
+  指定设备、运营方或完整排除捕获点以下的机制。下一主要入口为上述 `final-result.json` 的
+  链路侧交接材料；需要相应观测条件，不继续盲目重跑手机或修改网络。
+- Chrome 经正常 Loom VPN 已取得同一制品目标的完整响应；这只闭合本轮浏览器、临时配置、
+  传输与窗口，不把另一 TLS 指纹的失败改记成功，也不承诺全部 TLS 或长期稳定性。
+- 蜂窝、Windows 各项实体条件、Authenticode、Debug→Release 签名冲突，以及正式 Release／
+  非充电／更长成本仍分别保留缺项；不阻塞已具条件的测试、候选准备和获授权发布。
+
+本轮实际完成：
+
+- 对当前真机捕获的原样握手执行有界 TTL 对照。每条连接通过两端随机初始 TCP 序列及
+  keepalive／ACK 绑定，再发送相同字节；没有假定 NAT 保留端口。相邻 TTL 的重复结果
+  不同，其中触发 reset 的握手尚未到达目标捕获点，目标也没有相应 RST 发送记录。原始抓包、
+  ICMP 引用、每例过滤器、退出与精确清理均保留，见 `hop-analysis.json` 和 `case-*/`。
+  结论只覆盖采样路径、时段与报文；源端捕获统计存在未落盘差额，未声称完整捕获，也未
+  从返回 RST 的 TTL 推断来源。主机过滤只读检查没有取得具体归属，不能以未见标记排除一切机制。
+- 浏览器预检拒绝了已过期的旧测试 control 证书。旧 authority、手机原身份和原配置保持；
+  使用现有隔离工具建立新 RUN，经正常邀请、CameraX／ZXing 产品回调、加密持久化与正式
+  UI 选择、连接临时配置。Chrome 自身新标签页正常请求唯一标记 URL，获得安全 TLS、成功
+  HTTP 响应、完整下载与预期摘要；服务端独立日志、实际网关抓包、Kotlin／native 选择与
+  同一 Box 回读一致。原件在 `browser/phone/browser-attempt2/` 和 `browser-target-log.json`。
+  Chrome 的下载导航中止事件按下载交接解释，下载过程事件与实际完整文件共同验证；文件核对
+  前未捕获终态事件，没有补造该事件，也不把下载交接误记成业务失败。
+- 当前安装 APK 的完整字节及 APK 内实际映射的 native ELF 段分别核对，保持原源码与修订，
+  见 `browser/phone/actual-loaded-native-libraries.json`。旧夹具的传输标记、显式 WG 输入、
+  路径引用、浏览器旧接口与菜单焦点观察器等失败均保留，仅修正自有测试工具，没有修改产品。
+- 手机自动 running 与最终 stopped 原件已在 control 停止前接收，停止项无伪造选择或 applied；
+  手机客户端最终 ACK 返回未作独立观测，不以服务端接收或 owner 退出代替该证明。接收端
+  CLI 则在 control 存活时正常退出并确认最终 ACK。停止后全报告库及快照／测量引用独立
+  验签，数据库和权威原件字节、身份、mtime 与目录清单保持，见 `browser/audit/result/summary.json`。
+- 本轮新身份及失败夹具已通过正常 control CLI 收口，墓碑和签名历史保留；临时手机配置
+  经正式 UI 删除，原身份完整摘要及其他原加密槽一致，原 VPN 正常恢复。仅移除自有下载、
+  标签页、QR 文件和映射，namespace、slirp、接收端与 control 均退出。
+- 六节点独立管理通道有界并行只读回查通过，实际客户端、native 和原有启用职责仍绑定
+  发布 152，见 `fleet152-readback-result.json`。没有新建发布代、重启生产或修改生产授权、
+  密钥、路由、DNS、防火墙及 NAT；本地文档提交不推送。
+
+本轮没有新增成本窗口。前窗同一 APK 的三类连续采样及其 USB、亮屏、Debug 和观察器开销
+限定继续按 `deploy/evidence/2026-11-09-post149/cost-final-summary151.json` 继承；浏览器执行
+耗时只属本次含观测开销的单次结果，不能替代内部建链时间、成本或长期分位数。
+
 ## 最终停止签报、TLS 双端定位与发布 152
+
+本节保留发布 152 及上一专项窗口的范围；最新浏览器结果、路径边界和待办以上节为准。
 
 当前总入口为 `deploy/evidence/2026-11-09-stopped-report/final-result.json`，完整命令、失败、
 来源及清理索引为同目录 `test-command-ledger.json`；TLS 专项原件在

@@ -8,26 +8,28 @@
 
 ## 当前修复与发布判定
 
-当前入口为[最终停止签报、TLS 双端定位与发布 152](progress.md#最终停止签报tls-双端定位与发布-152)，
-总原件索引为 `deploy/evidence/2026-11-09-stopped-report/final-result.json`，命令与失败在同目录
-`test-command-ledger.json`；各制品来源分别见 `source-inventory152.json`。
+当前入口为[TLS 路径边界与真机浏览器完整下载](progress.md#tls-路径边界与真机浏览器完整下载)，
+总原件索引为 `deploy/evidence/2026-11-09-tls-hop-localization/final-result.json`，命令、失败和
+清理在同目录 `test-command-ledger.json`。应用与 native 保持发布 152，各制品精确来源见
+`deploy/evidence/2026-11-09-stopped-report/source-inventory152.json`。
 
 | 范围 | 当前结果 | 保留限定 |
 |---|---|---|
 | 阶段 4 | 正式交互、保旧流／精确撤权、Service 重建及扫码连续链按精确前窗继承 | 本轮不重复完整矩阵，也不把用户选择等同撤权 |
-| 阶段 6 | 前窗真机生命周期与三类成本继承；新 Linux 修复正常停止和修复等待停止的最终签报，实际 ACK 与签名原件闭合 | 旧缺 ACK 不改记；新停止耗时不当长期成本，既有 USB／Debug 成本限定保持 |
-| 阶段 7 | 未变 Android／Windows 精确 VM 结果继承；当前真机新增普通 VPN 特定目标重测并正常停止 ACK | 对照 HTTPS 成功、该目标各次失败；双端额外 RST 已定位到捕获点间，具体来源设备仍未知 |
-| 阶段 8／获授权部署 | 新 Linux 两架构候选验签、篡改拒绝及安装预检通过；六节点程序更新、公开发布 152、实际组件报告及三个 control 权威收敛闭合 | Android／Windows 与 native 字节复用，沿各自来源继承；未新增实体平台或 Authenticode 结论；未推送 |
+| 阶段 6 | 前窗真机生命周期与三类成本继承；发布 152 的 Linux 最终签报修复继承，新隔离接收端正常停止又取得 ACK 与原件审计 | 历史缺 ACK 不改记；本轮手机仅独立确认服务端接收最终 stopped；没有新增成本窗口 |
+| 阶段 7 | 未变 Android／Windows 精确 VM 结果继承；当前真机经正式加入与 UI 连接，用 Chrome 完整下载原制品目标并验摘要 | 新 RUN 的单一浏览器／传输／窗口结果；原 Conscrypt 指纹 reset 仍在，具体来源设备未知 |
+| 阶段 8／获授权部署 | 发布 152 的候选、篡改拒绝、预检、六节点更新和权威收敛继承；本轮六节点最新并行只读回查通过 | 没有新产品字节或发布代；来源分别继承，未新增实体平台或 Authenticode 结论；未推送 |
 
-TLS 原件在 `deploy/evidence/2026-11-09-tls-source-target/`，其中 `two-ended-RST-witnesses.json`
-只对实际匹配的双端连接作出处判断。当前 ARM64 与历史 VM 的握手原样分开；自有 namespace
-中的返回 RST 可能由 slirp 合成，不能从其 TTL 推断远端来源。记录拆分仅为诊断，不能替代
-完整 HTTPS 或成为产品规避。特定目标的当前业务缺口仍 open，主机侧有界观测已完成，后续
-主要入口为有授权的链路侧归属定位。
+前窗 TLS 原件在 `deploy/evidence/2026-11-09-tls-source-target/`；本轮原样握手、双序列绑定和
+有界 TTL 对照在 `deploy/evidence/2026-11-09-tls-hop-localization/hop-analysis.json`。相邻 TTL
+重复结果及未抵达目标时的额外 RST 缩小了触发范围，尚不证明具体设备或运营方；捕获差额与
+主机侧只读检查的能力限定均保留。当前真机与历史 VM 样本不混同，namespace 返回 RST 的 TTL
+不用于归属。没有产品拆包规避；新 Chrome 完整下载只闭合其实际场景，原指纹的失败继续 open。
 
-默认跳过不计通过；本轮受影响 Linux 用例显式执行，全部原始失败与复验保留。手机原身份、
-受保护槽、另一 VPN、测试实例和映射均已恢复／清理。最终签报先交付，再停止自有 control；
-报告全库验签及 authority／数据库字节、身份、mtime、目录清单不变有独立证据。
+默认跳过不计通过；产品未变用例按精确前窗继承，本轮检查及工具失败原样记账。旧测试证书
+过期没有通过原件替换或手机身份覆盖绕过；新隔离 RUN 的测试身份正常删除。手机原身份、
+受保护槽、另一 VPN、测试实例和映射均恢复／清理。最终签报先交付，再停止自有 control；
+全库验签及 authority／数据库保全证据在 `browser/audit/result/summary.json`。
 
 蜂窝和各 Windows 实体能力、正式 Windows 签名、Debug→Release 升级冲突及长时／非充电
 成本继续按各自缺项保留；不据此挂起已具条件的测试和发布，也不声称全平台或全量业务通过。
