@@ -8,32 +8,29 @@
 
 ## 当前修复与发布判定
 
-当前入口为[控制连接回收、当前签报与发布 151](progress.md#控制连接回收当前签报与发布-151)，
-总原件索引为 `deploy/evidence/2026-11-09-post149/final-result.json`，命令与全部失败在同目录
-`test-command-ledger.json`。下文旧日期、旧发布代的待办只保留当时范围。
+当前入口为[最终停止签报、TLS 双端定位与发布 152](progress.md#最终停止签报tls-双端定位与发布-152)，
+总原件索引为 `deploy/evidence/2026-11-09-stopped-report/final-result.json`，命令与失败在同目录
+`test-command-ledger.json`；各制品来源分别见 `source-inventory152.json`。
 
 | 范围 | 当前结果 | 保留限定 |
 |---|---|---|
-| 阶段 4 | 正式 Policy 接管、保旧流／精确撤权、Service 重建及扫码连续链按前窗精确制品继承；新库另做相应 Scope、传输与生命周期回归 | 未重复完整排列矩阵；用户选择与授权撤回仍分开 |
-| 阶段 6 | 修复共享 HTTPSelector 的无 owner 空闲连接；当前真机完成三类连续成本窗、同 Box 的 Hy2 Lease／回收／冷建及独立 WG 业务 | 成本含 Debug 观察开销、充电与亮屏；短暂 unknown 和接收 daemon 最终 stopped 未 ACK 如实保留；空 epoch 不证明连续性 |
-| 阶段 7 | Android VM 正式同签名升级及升级前后业务／签报；Windows x64 VM 实际 MSI 升级和三种形态的加入、业务、重启、签报、DPAPI／SID／路由保全均完成 | 初次 UI 时序失败保留；VM 不抵扣 ARM64、真实睡眠、物理网卡／DPI。蜂窝缺设备只挂该项 |
-| 阶段 8／获授权部署 | 精确候选、来源、签名／lineage、篡改拒绝和安装预检已执行；六节点更新，公开发布代 151、正常组件期望及新鲜报告、三个 control 权威投影自动收敛 | Linux／Android native 与 Windows native 来源分别绑定；Windows Authenticode 仍是未签预览；未推送本地提交 |
+| 阶段 4 | 正式交互、保旧流／精确撤权、Service 重建及扫码连续链按精确前窗继承 | 本轮不重复完整矩阵，也不把用户选择等同撤权 |
+| 阶段 6 | 前窗真机生命周期与三类成本继承；新 Linux 修复正常停止和修复等待停止的最终签报，实际 ACK 与签名原件闭合 | 旧缺 ACK 不改记；新停止耗时不当长期成本，既有 USB／Debug 成本限定保持 |
+| 阶段 7 | 未变 Android／Windows 精确 VM 结果继承；当前真机新增普通 VPN 特定目标重测并正常停止 ACK | 对照 HTTPS 成功、该目标各次失败；双端额外 RST 已定位到捕获点间，具体来源设备仍未知 |
+| 阶段 8／获授权部署 | 新 Linux 两架构候选验签、篡改拒绝及安装预检通过；六节点程序更新、公开发布 152、实际组件报告及三个 control 权威收敛闭合 | Android／Windows 与 native 字节复用，沿各自来源继承；未新增实体平台或 Authenticode 结论；未推送 |
 
-实际源码、AAR／APK／CLI／Windows 包与 manifest 关系见 `source-inventory151.json`；
-真机成本及其采样边界见 `cost-final-summary151.json`。本轮私有总目录中的 `run5/`、
-`android-vm151/`、`windows151/`、`release151/` 和 `audit-r5-final/` 分别保留原始结果。
-Android 直接 Debug→Release 的签名冲突已确认，未绕过。所有原身份、密钥、认证进度、latch、
-报告序列及历史签名保全；测试新身份正常删除，自有实例、worker、映射和 VM 已清理。
+TLS 原件在 `deploy/evidence/2026-11-09-tls-source-target/`，其中 `two-ended-RST-witnesses.json`
+只对实际匹配的双端连接作出处判断。当前 ARM64 与历史 VM 的握手原样分开；自有 namespace
+中的返回 RST 可能由 slirp 合成，不能从其 TTL 推断远端来源。记录拆分仅为诊断，不能替代
+完整 HTTPS 或成为产品规避。特定目标的当前业务缺口仍 open，主机侧有界观测已完成，后续
+主要入口为有授权的链路侧归属定位。
 
-默认跳过不计为通过；相关用例显式执行。一次完整制品测试达到整组预算后，仅补跑未完成项，
-已有通过和原超时同时保留。接收 daemon 正常退出只证明本地停止，未送达的最终 ACK 不冒充
-已交付。各 control 的本机证书读回是 owner／时间相关运行投影，不能以相互不同判定 CRDT
-不收敛；其权威绑定与全部其他权威字段已分别核对。
+默认跳过不计通过；本轮受影响 Linux 用例显式执行，全部原始失败与复验保留。手机原身份、
+受保护槽、另一 VPN、测试实例和映射均已恢复／清理。最终签报先交付，再停止自有 control；
+报告全库验签及 authority／数据库字节、身份、mtime、目录清单不变有独立证据。
 
-当前外部缺项及唯一主要入口见上链进度顶部。特定 Android 制品目标仍没有完整成功的普通
-VPN HTTPS 原件；已有原样 ClientHello 的外部 reset 与目标本机对照，触发者未知。其他 HTTPS
-和诊断 ServerHello 不抵扣它。长时／非充电成本、正式 Windows 签名和各实体能力分别保留，
-不作全平台或全量业务已通过的结论，也不挂起已完成的候选准备与获授权发布。
+蜂窝和各 Windows 实体能力、正式 Windows 签名、Debug→Release 升级冲突及长时／非充电
+成本继续按各自缺项保留；不据此挂起已具条件的测试和发布，也不声称全平台或全量业务通过。
 
 ## 节点更新与虚拟机续验
 
