@@ -10,6 +10,19 @@
 
 ## Android 性能归因与后台复测
 
+本轮已按用户要求暂停，供系统关机维护。正常 Android 26／`0.5.19`，源码 `1e5dd71d`，
+已前向安装到真机；同锁内报告序列提交、成员推进检查去重、配置／报告读取以及本机观测阶段
+合并已实现，保留真实解密、前进检查、持久回读及 I/O 前后 fence。复用 `b3ed979f` 的原 native
+字节，相关 Android 单测、正式构建、签名、双 ABI 来源与仓库检查通过。
+本轮正常 25 的完整后台基线已取得，正常 26 的对应窗口因维护中断，尚无完整配对结论；
+不得把部分样本拼成连续窗口，资源合理性仍未通过。正常 26 的无观察器窗口、业务回归及 VM
+复测尚未执行。原配置身份字节已核对，测试身份、认证进度及原件也保留供续作，没有删除或重建；
+原 VPN 已恢复，自有观察器、采集器、隔离 runtime 与映射已停止。
+精确暂停状态与恢复前提见私有
+`deploy/evidence/2026-11-10-release-forward/handoff/maintenance-pause-state.json` 和
+`handoff/maintenance-next-session-prompt.txt`。原交接与既有验收证据保持原义；本轮暂停不能套用
+上一轮“临时身份已删除”的结论，也不能直接重跑要求新 authority 的 fixture。
+
 当前入口为[Android 性能定位与优化](https://github.com/Scisaga/loom/issues/23)，仍保持 open。
 实际 Go CPU／heap、Java 采样、整进程后台基线及观察器成本原件已形成，最小修复和正常 25 的
 独立完整后台长窗已完成。前后进程开销观测下降，但预定工程目标仍未达到，资源合理性未通过；
@@ -28,7 +41,7 @@
   fence 保持。每次实际受保护读取仍从 Keystore 取得现存密钥并执行 GCM 解密，不以缓存替代
   受保护解密，也没有放宽持久回读、失败保全和新字节认证。
 
-当前正常 APK 为 Android 25／`0.5.18`，源码 `d052a515`；相对 `b3ed979f`，其 Go／native 输入
+上一轮正常 APK 为 Android 25／`0.5.18`，源码 `d052a515`；相对 `b3ed979f`，其 Go／native 输入
 未变，复用该提交的正常 AAR 原字节。私有诊断 APK 使用独立的诊断 AAR，只供显式剖析，正常 APK
 不含诊断接口；两者均已通过签名、版本、源码、双 ABI、实际 AAR 绑定及相关构建检查。
 精确来源在 `deploy/evidence/2026-11-10-release-forward/performance/normal25/` 和

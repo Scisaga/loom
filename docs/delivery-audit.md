@@ -8,6 +8,14 @@
 
 ## 当前修复与发布判定
 
+本轮按用户要求暂停等待系统维护。正常 Android 26／`0.5.19`（`1e5dd71d`）已前向安装，
+复用原 native 字节；新增去重修复及相关检查完成。正常 25 后台基线完整，正常 26 对应窗口
+被维护中断，无完整配对结论，无观察器窗口和本轮 VM／业务回归未执行。原有配置与本轮测试
+身份、认证进度和签名原件均保全，原 VPN 已恢复，自有测试进程及映射已停止；本轮测试身份
+没有删除，不套用下文上一轮的清理结论。续作入口为私有
+`deploy/evidence/2026-11-10-release-forward/handoff/maintenance-next-session-prompt.txt`，
+资源合理性与当前性能工作保持 open。
+
 当前优先入口为[Android 性能定位与优化](https://github.com/Scisaga/loom/issues/23)，仍保持 open。
 实际归因、最小修复和后台复测的当前状态见
 [Android 性能归因与后台复测](progress.md#android-性能归因与后台复测)，其他具体缺项见
