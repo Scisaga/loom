@@ -8,22 +8,50 @@
 
 ## 当前修复与发布判定
 
-本会话遗留已拆为独立 issue，优先入口为
-[Android 性能定位与优化](https://github.com/Scisaga/loom/issues/23)，完整分工与具体条件见
-[当前交接](progress.md#会话交接资源合理性与后续-issue)。创建 issue 不抵扣业务完成或性能验收；
-资源成本尚待归因及必要优化，不再用架构描述或 VM 功能通过证明合理。
+当前优先入口为[Android 性能定位与优化](https://github.com/Scisaga/loom/issues/23)，仍保持 open。
+实际归因、最小修复和后台复测的当前状态见
+[Android 性能归因与后台复测](progress.md#android-性能归因与后台复测)，其他具体缺项见
+[原交接](progress.md#会话交接资源合理性与后续-issue)。已经形成 Go／Java 剖析、观察器成本与
+应用进程成本证据，正常 25 独立后台长窗及窗后业务、审计与清理已完成，资源合理性仍未通过。
+前后长窗观测下降，但预定工程目标未达到；不同临时身份与 RUN 的比较限制保留，同 RUN 的
+诊断短窗独立记录，不能把全部改善归给单个修复。剩余为内部性能优化工作。
 
-当前入口为[Android 保数据签名升级与 Release 成本](progress.md#android-保数据签名升级与-release-成本)，
-私有原件在 `deploy/evidence/2026-11-10-release-forward/`。正常公开制品和 native 保持发布 152，
-本轮仅增加私有签名过渡准备工具，真机已实际升级到原正式 Release APK；精确关系见
-同目录 `source-inventory.json`。前一 TLS 专项保持原日期与范围，不重新成为全局阻塞。
+已落实组件实际执行映射及文件替换绑定的摘要缓存、合法 `204` 的 unchanged 消费，以及同阶段
+实际受保护身份读取去重。新响应／证明仍完整认证，实际文件身份核对、Keystore 取现存 key、GCM
+解密、持久回读和 I/O 前后重新读取保持；不以缓存替代受保护解密。
+正常 Android 25／`0.5.18` 固定源码 `d052a515`，相对 `b3ed979f` 未改 Go／native 并复用其正常 AAR；
+私有诊断 AAR／APK 独立标记，正常 APK 不含诊断接口。签名、版本、源码及双 ABI 实际字节绑定
+均已核对。私有来源在 `deploy/evidence/2026-11-10-release-forward/performance/normal25/` 与
+`performance/diagnostic25/`，没有重写复用 AAR 的原构建来源。
+
+真机正式 UI 加入、Policy、普通 VPN HTTPS、正常 25 同临时身份恢复与精确组件签报已完成，
+原 UID、原配置身份、密钥及认证进度保持。Home 后台长窗完整结束，窗前后 USB 供电、亮屏、
+当前 UID 的 VPN agent、实际 APK／native、同 PID／启动时间及窗前后 Box 身份均通过回读，warn 日志
+配置保留实际范围。PSS 与 RSS 分别记录，内存分类在 CPU 窗外采集。全部 running／unknown
+原始报告、单 View Scope、全库签名与键／序列／引用审计通过，不从 unknown 推断 VPN 中断。
+精确指标与机器、网络坐标只进入私有 `performance/run1/`、`performance/run2/`。
+
+窗后通过四条正式资源事实完成 WG 普通首跳及原值恢复；Chrome 新进程的新自有标签页取得正常
+TLS 和完整 HTTP/2 正文，恢复后 Hy2 的另一次 fresh 请求也通过。实际 native peer、双端连续
+签名 counter 的 View／epoch／增量及临时身份持久 frontier 已核对，不把聚合累计或同期探测
+流量当成单个 HTTPS 字节。新 helper 两次安装因平台 `USER_RESTRICTED` 被拒，独立挂起该
+安装路径；既有 Chrome 完成业务，没有降低安全设置、重放事实或覆盖原失败证据。
+
+正常停止、临时配置删除及原身份集合保全、测试身份正常删除／墓碑、网关真实最终 ACK、自有
+映射与隔离进程退出均已完成；手机 ACK 返回仍沿[独立专项](https://github.com/Scisaga/loom/issues/27)
+保持 open。精确文件允许清单及空目录清理已完成，未知材料与共享 sampler 保留；自有测试包
+前向恢复原 AndroidJUnit 入口并核对实际
+字节，原 VPN 经正常 UI 恢复，当前 active type 与 Home 已回读。
+
+生产公开制品仍为发布 152，没有新 push、发布指针或生产配置激活。原签名交付及 TLS 专项保持
+各自日期与来源，已有验收不重开；其他 issue 只按各自真实缺项推进，独立外部阻塞只挂起对应项。
 
 | 范围 | 当前结果 | 保留限定 |
 |---|---|---|
 | 阶段 4 | 正式交互、保旧流／精确撤权、Service 重建及扫码连续链按精确前窗继承 | 本轮不重复完整矩阵，也不把用户选择等同撤权 |
-| 阶段 6 | 原 native 生命周期按精确来源继承；新正式 Release 完成空闲、持续 HTTPS、探测项增长三段独立连续成本窗口，同一 Box 内分别核对真实会话与描述；接收端最终 ACK 及全库审计通过 | USB 供电、亮屏、同 UID 工作负载与观察器成本均保留；当前 Release 尚缺测量请求总数的聚合读回，不以样本数代替；手机最终 ACK 返回未独立观测 |
-| 阶段 7 | 新 Android VM 完成真实保数据签名升级及升级前后正式 UI、首业务和自动签报；真机完成原四身份保全、正式 Release 加入与业务；Windows VM 复核执行通道和本地签名／电源能力 | Windows 已验业务按未变精确制品继承；真实蜂窝及各实体能力仍独立缺条件；原 TLS 指纹 reset 的具体来源未知 |
-| 阶段 8／获授权部署 | 发布 152 的候选、预检和六节点更新继承；私有 APK 过渡工具实际输出与设备安装字节一致，SDK 证书／能力验证、篡改拒绝及真实前向升级闭合 | 过渡仅限已验平台范围；正常公开 APK 不替换，原密钥及身份保全；当前无新产品字节或发布代；未推送 |
+| 阶段 6 | 原 native 生命周期与旧成本窗口按原件继承；实际归因、最小修复、正常 25 独立 Home 后台长窗、窗后 WG／Hy2 业务与全库原件审计完成 | 不同临时身份的比较限制、USB／亮屏及诊断负担保持实际范围；工程目标未达到，资源合理性未通过；测量请求聚合读回和手机 ACK 不由此补记 |
+| 阶段 7 | Android VM 正常 24／`b3ed979f` 的成本及四事实回归、真机正常 25 的独立长窗与四事实回归均有各自原件，原身份保全、持久 frontier、正常终态和清理完成 | VM 不外推到正常 25 或实体能力；旧 before adapter 容量／丢包缺记录及 underlay 调整限制保留；helper 安装限制未降低安全绕过，Windows／蜂窝／TLS 项范围保持 |
+| 阶段 8／获授权部署 | 发布 152 的候选、预检和六节点更新继承；签名交付前向升级成果保留；正常 25 与私有诊断包已分别构建、按各自范围实测，自有测试包前向恢复并核对字节 | 未推进生产发布指针或生产配置，正常公开 APK 不替换；原密钥及身份保全，没有新 push 或发布代 |
 
 前窗 TLS 原件在 `deploy/evidence/2026-11-09-tls-source-target/`；本轮原样握手、双序列绑定和
 有界 TTL 对照在 `deploy/evidence/2026-11-09-tls-hop-localization/hop-analysis.json`。相邻 TTL
@@ -31,19 +59,25 @@
 主机侧只读检查的能力限定均保留。当前真机与历史 VM 样本不混同，namespace 返回 RST 的 TTL
 不用于归属。没有产品拆包规避；新 Chrome 完整下载只闭合其实际场景，原指纹的失败继续 open。
 
-默认跳过不计通过；产品未变用例按精确前窗继承，本轮检查及工具失败原样记账。旧测试证书
-过期没有通过原件替换或手机身份覆盖绕过；新隔离 RUN 的测试身份正常删除。手机原身份、
-受保护槽、另一 VPN、测试实例和映射均恢复／清理。最终签报先交付，再停止自有 control；
-全库验签及 authority／数据库保全证据在 `browser/audit/result/summary.json`。
+默认跳过不计通过；产品未变用例按精确前窗继承，本轮检查及工具失败原样记账。前窗浏览器专项
+的旧证书拒绝、测试身份正常删除、手机原身份／受保护槽保全、原 VPN 恢复及隔离设施清理保持
+原义，见 `browser/audit/result/summary.json`。本次后台长窗的独立终态、原件与清理入口为
+`performance/run2/audit-final/`、`performance/run2/wg-transition/`、`performance/run2/finish/`
+及 `performance/cleanup105/`。
+
+本轮 VM 私有总入口为 `performance/vm/result.json`：在自有隔离测试网通过正式资源入口的四条
+前向事实开放 WG 普通首跳、将 Hy2 限为后续段，再恢复资源原值；新 Chrome 进程的普通 HTTPS、
+真实 peer 与双端连续签名计数、持久 floor／身份及全库原件均已核对，正常停止和清理完成。
+旧 before 窗口的 adapter 容量／丢包未记录，修后窗口前调整过测试 underlay，不把全部差异归于
+产品；限定见 `performance/vm/old-baseline-underlay-limit.json`。这份修后证据仅属于正常 24。
 
 Debug→Release 保数据交付缺口已在实际 VM 与真机闭合；旧证书 instrumentation 在生产 Android
 仍被允许的实测限定保持，不以终态能力标志冒充拒绝。SignPath 开通史按操作者确认保留，
 当前尚未定位具体提交接线；本地无证书和旧 issue 都不是未开通的证据。Windows 签名准备见
 `windows/signing-readiness-current.json`。蜂窝、各 Windows 实体能力、实际非充电、更长观察
 及测量请求聚合读回继续分别保留，不阻塞已具条件的工作或获授权发布。
-成本数值已交付不等于空闲开销已优化；当前优先入口为
-`research/Android-WireGuard-comparison-analysis.json`。实际 Hy2 窗口及其观察器成本与纯 WG
-不混同；逐次签报的全制品摘要计算已核实，CPU 归因与同机同口径对照尚待执行。
+成本原件和实际归因已交付，必要修复、正常 25 后台长窗及收口已完成，资源合理性仍未通过。
+实际 Hy2 成本、私有诊断负担与 VM 的 WG 功能回归分别判定，不混写为纯 WG 或非充电续航。
 
 ## 节点更新与虚拟机续验
 
