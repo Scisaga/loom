@@ -180,6 +180,11 @@ private val legacySlots = listOf(
 internal interface ProfileByteStore {
     fun get(key: String): ByteArray?
     fun put(key: String, value: ByteArray)
+    // Returns actual durable readback, owned by the caller, rather than value.
+    fun putAndReadBack(key: String, value: ByteArray): ByteArray {
+        put(key, value)
+        return checkNotNull(get(key)) { "受保护数据持久化回读缺失" }
+    }
     fun remove(key: String)
     fun preserve(source: String, target: String) {
         val original = checkNotNull(get(source))

@@ -271,6 +271,35 @@ class ManagedProfileStoreTest {
     }
 
     @Test
+    fun commitComparesActualAtomicReadbackAndClearsItWithoutAnotherRead() {
+        val storage = MemoryStorage()
+        storage.put(stateKey, "3".encodeToByteArray())
+        var readback: ByteArray? = null
+        var corruptReadback = false
+        val atomic = object : ProfileByteStore by storage {
+            override fun putAndReadBack(key: String, value: ByteArray): ByteArray {
+                storage.put(key, value)
+                val actual = checkNotNull(storage.get(key))
+                if (corruptReadback) actual.fill(0)
+                readback = actual
+                return actual
+            }
+        }
+        val handle = store(atomic)
+        assertArrayEquals("4".encodeToByteArray(), handle.reserveReportSequence())
+        assertEquals(2, storage.reads[stateKey])
+        assertArrayEquals(byteArrayOf(0), readback)
+        corruptReadback = true
+        assertThrows(IllegalStateException::class.java) { handle.reserveReportSequence() }
+        assertEquals(4, storage.reads[stateKey])
+        assertArrayEquals(byteArrayOf(0), readback)
+        // The consumed number is still durable; a failed acceptance cannot
+        // return a number for signing or reuse it on the next attempt.
+        corruptReadback = false
+        assertArrayEquals("6".encodeToByteArray(), handle.reserveReportSequence())
+    }
+
+    @Test
     fun removingAccessPersistsRevocationEvenWithoutRuntimeProjection() {
         val storage = MemoryStorage()
         val before = "demo-access".encodeToByteArray()

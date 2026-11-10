@@ -45,6 +45,49 @@ class EncryptedStoreKeyTest {
     }
 
     @Test
+    fun writingWithAnExistingKeyDoesNotQueryAliasOrGenerateAReplacement() {
+        val first = SecretKeySpec(ByteArray(16) { it.toByte() }, "AES")
+        val second = SecretKeySpec(ByteArray(16) { (it + 1).toByte() }, "AES")
+        val lookup = ReadOnlyLookup(first)
+        val store = LookupStore(lookup)
+        val create = { throw AssertionError("existing key was replaced") }
+        assertSame(first, EncryptedStore.existingOrCreateEncryptionKey(store, create))
+        lookup.current = second
+        assertSame(second, EncryptedStore.existingOrCreateEncryptionKey(store, create))
+        assertEquals(2, lookup.aliasesRead.size)
+    }
+
+    @Test
+    fun occupiedAliasOrInvalidKeyCannotReachGeneration() {
+        for (occupied in listOf(false, true)) {
+            val lookup = ReadOnlyLookup(null).apply { aliasExists = occupied }
+            var creates = 0
+            val generated = SecretKeySpec(ByteArray(16), "AES")
+            val operation = { EncryptedStore.existingOrCreateEncryptionKey(LookupStore(lookup)) { creates++; generated } }
+            if (occupied) {
+                assertThrows(IllegalStateException::class.java) { operation() }
+                assertEquals(0, creates)
+            } else {
+                assertSame(generated, operation())
+                assertEquals(1, creates)
+            }
+        }
+        val wrong = object : Key {
+            override fun getAlgorithm() = "demo-wrong-key"
+            override fun getFormat() = "RAW"
+            override fun getEncoded() = byteArrayOf(1)
+        }
+        val lookup = ReadOnlyLookup(wrong)
+        assertThrows(IllegalStateException::class.java) {
+            EncryptedStore.existingOrCreateEncryptionKey(LookupStore(lookup)) { error("must not generate") }
+        }
+        lookup.fail = true
+        assertThrows(UnrecoverableKeyException::class.java) {
+            EncryptedStore.existingOrCreateEncryptionKey(LookupStore(lookup)) { error("must not generate") }
+        }
+    }
+
+    @Test
     fun missingOrWrongTypeKeyFailsWithoutCreatingOrReplacingAnything() {
         val wrong = object : Key {
             override fun getAlgorithm() = "demo-wrong-key"
@@ -81,6 +124,7 @@ class EncryptedStoreKeyTest {
     private class ReadOnlyLookup(var current: Key?) : KeyStoreSpi() {
         val aliasesRead = mutableListOf<String?>()
         var fail = false
+        var aliasExists: Boolean? = null
         override fun engineGetKey(alias: String?, password: CharArray?): Key? {
             aliasesRead += alias
             check(password == null)
@@ -90,7 +134,7 @@ class EncryptedStoreKeyTest {
 
         override fun engineLoad(stream: InputStream?, password: CharArray?) = Unit
         private fun unexpected(): Nothing = throw AssertionError("Read-only key lookup performed another store operation")
-        override fun engineContainsAlias(alias: String?): Boolean = unexpected()
+        override fun engineContainsAlias(alias: String?): Boolean = aliasExists ?: unexpected()
         override fun engineSetKeyEntry(alias: String?, key: Key?, password: CharArray?, chain: Array<out Certificate>?) = unexpected()
         override fun engineSetKeyEntry(alias: String?, key: ByteArray?, chain: Array<out Certificate>?) = unexpected()
         override fun engineSetCertificateEntry(alias: String?, cert: Certificate?) = unexpected()

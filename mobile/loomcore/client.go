@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/netip"
 	"runtime"
 	"sort"
@@ -89,7 +90,7 @@ func CheckAndroidDeviceStateAdvance(nextBody, previousBody []byte) error {
 	if err != nil {
 		return err
 	}
-	return deviceclient.CheckIdentityStateAdvance(next, previous)
+	return deviceclient.CheckAuthenticatedIdentityAdvance(next, previous)
 }
 
 // This review contains public object IDs and change kinds, never credentials.
@@ -103,7 +104,7 @@ func AndroidMemberReview(nextBody, previousBody []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = deviceclient.CheckIdentityStateAdvance(next, previous); err != nil {
+	if err = deviceclient.CheckAuthenticatedIdentityAdvance(next, previous); err != nil {
 		return nil, err
 	}
 	return json.Marshal(deviceclient.ReviewMemberTransition(next, previous))
@@ -372,11 +373,13 @@ func ReserveAndroidReportSequence(body []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	next, _, err := deviceclient.AdvanceReportSequence(state)
-	if err != nil {
-		return nil, err
+	// decodeState returns an authenticated, independent value. Only this scalar
+	// changes; canonical encoding still validates the complete outgoing state.
+	if state.LKG == nil || state.ReportSequence == control.U64(math.MaxUint64) {
+		return nil, errors.New("report sequence cannot advance")
 	}
-	return deviceclient.EncodeIdentityState(next)
+	state.ReportSequence++
+	return deviceclient.EncodeIdentityState(state)
 }
 
 type androidObservation struct {

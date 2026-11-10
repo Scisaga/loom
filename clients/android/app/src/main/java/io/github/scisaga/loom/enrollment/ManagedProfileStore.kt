@@ -61,6 +61,7 @@ internal class ManagedProfileStore internal constructor(
             private val encrypted = EncryptedStore(context.applicationContext)
             override fun get(key: String) = encrypted.get(key)
             override fun put(key: String, value: ByteArray) = encrypted.put(key, value)
+            override fun putAndReadBack(key: String, value: ByteArray) = encrypted.putAndReadBack(key, value)
             override fun remove(key: String) = encrypted.remove(key)
             override fun preserve(source: String, target: String) = encrypted.preserve(source, target)
         },
@@ -193,8 +194,12 @@ internal class ManagedProfileStore internal constructor(
     private fun commitState(body: ByteArray, previous: ByteArray?) {
         validate(body)
         if (previous != null) checkAdvance(body, previous)
-        protected.put(stateKey, body)
-        check(protected.get(stateKey)?.contentEquals(body) == true) { "设备状态持久化回读不一致" }
+        val readback = protected.putAndReadBack(stateKey, body)
+        try {
+            check(readback.contentEquals(body)) { "设备状态持久化回读不一致" }
+        } finally {
+            readback.fill(0)
+        }
         if (cachedBytes?.contentEquals(body) != true) {
             forgetRead()
             cachedBytes = body.copyOf()

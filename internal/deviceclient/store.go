@@ -155,6 +155,14 @@ func CheckIdentityStateAdvance(next, previous State) error {
 	if err := previous.Validate(); err != nil {
 		return err
 	}
+	return CheckAuthenticatedIdentityAdvance(next, previous)
+}
+
+// CheckAuthenticatedIdentityAdvance compares two already authenticated, owned
+// identity values. It does not authenticate either value. Raw-input boundaries
+// must strictly decode both inputs first; callers with unchecked State values
+// must use CheckIdentityStateAdvance. Progress checks are never cached.
+func CheckAuthenticatedIdentityAdvance(next, previous State) error {
 	return checkStateAdvance(next, previous)
 }
 

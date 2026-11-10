@@ -18,7 +18,13 @@ class EncryptedStore(context: Context) {
     private val directory = context.filesDir.resolve("protected").apply { mkdirs() }
     private val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
 
-    fun put(name: String, plaintext: ByteArray) = synchronized(storageLock) {
+    fun put(name: String, plaintext: ByteArray) {
+        putAndReadBack(name, plaintext).fill(0)
+    }
+
+    // The result is decrypted from the actual target after atomic replacement,
+    // never a copy of the caller's expected input. The caller owns and clears it.
+    internal fun putAndReadBack(name: String, plaintext: ByteArray): ByteArray = synchronized(storageLock) {
         validateName(name)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, encryptionKey(allowCreate = true))
@@ -28,7 +34,12 @@ class EncryptedStore(context: Context) {
         val temporary = File(directory, ".$name.tmp")
         val previous = target.takeIf(File::exists)?.readBytes()
         writeSynced(temporary, encoded)
-        check(decrypt(temporary.readBytes()).contentEquals(plaintext)) { "受保护临时数据回读不一致" }
+        val temporaryReadback = decrypt(temporary.readBytes())
+        try {
+            check(temporaryReadback.contentEquals(plaintext)) { "受保护临时数据回读不一致" }
+        } finally {
+            temporaryReadback.fill(0)
+        }
         java.nio.file.Files.move(
             temporary.toPath(),
             target.toPath(),
@@ -37,7 +48,12 @@ class EncryptedStore(context: Context) {
         )
         syncDirectory()
         try {
-            check(get(name)?.contentEquals(plaintext) == true) { "受保护数据原子写入回读不一致" }
+            val readback = checkNotNull(get(name)) { "受保护数据原子写入回读缺失" }
+            if (!readback.contentEquals(plaintext)) {
+                readback.fill(0)
+                error("受保护数据原子写入回读不一致")
+            }
+            readback
         } catch (failure: Throwable) {
             // Only failed acceptance restores exact prior ciphertext. Runtime failure
             // cannot enter this path or restore a superseded authorization.
@@ -119,8 +135,8 @@ class EncryptedStore(context: Context) {
 
     private fun encryptionKey(allowCreate: Boolean): SecretKey {
         if (!allowCreate) return requireExistingEncryptionKey(keyStore)
-        if (!keyStore.containsAlias(STORAGE_ALIAS)) {
-            check(allowCreate && directory.listFiles()?.none { it.isFile } == true) {
+        return existingOrCreateEncryptionKey(keyStore) {
+            check(directory.listFiles()?.none { it.isFile } == true) {
                 "受保护存储的 Keystore 密钥缺失；原始数据已保留"
             }
             KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE).run {
@@ -136,7 +152,6 @@ class EncryptedStore(context: Context) {
                 generateKey()
             }
         }
-        return keyStore.getKey(STORAGE_ALIAS, null) as SecretKey
     }
 
     private fun validateName(name: String) {
@@ -155,6 +170,16 @@ class EncryptedStore(context: Context) {
             val key = keyStore.getKey(STORAGE_ALIAS, null)
             check(key is SecretKey) { "受保护存储的 Keystore 密钥缺失或类型不符；原始数据已保留" }
             return key
+        }
+
+        internal fun existingOrCreateEncryptionKey(keyStore: KeyStore, create: () -> SecretKey): SecretKey {
+            val key = keyStore.getKey(STORAGE_ALIAS, null)
+            if (key != null) {
+                check(key is SecretKey) { "受保护存储的 Keystore 密钥类型不符；原始数据已保留" }
+                return key
+            }
+            check(!keyStore.containsAlias(STORAGE_ALIAS)) { "受保护存储别名已被占用；原始数据已保留" }
+            return create()
         }
     }
 }
