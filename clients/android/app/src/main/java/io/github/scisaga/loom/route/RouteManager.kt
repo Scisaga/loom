@@ -267,6 +267,12 @@ class RouteManager private constructor(context: Context) {
         plannedScopes: Collection<String> = JSONArray(profile.serviceScopes).strings()): SelectorInput? {
         if (!catalog.contains(profileId)) return null
         val state = currentRouteState(ManagedProfileStore.get(applicationContext, profileId), profile.viewDigest) ?: return null
+        return selectorInputFromState(runtime, profile, state, hostCurrent, plannedScopes)
+    }
+
+    // Only a fresh read in the caller's current operation phase reaches here.
+    private fun selectorInputFromState(runtime: ProfileRuntime, profile: ManagedProfile, state: ByteArray,
+        hostCurrent: () -> Boolean, plannedScopes: Collection<String>): SelectorInput {
         cancelSelector(runtime)
         val client = SelectorClient(profile.config)
         planSelectorScopes(runtime, client, plannedScopes)
@@ -1089,42 +1095,53 @@ class RouteManager private constructor(context: Context) {
 
     internal suspend fun refreshNativeObservations(profileId: String,profile: ManagedProfile) {
         LoomVpnService.requestRuntimeResourceRetry(profileId)
-        val repairScopes = operation.withLock {
-            val runtime = runtime(profileId)
+        lateinit var runtime: ProfileRuntime
+        var repairScopes: Set<String>? = null
+        val input = operation.withLock {
+            runtime = runtime(profileId)
             val identity = ManagedProfileStore.get(applicationContext, profileId)
-            if (runtime.runningProfile !== profile || runtime.application == null || runtime.selectorClient != null ||
-                !catalog.contains(profileId)) return@withLock null
-            val state = currentRouteState(identity, profile.viewDigest) ?: return@withLock null
-            val application = checkNotNull(runtime.application)
-            val scopes = JSONArray(profile.serviceScopes).strings().toSet()
-            val selected = if (!application.hasCompleteReadback(scopes, runtime.actual, runtime.actualTargets, runtime.actualPolicies, runtime.actualChoices)) scopes
-            else {
-                val preference = JSONObject(Loomcore.androidPreference(state).decodeToString())
-                val lan = preference.optJSONObject("lan_policy_ids")
-                application.blockedSelectedScopes(preference.optString("policy_id"),
-                    lan?.let { choices -> choices.keys().asSequence().associateWith(choices::getString) }.orEmpty(), runtime.actual).intersect(scopes)
+            var state: ByteArray? = null
+            if (runtime.runningProfile === profile && runtime.application != null && runtime.selectorClient == null &&
+                catalog.contains(profileId)) {
+                state = currentRouteState(identity, profile.viewDigest)
+                if (state != null) {
+                    val application = checkNotNull(runtime.application)
+                    val scopes = JSONArray(profile.serviceScopes).strings().toSet()
+                    val selected = if (!application.hasCompleteReadback(scopes, runtime.actual, runtime.actualTargets, runtime.actualPolicies, runtime.actualChoices)) scopes
+                    else {
+                        val preference = JSONObject(Loomcore.androidPreference(state).decodeToString())
+                        val lan = preference.optJSONObject("lan_policy_ids")
+                        application.blockedSelectedScopes(preference.optString("policy_id"),
+                            lan?.let { choices -> choices.keys().asSequence().associateWith(choices::getString) }.orEmpty(), runtime.actual).intersect(scopes)
+                    }
+                    if (selected.isNotEmpty()) {
+                        repairScopes = selected
+                        return@withLock null
+                    }
+                }
             }
-            selected.takeIf { it.isNotEmpty() }
-        }
-        if (repairScopes != null) {
-            // The same current facts can become unknown when their original
-            // deadlines pass. This runs no probe and does not renew a sample.
-            refreshFromMeasurements(profileId, profile, repairScopes)
-            return
-        }
-        val runtime=runtime(profileId)
-        val input=operation.withLock {
             if (runtime.runningProfile===profile&&runtime.hiddenPolicyViewDigest==profile.viewDigest&&
                 runtime.hiddenPolicies.values.any { it<=System.currentTimeMillis() }) {
                 val now=System.currentTimeMillis()
                 runtime.hiddenPolicies=runtime.hiddenPolicies.filterValues { it>now }
                 runtime.application?.let { publish(profileId,runtime,it,running=true) }
+                // publish can read protected evidence. A configuration writer
+                // may advance during that I/O, so it ends this read phase.
+                state = null
             }
             if (runtime.runningProfile !== profile || runtime.application==null || runtime.selectorClient!=null ||
                 runtime.mutableStatus.value.busy || runtime.selectionMemory==null || !catalog.contains(profileId) ||
                 runtime.actualPolicies["access"].isNullOrBlank()) return@withLock null
-            selectorInputIfCurrent(profileId,runtime,profile,plannedScopes = emptyList())
-        } ?: return
+            val current = state ?: currentRouteState(identity, profile.viewDigest) ?: return@withLock null
+            selectorInputFromState(runtime, profile, current, { true }, emptyList())
+        }
+        repairScopes?.let { scopes ->
+            // The same current facts can become unknown when their original
+            // deadlines pass. This runs no probe and does not renew a sample.
+            refreshFromMeasurements(profileId, profile, scopes)
+            return
+        }
+        if (input == null) return
         try {
             selectorIO(profileId,runtime,input) {
                 val read=try {

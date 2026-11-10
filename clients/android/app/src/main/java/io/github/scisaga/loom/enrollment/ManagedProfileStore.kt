@@ -54,6 +54,7 @@ internal class ManagedProfileStore internal constructor(
     },
     private val replacePolicy: (ByteArray, ByteArray, ByteArray) -> ByteArray = Loomcore::replaceAndroidPolicySelection,
     private val acceptImportedView: (ByteArray, ByteArray) -> ByteArray = Loomcore::acceptAndroidCertifiedView,
+    private val advanceReportSequence: (ByteArray) -> ByteArray = Loomcore::reserveAndroidReportSequence,
 ) {
     constructor(context: Context, profileId: String) : this(
         object : ProfileByteStore {
@@ -66,7 +67,8 @@ internal class ManagedProfileStore internal constructor(
         profileId,
         Loomcore::validateAndroidDeviceState,
         { next, previous ->
-            Loomcore.checkAndroidDeviceStateAdvance(next, previous)
+            // androidMemberReview checks the complete identity advance before
+            // returning its optional diagnostic diff.
             val review = JSONObject(Loomcore.androidMemberReview(next, previous).decodeToString())
             if (review.getBoolean("possible_permission_restoration")) {
                 Log.w("Loom", "成员变更待写入，可能复权；可见差异并非完整审计：$review")
@@ -185,7 +187,10 @@ internal class ManagedProfileStore internal constructor(
     }
 
     fun saveState(body: ByteArray) = synchronized(stateLock) {
-        val previous = state()
+        commitState(body, state())
+    }
+
+    private fun commitState(body: ByteArray, previous: ByteArray?) {
         validate(body)
         if (previous != null) checkAdvance(body, previous)
         protected.put(stateKey, body)
@@ -222,8 +227,16 @@ internal class ManagedProfileStore internal constructor(
         return profile
     }
 
+    fun reserveReportSequence(): ByteArray = synchronized(stateLock) {
+        val current = checkNotNull(state()) { "设备身份不存在" }
+        // The fixed native operation is pure. No caller callback or I/O may
+        // re-enter the store between this actual read and the locked commit.
+        advanceReportSequence(current).also { commitState(it, current) }
+    }
+
     fun updateState(transform: (ByteArray) -> ByteArray): ByteArray = synchronized(stateLock) {
         val current = checkNotNull(state()) { "设备身份不存在" }
+        // A general callback can re-enter a store, so saveState must reread.
         transform(current).also(::saveState)
     }
 

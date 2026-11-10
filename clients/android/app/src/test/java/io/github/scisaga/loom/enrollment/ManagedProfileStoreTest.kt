@@ -230,9 +230,44 @@ class ManagedProfileStoreTest {
         val stale = store(storage, checkAdvance = checkAdvance)
         first.acceptCertified("1".encodeToByteArray())
         val before = stale.state()!!
-        val reserved = first.updateState { (it.decodeToString().toInt() + 1).toString().encodeToByteArray() }
+        val reserved = first.reserveReportSequence()
         assertThrows(IllegalStateException::class.java) { stale.saveState(before) }
         assertArrayEquals(reserved, store(storage).state())
+    }
+
+    @Test
+    fun reportReservationReadsActualIdentityAndCommitsAgainstThatSameLockedValue() {
+        val storage = MemoryStorage()
+        val handle = store(storage, checkAdvance = { next, previous ->
+            assertEquals(previous.decodeToString().toInt() + 1, next.decodeToString().toInt())
+        })
+        storage.put(stateKey, "1".encodeToByteArray())
+        handle.state()
+        // Another handle has advanced since this handle last read the record.
+        storage.put(stateKey, "7".encodeToByteArray())
+        val before = storage.reads[stateKey]!!
+        assertArrayEquals("8".encodeToByteArray(), handle.reserveReportSequence())
+        // The actual input and the protected write readback are both required.
+        assertEquals(2, storage.reads[stateKey]!! - before)
+        assertArrayEquals("8".encodeToByteArray(), store(storage).state())
+    }
+
+    @Test
+    fun reportReservationCannotReturnOnFailedReadOrFailedDurableWrite() {
+        val storage = MemoryStorage()
+        val handle = store(storage)
+        storage.put(stateKey, "3".encodeToByteArray())
+        handle.state()
+        storage.rejectRead = true
+        assertThrows(IllegalStateException::class.java) { handle.reserveReportSequence() }
+        storage.rejectRead = false
+        assertArrayEquals("3".encodeToByteArray(), handle.state())
+        storage.dropWrite = true
+        assertThrows(IllegalStateException::class.java) { handle.reserveReportSequence() }
+        assertArrayEquals("3".encodeToByteArray(), handle.state())
+        storage.dropWrite = false
+        assertArrayEquals("4".encodeToByteArray(), handle.reserveReportSequence())
+        assertArrayEquals("4".encodeToByteArray(), store(storage).state())
     }
 
     @Test
@@ -278,7 +313,8 @@ class ManagedProfileStoreTest {
                 "demo-device", "Demo", "demo-digest", "[]",
                 "native-runtime-not-started", "[]", bytes.decodeToString(),
             )
-        }, replaceTransport = replaceTransport)
+        }, replaceTransport = replaceTransport,
+            advanceReportSequence = { (it.decodeToString().toInt() + 1).toString().encodeToByteArray() })
 
     private fun evidenceKey(prefix: String, original: ByteArray): String {
         val hash = MessageDigest.getInstance("SHA-256")

@@ -259,6 +259,17 @@ func TestAndroidReportReservationDoesNotChangeActiveProfileOrPermitStaleWrites(t
 	if err := CheckAndroidDeviceStateAdvance(body, reserved); err == nil {
 		t.Fatal("stale enrollment write reused report sequence")
 	}
+	if _, err := AndroidMemberReview(reserved, body); err != nil {
+		t.Fatal("member review rejected a valid report reservation", err)
+	}
+	if _, err := AndroidMemberReview(body, reserved); err == nil {
+		t.Fatal("member review permitted a report sequence rollback")
+	}
+	for _, pair := range [][2][]byte{{[]byte(`{}`), body}, {reserved, []byte(`{}`)}} {
+		if _, err := AndroidMemberReview(pair[0], pair[1]); err == nil {
+			t.Fatal("member review accepted an invalid identity")
+		}
+	}
 	state, err := decodeState(reserved)
 	if err != nil || state.ReportSequence != 1 {
 		t.Fatal("report reservation not represented in shared State")

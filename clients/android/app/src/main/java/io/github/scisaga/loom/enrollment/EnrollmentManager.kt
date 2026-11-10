@@ -134,8 +134,9 @@ class EnrollmentManager private constructor(context: Context) {
     private suspend fun syncConfiguration(profileId: String, store: ManagedProfileStore, background: Boolean, round: Long = 0): Boolean {
         val input = operation.withLock {
             if (!ProfileCatalog.get(appContext).contains(profileId)) return false
-            val state = store.state()
-            val digest = store.acceptedViewDigest()
+            val current = store.stateWithAcceptedViewDigest()
+            val state = current?.first
+            val digest = current?.second.orEmpty()
             if (background && (state == null || digest.isEmpty())) return false
             checkNotNull(state) { "设备尚未加入" }
             check(digest.isNotEmpty()) { "设备尚未获得首份认证配置" }
@@ -198,10 +199,11 @@ class EnrollmentManager private constructor(context: Context) {
         val send = operation.withLock {
             check(ProfileCatalog.get(appContext).contains(profileId)) { "配置已删除" }
             val store = store(profileId)
-            val acceptedView = store.acceptedViewDigest().also { check(it.isNotEmpty()) { "设备尚未获得认证配置" } }
             LoomVpnService.withRuntimeReport(profileId) { runtime, capturedAt ->
+                val (state, acceptedView) = checkNotNull(store.stateWithAcceptedViewDigest()) { "设备身份不存在" }
+                check(acceptedView.isNotEmpty()) { "设备尚未获得认证配置" }
                 val routing = RouteManager.get(appContext).reportData(
-                    profileId, checkNotNull(store.state()), acceptedView, runtime.optString("applied_view_digest"),
+                    profileId, state, acceptedView, runtime.optString("applied_view_digest"),
                     runtime.optString("permission_view_digest"),
                 )
                 if (runtime.optString("state") == "running" && !routing.applicationComplete) {
@@ -209,7 +211,7 @@ class EnrollmentManager private constructor(context: Context) {
                 }
                 // The sequence and complete identity/LKG are one durable write. A
                 // network failure burns this number; no stale handle can reuse it.
-                val reserved = store.updateState(Loomcore::reserveAndroidReportSequence)
+                val reserved = store.reserveReportSequence()
                 val runtimeBytes = runtime.toString().encodeToByteArray()
                 val transmit: suspend () -> Unit = {
                     val components = Loomcore.androidRuntimeComponents(appContext.packageCodePath, BuildConfig.LOOM_SOURCE_COMMIT, Libbox.version())
