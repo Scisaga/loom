@@ -17,23 +17,34 @@ type contractField struct {
 }
 
 type contractTypePlan struct {
-	fields        []contractField // Declaration order preserves validator order.
-	sorted        []contractField // ASCII field order for canonical emission.
-	byName        map[string]int
-	validator     bool
-	methodErr     error
-	fieldsErr     error
-	mapKeyErr     error
+	*contractStaticPlan
 	schemaChecked bool
 	schemaErr     error
+}
+
+// Immutable after construction. Query-specific recursion/progress never lives
+// in this shared metadata, nor does any concrete value or validation result.
+type contractStaticPlan struct {
+	fields    []contractField // Declaration order preserves validator order.
+	sorted    []contractField // ASCII field order for canonical emission.
+	byName    map[string]int
+	validator bool
+	methodErr error
+	fieldsErr error
+	mapKeyErr error
 }
 
 func (codec *contractCodec) typePlan(kind reflect.Type) *contractTypePlan {
 	if plan := codec.types[kind]; plan != nil {
 		return plan
 	}
-	plan := &contractTypePlan{}
+	plan := &contractTypePlan{contractStaticPlan: contractStaticPlans.plan(kind)}
 	codec.types[kind] = plan
+	return plan
+}
+
+func buildContractStaticPlan(kind reflect.Type) *contractStaticPlan {
+	plan := &contractStaticPlan{}
 	if kind == reflect.TypeFor[Material]() || kind == reflect.TypeFor[Operation]() ||
 		kind == contractU64Type || kind == reflect.PointerTo(contractU64Type) {
 		return plan

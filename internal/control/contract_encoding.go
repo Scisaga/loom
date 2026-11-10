@@ -35,8 +35,8 @@ func CanonicalEncode(value any) ([]byte, error) {
 	return newContractCodec().encode(value)
 }
 
-// A codec owns only finite static Go type metadata. It may be reused in sequence
-// during one query, and is discarded with that query; it is not concurrent-safe.
+// A codec owns each query's type-check progress and borrows immutable static
+// metadata. It may be reused sequentially; it is not concurrent-safe.
 // It keeps no input bytes, decoded values, concrete validation results, or
 // authorization.
 type contractCodec struct {
