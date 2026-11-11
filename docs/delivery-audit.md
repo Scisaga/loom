@@ -8,6 +8,15 @@
 
 ## 当前修复与发布判定
 
+Windows 同机 x64 VM 的应用进程连续成本、实际 WireGuardNT 对照与必要 UI 去重修复已完成。
+正式加入、WG 普通 HTTPS、同身份重启、最终签报、Windows 原生回归及六种应用候选来源均有
+独立绑定；完整原件审计和精确清理完成，原 SID／DPAPI 保持。顺序短窗观察到 GUI CPU 下降，
+不同临时身份的比较限制保留；剩余 CPU 不全归为必要，长期内存、物理能力和低功耗未据此通过。
+Hy2／Mixed 成本未测，Windows native 继续为原独立 `.27`。详见
+[Windows 成本记录](progress.md#windows-应用成本与-wireguardnt-对照)及私有
+`deploy/evidence/2026-11-11-client-cost-counts-stop/windows/result.json`。
+应用候选仍为未公开发布、未 Authenticode 签名的预览；没有生产变更。
+
 最新性能续作对应正常 Android 37／`0.5.28`（应用 `cd16b69b`），复用正常 36 的
 `.33` 原生字节（构建来源 `a8fd6718`）。真机已完成实际 WG 普通 HTTPS、同条件桌面后台
 无观察器窗口、全库签名和当前成本 Scope 核验、原身份保全及精确收口；x64 VM 的对应

@@ -105,9 +105,12 @@ func publishWindowsRouteVisibility(ctx context.Context, view *control.DeviceView
 	}
 }
 
-func (app *portableGUI) routeHiddenForView(viewDigest string) map[string]int64 {
+func (app *portableGUI) routeHiddenForView(sequence uint64, viewDigest string) map[string]int64 {
 	app.mu.Lock()
 	defer app.mu.Unlock()
+	if sequence != app.runSequence {
+		return nil
+	}
 	if app.routeHiddenViewDigest != viewDigest || app.runCancel == nil {
 		app.routeHidden, app.routeHiddenViewDigest = nil, ""
 		return nil
@@ -144,38 +147,24 @@ func routeOptionIndex(options []portableRouteOption, preference clientmodel.Pref
 	return -1
 }
 
-func (app *portableGUI) watchRoutePreference(ctx context.Context, sequence uint64) {
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if err := app.refreshRoutePreference(ctx, sequence); err != nil {
-			app.routeFailure(sequence, err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
-func (app *portableGUI) refreshRoutePreference(ctx context.Context, sequence uint64) error {
+// Both UI projections consume one freshly authenticated poll snapshot. The
+// next poll and every independent operation still read the protected profile.
+func (app *portableGUI) refreshRoutePreferenceSnapshot(ctx context.Context, sequence uint64, lkg *control.DeviceViewEnvelope, preference clientmodel.Preference, possibleRestoration bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	store, err := deviceclient.LoadProtected(windowsProfileStatePath(app.root), app.protector())
-	if err != nil || store.LKG() == nil {
+	if lkg == nil {
 		return errors.New("DPAPI profile 暂不可读")
 	}
-	options, err := windowsRouteOptions(store.LKG().View, store.Preference(), app.routeHiddenForView(store.LKG().ViewDigest), time.Now())
+	options, err := windowsRouteOptions(lkg.View, preference, app.routeHiddenForView(sequence, lkg.ViewDigest), time.Now())
 	if err != nil {
 		return err
 	}
 	app.mu.Lock()
-	if sequence == app.runSequence && app.runCancel != nil {
-		app.possiblePermissionRestoration = store.PossiblePermissionRestoration()
+	if ctx.Err() == nil && sequence == app.runSequence && app.runCancel != nil {
+		app.possiblePermissionRestoration = possibleRestoration
 		app.routeOptions = options
-		app.routeSelected = routeOptionIndex(options, store.Preference())
+		app.routeSelected = routeOptionIndex(options, preference)
 		app.routeBusy = false
 		app.routeDetail = ""
 	}

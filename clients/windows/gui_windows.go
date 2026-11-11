@@ -421,16 +421,11 @@ func (app *portableGUI) startRuntime() {
 			return
 		}
 		watchDone := make(chan struct{})
-		routeDone := make(chan struct{})
 		go func() {
 			defer close(watchDone)
 			if waitForPortableRuntime(runCtx, app.root) {
 				app.runtimeReady(sequence)
 			}
-		}()
-		go func() {
-			defer close(routeDone)
-			app.watchRoutePreference(runCtx, sequence)
 		}()
 		pathsDone := make(chan struct{})
 		go func() { defer close(pathsDone); app.watchCurrentPaths(runCtx, sequence) }()
@@ -444,7 +439,6 @@ func (app *portableGUI) startRuntime() {
 		}))
 		runCancel()
 		<-watchDone
-		<-routeDone
 		<-pathsDone
 		app.finishRuntime(sequence, runCtx, err)
 	}()

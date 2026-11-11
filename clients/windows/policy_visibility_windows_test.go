@@ -38,7 +38,7 @@ func TestWindowsRouteVisibilityPreservesLatestChoiceAndExpiresWithoutNewSamples(
 		}
 	}
 	app := &portableGUI{runCancel: func() {}, routeHidden: hidden, routeHiddenViewDigest: "demo-old-view"}
-	if app.routeHiddenForView("demo-new-view") != nil || len(app.routeHidden) != 0 {
+	if app.routeHiddenForView(0, "demo-new-view") != nil || len(app.routeHidden) != 0 {
 		t.Fatal("View change retained stale visibility evidence")
 	}
 }

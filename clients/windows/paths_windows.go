@@ -163,15 +163,25 @@ func (app *portableGUI) watchCurrentPaths(ctx context.Context, sequence uint64) 
 		status, err := readWindowsRuntimeStatus(app.root)
 
 		store, loadErr := deviceclient.LoadProtected(windowsProfileStatePath(app.root), app.protector())
-		if err == nil && (loadErr != nil || store.LKG() == nil || store.LKG().ViewDigest != status.ViewDigest || store.LKG().View.DeviceID != status.DeviceID) {
+		var lkg *control.DeviceViewEnvelope
+		var preference clientmodel.Preference
+		if loadErr == nil {
+			lkg, preference = store.LKG(), store.Preference()
+			if routeErr := app.refreshRoutePreferenceSnapshot(ctx, sequence, lkg, preference, store.PossiblePermissionRestoration()); routeErr != nil {
+				app.routeFailure(sequence, routeErr)
+			}
+		} else {
+			app.routeFailure(sequence, errors.New("DPAPI profile 暂不可读"))
+		}
+		if err == nil && (loadErr != nil || lkg == nil || lkg.ViewDigest != status.ViewDigest || lkg.View.DeviceID != status.DeviceID) {
 			err = errors.New("runtime status does not match accepted View")
 		}
 		var rows []windowsPathDisplay
 		if err == nil {
 			now := time.Now()
 			byID := map[string]string{}
-			if loadErr == nil && store.LKG() != nil {
-				execution, _ := control.ProjectDeviceCandidates(store.LKG().View, clientmodel.MeasurementPolicies(store.Preference()))
+			if lkg != nil {
+				execution, _ := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(preference))
 				for _, route := range execution.Routes {
 					nodes, _, _ := control.CandidateTopologyEstimate(execution, route)
 					chain := "本机 → 目标（直连）"
@@ -184,7 +194,7 @@ func (app *portableGUI) watchCurrentPaths(ctx context.Context, sequence uint64) 
 				}
 			}
 			for _, selection := range status.Selections {
-				_, targets := windowsProbeTargets(store.LKG().View, selection.PolicyID)
+				_, targets := windowsProbeTargets(lkg.View, selection.PolicyID)
 				result, stateErr := clientmodel.ObservationState(status.Observations, selection.CandidateID, selection.Scope, status.NetworkGeneration, targets, time.Now())
 				if stateErr != nil {
 					result = "unknown"
@@ -210,11 +220,11 @@ func (app *portableGUI) watchCurrentPaths(ctx context.Context, sequence uint64) 
 				rows = append(rows, windowsPathDisplay{Service: selection.Scope, Candidate: selection.CandidateID,
 					Chain: byID[selection.CandidateID], Health: health, MeasurementSummary: summary, SelectedQuality: selected,
 					BestQuality: "当前 selector 候选", Reason: "selector 回读为当前候选", UpdatedAt: updated,
-					BusinessDetails: windowsBusinessDetails(store.LKG().View, status, selection.Scope, selection.CandidateID, now), SelectorReadAt: status.SelectorReadAt})
+					BusinessDetails: windowsBusinessDetails(lkg.View, status, selection.Scope, selection.CandidateID, now), SelectorReadAt: status.SelectorReadAt})
 			}
 			for _, scope := range status.BlockedScopes {
 				rows = append(rows, windowsPathDisplay{Service: scope, Chain: "暂无可用路径", Health: "不可用", MeasurementSummary: "当前偏好下没有可用候选", Reason: "该服务 selector 已拒绝；其他服务继续运行",
-					BusinessDetails: windowsBusinessDetails(store.LKG().View, status, scope, "", now), SelectorReadAt: status.SelectorReadAt})
+					BusinessDetails: windowsBusinessDetails(lkg.View, status, scope, "", now), SelectorReadAt: status.SelectorReadAt})
 			}
 
 		}

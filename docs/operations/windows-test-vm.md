@@ -145,6 +145,26 @@ sudo ./scripts/windows-test-vm.sh data-up
 
 这只形成虚拟以太网故障，不得描述成真实 Wi-Fi、蜂窝或公网质量证据。
 
+## 应用资源成本采集
+
+`scripts/windows-test-vm/capture-resource-cost.ps1` 只读取显式指定的进程，不启动或调整
+Loom、服务、路由、测量预算或 GC。输入是本次原生执行器生成的 JSON 数组，每项包含
+`label`、`process_id` 和 `start_utc_ticks`；PID 与启动时间必须同时匹配，窗口内退出即失败，
+不能将另一个运行代拼接进原序列。输出文件必须不存在，按单调时钟记录原始 JSONL。
+
+GUI、broker／服务和数据面分别计量，采集器自身另列。CPU 使用进程累计时间的差量：
+除以实际窗口长度得到单核等价占用，再除以逻辑处理器数量得到整机归一化百分比。
+`PROCESS_MEMORY_COUNTERS_EX2` 分别提供 Working Set、Private Working Set 和 Private Usage；
+共享 Working Set 不直接相加，Private Usage 是提交量，不是物理驻留。线程、句柄及 I/O
+同样保留原始累计值。来宾系统 CPU、DPC／中断原始计数与宿主 QEMU cgroup 必须单独解释，
+不能从 GUI 一行推导内核驱动或整个 VM 的成本。
+
+实际验收先声明窗口、采集间隔、当前制品及进程来源、UI 状态、Peer、路由覆盖、MTU 和
+普通业务负载；连接态窗前后均需正常业务及真实签报回读。窗口期间不混入安装、重启或
+高干扰剖析。官方 WireGuardNT 对照使用独立测试 Peer，按实际捕获前缀匹配范围；DNS、
+MTU、协议处理及其他条件的差异须保留，不将一次顺序短窗当作稳定比例或实体机结论。
+真实指标与私有配置仅进入受保护证据，不写入本文。
+
 ## 身份、快照与恢复
 
 干净基线只能建立在 Windows、SSH 和测试权限准备完成而**尚未 Enrollment**的状态。
