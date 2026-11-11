@@ -11367,7 +11367,7 @@
 +		}
 +		defer tracker.Close()
 +		started := time.Now()
-+		conn, cause := selected.DialContext(dialCtx, "tcp", target)
++		conn, cause := s.measurementDial(dialCtx, "tcp_calibration", func() (net.Conn, error) { return selected.DialContext(dialCtx, "tcp", target) })
 +		observed := time.Now()
 +		if cause == nil && conn != nil && lease != nil {
 +			conn, cause = lease.BindConn(conn)
@@ -11905,7 +11905,7 @@
 +		s.serveEgressTunnel(w, r, func(ctx context.Context) (net.Conn, error) {
 +			// The public direct resolves through the runtime's authenticated DNS,
 +			// protects platform underlay sockets and checks every resolved IP.
-+			return physical.DialContext(ctx, network, target)
++			return s.measurementDial(ctx, "egress", func() (net.Conn, error) { return physical.DialContext(ctx, network, target) })
 +		})
 +	}
 +}
@@ -12698,7 +12698,7 @@
 +					cancel()
 +					return nil, err
 +				}
-+				conn, err := actual.DialContext(dialCtx, network, target)
++				conn, err := s.measurementDial(dialCtx, "probe", func() (net.Conn, error) { return actual.DialContext(dialCtx, network, target) })
 +				if err == nil && conn != nil && lease != nil {
 +					conn, err = lease.BindConn(conn)
 +				}
@@ -12739,7 +12739,7 @@
 +			if err != nil {
 +				return nil, err
 +			}
-+			conn, err := endpoint.DialContext(bound, network, target)
++			conn, err := s.measurementDial(bound, "probe", func() (net.Conn, error) { return endpoint.DialContext(bound, network, target) })
 +			if err != nil {
 +				if conn != nil {
 +					conn.Close()
@@ -12970,7 +12970,7 @@
 +}
 --- /dev/null
 +++ b/experimental/clashapi/resources.go
-@@ -0,0 +1,376 @@
+@@ -0,0 +1,378 @@
 +package clashapi
 +
 +import (
@@ -13011,15 +13011,16 @@
 +}
 +
 +type resourceReply struct {
-+	Revision               string            `json:"revision"`
-+	AuthorizationRevisions map[string]string `json:"authorization_revisions"`
-+	DesiredConfigHash      string            `json:"desired_config_hash"`
-+	ConfigHash             string            `json:"config_hash"`
-+	Outbounds              map[string]string `json:"outbounds"`
-+	DescribedOutbounds     map[string]string `json:"described_outbounds"`
-+	Forwarding             map[string]string `json:"forwarding"`
-+	WireGuard              bool              `json:"wireguard"`
-+	Physical               physicalResources `json:"physical"`
++	Revision               string                   `json:"revision"`
++	AuthorizationRevisions map[string]string        `json:"authorization_revisions"`
++	DesiredConfigHash      string                   `json:"desired_config_hash"`
++	ConfigHash             string                   `json:"config_hash"`
++	Outbounds              map[string]string        `json:"outbounds"`
++	DescribedOutbounds     map[string]string        `json:"described_outbounds"`
++	Forwarding             map[string]string        `json:"forwarding"`
++	WireGuard              bool                     `json:"wireguard"`
++	Physical               physicalResources        `json:"physical"`
++	Measurements           measurementUsageReadback `json:"measurements"`
 +}
 +
 +type resourceAuthorization struct {
@@ -13110,6 +13111,7 @@
 +	}
 +	s.resources.mu.Unlock()
 +	reply.WireGuard = s.resourcePool.WireGuard()
++	reply.Measurements = s.measurements.snapshot()
 +	reply.Physical = physicalResources{WireGuardPeers: map[string]*int{}, Hysteria2Sessions: s.resourcePool.Hysteria2SessionCounts()}
 +	if s.endpoint != nil {
 +		reply.Physical.WireGuardPeers = physicalWireGuardPeers(s.endpoint.Endpoints())
@@ -13507,7 +13509,7 @@
  	logger         log.Logger
  	httpServer     *http.Server
  	trafficManager *trafficontrol.Manager
-@@ -51,6 +55,15 @@
+@@ -51,6 +55,16 @@
  	mode           string
  	modeList       []string
  	modeUpdateHook chan<- struct{}
@@ -13520,10 +13522,11 @@
 +
 +	resources    resourceExecutionState
 +	resourcePool *sourcepool.Pool
++	measurements measurementUsage
  
  	externalController       bool
  	externalUI               string
-@@ -66,6 +79,7 @@
+@@ -66,6 +80,7 @@
  		router:   service.FromContext[adapter.Router](ctx),
  		outbound: service.FromContext[adapter.OutboundManager](ctx),
  		endpoint: service.FromContext[adapter.EndpointManager](ctx),
@@ -13531,7 +13534,7 @@
  		logger:   logFactory.NewLogger("clash-api"),
  		httpServer: &http.Server{
  			Addr:    options.ExternalController,
-@@ -77,6 +91,18 @@
+@@ -77,6 +92,19 @@
  		externalUIDownloadURL:    options.ExternalUIDownloadURL,
  		externalUIDownloadDetour: options.ExternalUIDownloadDetour,
  	}
@@ -13546,11 +13549,12 @@
 +		return nil, err
 +	}
 +	s.resources.revision, s.resources.authorization = initial.Revision, map[string]string{}
++	s.measurements.epoch = initial.Revision
 +	service.MustRegister[*sourcepool.Pool](ctx, pool)
  	s.urlTestHistory = service.PtrFromContext[urltest.HistoryStorage](ctx)
  	if s.urlTestHistory == nil {
  		s.urlTestHistory = urltest.NewHistoryStorage()
-@@ -111,6 +137,17 @@
+@@ -111,6 +139,17 @@
  		r.Get("/", hello(options.ExternalUI != ""))
  		r.Get("/logs", getLogs(logFactory))
  		r.Get("/traffic", traffic(trafficManager))
@@ -13568,7 +13572,7 @@
  		r.Get("/version", version)
  		r.Mount("/configs", configRouter(s, logFactory))
  		r.Mount("/proxies", proxyRouter(s, s.router))
-@@ -132,6 +169,7 @@
+@@ -132,6 +171,7 @@
  			r.Handle("/ui/*", http.StripPrefix("/ui/", http.FileServer(Dir(s.externalUI))))
  		})
  	}
@@ -13576,7 +13580,7 @@
  	return s, nil
  }
  
-@@ -183,11 +221,17 @@
+@@ -183,11 +223,17 @@
  }
  
  func (s *Server) Close() error {
@@ -28068,5 +28072,139 @@
 +				}
 +			}
 +		})
++	}
++}
+--- /dev/null
++++ b/experimental/clashapi/measurement_usage.go
+@@ -0,0 +1,76 @@
++package clashapi
++
++import (
++	"context"
++	"errors"
++	"net"
++	"sync"
++
++	"github.com/sagernet/sing-box/common/execution"
++	"github.com/sagernet/sing-box/common/sourcepool"
++)
++
++// This is a read-only counter of actual diagnostic DialContext calls, not
++// business connections, echo responses, permissions or health samples.
++type measurementDialCounts struct {
++	Started   uint64 `json:"started"`
++	InFlight  uint64 `json:"in_flight"`
++	Succeeded uint64 `json:"succeeded"`
++	Failed    uint64 `json:"failed"`
++	Canceled  uint64 `json:"canceled"`
++	Deadline  uint64 `json:"deadline"`
++	Deferred  uint64 `json:"deferred"`
++}
++
++type measurementUsage struct {
++	mu    sync.Mutex
++	epoch string
++	dials map[string]measurementDialCounts
++}
++
++type measurementUsageReadback struct {
++	Epoch string                           `json:"epoch"`
++	Dials map[string]measurementDialCounts `json:"dials"`
++}
++
++func (usage *measurementUsage) snapshot() measurementUsageReadback {
++	usage.mu.Lock()
++	defer usage.mu.Unlock()
++	counts := map[string]measurementDialCounts{}
++	for key, value := range usage.dials {
++		counts[key] = value
++	}
++	return measurementUsageReadback{usage.epoch, counts}
++}
++
++func (s *Server) measurementDial(ctx context.Context, kind string, dial func() (net.Conn, error)) (net.Conn, error) {
++	u := &s.measurements
++	u.mu.Lock()
++	if u.dials == nil {
++		u.dials = map[string]measurementDialCounts{}
++	}
++	value := u.dials[kind]
++	value.Started++
++	value.InFlight++
++	u.dials[kind] = value
++	u.mu.Unlock()
++	conn, err := dial()
++	u.mu.Lock()
++	value = u.dials[kind]
++	value.InFlight--
++	switch {
++	case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
++		value.Deadline++
++	case errors.Is(ctx.Err(), context.Canceled), errors.Is(err, context.Canceled):
++		value.Canceled++
++	case errors.Is(err, sourcepool.ErrResourcePending), errors.Is(err, sourcepool.ErrConflict), errors.Is(err, execution.ErrSuperseded):
++		value.Deferred++
++	case err != nil || conn == nil:
++		value.Failed++
++	default:
++		value.Succeeded++
++	}
++	u.dials[kind] = value
++	u.mu.Unlock()
++	return conn, err
++}
+--- /dev/null
++++ b/experimental/clashapi/measurement_usage_test.go
+@@ -0,0 +1,52 @@
++package clashapi
++
++import (
++	"context"
++	"errors"
++	"net"
++	"testing"
++)
++
++func TestMeasurementDialUsageWaitsForActualResultAndKeepsInstanceEpoch(t *testing.T) {
++	s := &Server{measurements: measurementUsage{epoch: "demo-old-instance"}}
++	newInstance := &Server{measurements: measurementUsage{epoch: "demo-new-instance"}}
++	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
++	ctx, cancel := context.WithCancel(context.Background())
++	go func() {
++		_, _ = s.measurementDial(ctx, "probe", func() (net.Conn, error) { close(entered); <-release; return nil, ctx.Err() })
++		close(done)
++	}()
++	<-entered
++	before := s.measurements.snapshot()
++	cancel()
++	if before.Dials["probe"].Started != 1 || before.Dials["probe"].InFlight != 1 || before.Dials["probe"].Canceled != 0 {
++		t.Fatal(before)
++	}
++	close(release)
++	<-done
++	after := s.measurements.snapshot()
++	if after.Dials["probe"].Canceled != 1 || after.Dials["probe"].InFlight != 0 || before.Dials["probe"].Canceled != 0 || len(newInstance.measurements.snapshot().Dials) != 0 {
++		t.Fatal(after)
++	}
++	for _, input := range []struct {
++		ctx  context.Context
++		err  error
++		kind string
++	}{
++		{context.Background(), errors.New("demo-failure"), "egress"},
++		{context.Background(), context.DeadlineExceeded, "tcp_calibration"},
++	} {
++		_, _ = s.measurementDial(input.ctx, input.kind, func() (net.Conn, error) { return nil, input.err })
++	}
++	got := s.measurements.snapshot()
++	if got.Dials["egress"].Failed != 1 || got.Dials["tcp_calibration"].Deadline != 1 {
++		t.Fatal(got)
++	}
++	left, right := net.Pipe()
++	defer left.Close()
++	defer right.Close()
++	_, _ = s.measurementDial(context.Background(), "egress", func() (net.Conn, error) { return left, nil })
++	if s.measurements.snapshot().Dials["egress"].Succeeded != 1 {
++		t.Fatal("actual successful dial not counted")
 +	}
 +}

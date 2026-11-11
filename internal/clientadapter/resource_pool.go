@@ -320,15 +320,16 @@ func forwardingResourceHashes(value runtimeResourceSource) (map[string]string, e
 }
 
 type resourceReadback struct {
-	Revision               string            `json:"revision"`
-	AuthorizationRevisions map[string]string `json:"authorization_revisions"`
-	DesiredConfigHash      string            `json:"desired_config_hash"`
-	ConfigHash             string            `json:"config_hash"`
-	Outbounds              map[string]string `json:"outbounds"`
-	DescribedOutbounds     map[string]string `json:"described_outbounds"`
-	Forwarding             map[string]string `json:"forwarding"`
-	WireGuard              bool              `json:"wireguard"`
-	Physical               *resourcePhysical `json:"physical,omitempty"`
+	Revision               string                  `json:"revision"`
+	AuthorizationRevisions map[string]string       `json:"authorization_revisions"`
+	DesiredConfigHash      string                  `json:"desired_config_hash"`
+	ConfigHash             string                  `json:"config_hash"`
+	Outbounds              map[string]string       `json:"outbounds"`
+	DescribedOutbounds     map[string]string       `json:"described_outbounds"`
+	Forwarding             map[string]string       `json:"forwarding"`
+	WireGuard              bool                    `json:"wireguard"`
+	Physical               *resourcePhysical       `json:"physical,omitempty"`
+	Measurements           *NativeMeasurementUsage `json:"measurements,omitempty"`
 }
 
 // Physical readings are optional local diagnostics, never application or
@@ -372,6 +373,9 @@ func decodeResourceReadback(body []byte) (resourceReadback, error) {
 				}
 			}
 		}
+	}
+	if value.Measurements != nil && !value.Measurements.Valid() {
+		return value, errors.New("invalid native measurement usage")
 	}
 	return value, nil
 }

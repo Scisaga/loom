@@ -29,6 +29,19 @@ type reviewedArtifact struct {
 }
 
 var reviewedArtifacts = map[string]reviewedArtifact{
+	"1.11.4-loom.34": {
+		sources: map[string]string{
+			"LICENSE":                "650d5e3b99a446fb38e820fa87a49562e0c79eab868fff58618ac487a58e554c",
+			"build-dataplane.sh":     "7678bad4fa4b4a0f566fc2dc05f001739af1798f372a379c533f02f63be98ddb",
+			"domain-cache.patch":     "8c5806a1175373507e832d6049935aa2273d73634f673278c58348625ba5476e",
+			"prepare-sing-box.py":    "c4627c2a5cd1b5db4159f20222a479a13a0d8314c698f8e3e625fb1d2559f641",
+			"source-provenance.json": "ecfc04316d3b338b49ab0ebdf9687be5c249d3eaf9c04cd8c048304b845884f7",
+		},
+		linux: map[string]string{
+			"amd64": "c760c18399ea3b7bb45cb21c4b346c070ccc424fd604f85e9ee34f9036d5f742",
+			"arm64": "7bd903544bda1b4a1e223693f550acc35f6226243039c49f5a87e67b50512875",
+		},
+	},
 	"1.11.4-loom.33": {
 		sources: map[string]string{
 			"LICENSE":                "650d5e3b99a446fb38e820fa87a49562e0c79eab868fff58618ac487a58e554c",

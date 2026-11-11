@@ -2,6 +2,7 @@ package clientadapter
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -32,18 +33,21 @@ type MeasurementBudget struct {
 	recent     []measurementReservation
 	active     int
 	flights    map[string]*measurementFlight
+	usage      MeasurementUsage
 }
 type measurementReservation struct {
 	at    time.Time
 	bytes int64
 }
 type measurementFlight struct {
-	done    chan struct{}
-	cancel  context.CancelFunc
-	waiters int
-	value   any
-	err     error
-	timing  measurementTime
+	done     chan struct{}
+	cancel   context.CancelFunc
+	waiters  int
+	value    any
+	err      error
+	timing   measurementTime
+	finished bool
+	context  context.Context
 }
 
 // Coalesced consumers receive the original operation's time and duration,
@@ -76,7 +80,7 @@ func NewMeasurementBudget(limits MeasurementLimits, now func() time.Time) (*Meas
 	if limits.Window <= 0 || limits.Timeout <= 0 || limits.Timeout > limits.Window || limits.Requests <= 0 || limits.Concurrent <= 0 || limits.Bytes <= 0 || now == nil {
 		return nil, errors.New("invalid node measurement limits")
 	}
-	return &MeasurementBudget{limits: limits, now: now, flights: map[string]*measurementFlight{}}, nil
+	return &MeasurementBudget{limits: limits, now: now, flights: map[string]*measurementFlight{}, usage: MeasurementUsage{Epoch: rand.Text()}}, nil
 }
 
 var processMeasurements = func() *MeasurementBudget {
@@ -131,6 +135,7 @@ func runMeasurementOn[T any](ctx context.Context, budget *MeasurementBudget, key
 		return zero, errors.New("invalid measurement admission")
 	}
 	budget.mu.Lock()
+	budget.usage.Requested++
 	flight := budget.flights[key]
 	if flight == nil {
 		now := budget.now()
@@ -144,15 +149,18 @@ func runMeasurementOn[T any](ctx context.Context, budget *MeasurementBudget, key
 		}
 		budget.recent = kept
 		if budget.active >= budget.limits.Concurrent || len(kept) >= budget.limits.Requests || used > budget.limits.Bytes-maximumBytes {
+			budget.usage.AdmissionDeferred++
 			budget.mu.Unlock()
 			return zero, ErrMeasurementDeferred
 		}
 		pending, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget.limits.Timeout)
 		quota := &measurementSockets{rx: maximumBytes / 2, tx: maximumBytes - maximumBytes/2}
 		pending = context.WithValue(pending, measurementSocketKey{}, quota)
-		flight = &measurementFlight{done: make(chan struct{}), cancel: cancel}
+		flight = &measurementFlight{done: make(chan struct{}), cancel: cancel, context: pending}
 		budget.flights[key] = flight
 		budget.active++
+		budget.usage.Flights.Started++
+		budget.usage.Flights.InFlight++
 		budget.recent = append(budget.recent, measurementReservation{now, maximumBytes})
 		go func() {
 			clock := budget.now
@@ -172,9 +180,12 @@ func runMeasurementOn[T any](ctx context.Context, budget *MeasurementBudget, key
 				err = ErrMeasurementDeferred
 			}
 			quota.mu.Unlock()
+			contextErr := pending.Err()
 			cancel()
 			budget.mu.Lock()
 			flight.value, flight.err, flight.timing = value, err, timing
+			flight.finished = true
+			finishMeasurementCount(&budget.usage.Flights, value, err, contextErr)
 			budget.active--
 			if budget.flights[key] == flight {
 				delete(budget.flights, key)
@@ -182,6 +193,8 @@ func runMeasurementOn[T any](ctx context.Context, budget *MeasurementBudget, key
 			close(flight.done)
 			budget.mu.Unlock()
 		}()
+	} else {
+		budget.usage.Shared++
 	}
 	flight.waiters++
 	budget.mu.Unlock()
@@ -190,6 +203,9 @@ func runMeasurementOn[T any](ctx context.Context, budget *MeasurementBudget, key
 		flight.waiters--
 		last := flight.waiters == 0
 		if last {
+			if !flight.finished && flight.context.Err() == nil {
+				budget.usage.CancelRequested++
+			}
 			flight.cancel()
 			if budget.flights[key] == flight {
 				delete(budget.flights, key)
@@ -205,6 +221,13 @@ func runMeasurementOn[T any](ctx context.Context, budget *MeasurementBudget, key
 	defer leave()
 	select {
 	case <-ctx.Done():
+		budget.mu.Lock()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			budget.usage.ConsumerDeadline++
+		} else {
+			budget.usage.ConsumerCanceled++
+		}
+		budget.mu.Unlock()
 		return zero, ctx.Err()
 	case <-flight.done:
 		if capture, _ := ctx.Value(measurementTimeKey{}).(*measurementTimeCapture); capture != nil {

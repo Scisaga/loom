@@ -450,6 +450,8 @@ func selectionReport(ctx context.Context, lkg control.DeviceViewEnvelope, activa
 }
 func runtimeStatus(lkg *control.DeviceViewEnvelope, activation Activation, reported bool, readback control.RuntimeReadback) Status {
 	value := Status{Schema: 3, DeviceID: lkg.View.DeviceID, ViewDigest: lkg.ViewDigest, FactFrontier: lkg.FactFrontier, Preference: activation.State.Preference, NetworkGeneration: activation.State.NetworkGeneration, Selections: activation.Selections, Observations: activation.State.Observations, Runtime: readback.State, Reported: reported}
+	usage := clientadapter.ProcessMeasurementUsage()
+	value.MeasurementUsage = &usage
 	value.ResourceObservations = append([]control.Observation(nil), activation.State.ResourceObservations...)
 	if readback.State != "running" {
 		value.Selections, value.Observations = []SelectionStatus{}, []clientmodel.Observation{}
@@ -1674,6 +1676,8 @@ func writeInactiveStatus(store *deviceclient.Store, options Options, state strin
 		return Status{}, err
 	}
 	value := Status{Schema: 3, DeviceID: lkg.View.DeviceID, ViewDigest: lkg.ViewDigest, FactFrontier: lkg.FactFrontier, Preference: store.Preference(), NetworkGeneration: generation, Selections: []SelectionStatus{}, Observations: []clientmodel.Observation{}, Runtime: state}
+	usage := clientadapter.ProcessMeasurementUsage()
+	value.MeasurementUsage = &usage
 	value.PossiblePermissionRestoration = store.PossiblePermissionRestoration()
 	return value, WriteStatus(options.Status, value)
 }

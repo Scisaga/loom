@@ -49,19 +49,22 @@ type SelectionStatus = clientadapter.SelectionStatus
 // Status is a deletable readback projection. It is written under /run by the
 // service and never used as authority on the next start.
 type Status struct {
-	PossiblePermissionRestoration bool                       `json:"possible_permission_restoration"`
-	Schema                        int                        `json:"schema"`
-	DeviceID                      string                     `json:"device_id"`
-	ViewDigest                    string                     `json:"view_digest"`
-	FactFrontier                  []control.FactFrontier     `json:"fact_frontier"`
-	Preference                    clientmodel.Preference     `json:"preference"`
-	NetworkGeneration             string                     `json:"network_generation"`
-	Selections                    []SelectionStatus          `json:"selections"`
-	Observations                  []clientmodel.Observation  `json:"observations"`
-	Runtime                       string                     `json:"runtime"`
-	Reported                      bool                       `json:"reported"`
-	Resources                     []control.ResourceReadback `json:"resources,omitempty"`
-	ResourceObservations          []control.Observation      `json:"resource_observations,omitempty"`
+	MeasurementUsage              *clientadapter.MeasurementUsage       `json:"measurement_usage,omitempty"`
+	NativeMeasurements            *clientadapter.NativeMeasurementUsage `json:"native_measurements,omitempty"`
+	NativeMeasurementsUnavailable bool                                  `json:"native_measurements_unavailable,omitempty"`
+	PossiblePermissionRestoration bool                                  `json:"possible_permission_restoration"`
+	Schema                        int                                   `json:"schema"`
+	DeviceID                      string                                `json:"device_id"`
+	ViewDigest                    string                                `json:"view_digest"`
+	FactFrontier                  []control.FactFrontier                `json:"fact_frontier"`
+	Preference                    clientmodel.Preference                `json:"preference"`
+	NetworkGeneration             string                                `json:"network_generation"`
+	Selections                    []SelectionStatus                     `json:"selections"`
+	Observations                  []clientmodel.Observation             `json:"observations"`
+	Runtime                       string                                `json:"runtime"`
+	Reported                      bool                                  `json:"reported"`
+	Resources                     []control.ResourceReadback            `json:"resources,omitempty"`
+	ResourceObservations          []control.Observation                 `json:"resource_observations,omitempty"`
 }
 
 func defaultState(generation string) LocalState {
@@ -289,6 +292,12 @@ func WriteStatus(path string, status Status) error {
 }
 
 func (status Status) validate() error {
+	if usage := status.MeasurementUsage; usage != nil && (usage.Epoch == "" || !usage.Flights.Valid() || !usage.HY2Authentications.Valid()) {
+		return errors.New("invalid measurement usage snapshot")
+	}
+	if status.NativeMeasurements != nil && !status.NativeMeasurements.Valid() {
+		return errors.New("invalid native measurement usage snapshot")
+	}
 	if status.Schema != 3 || status.DeviceID == "" || control.ValidateDigest(status.ViewDigest) != nil || status.FactFrontier == nil ||
 		status.Preference.Validate() != nil || status.NetworkGeneration == "" ||
 		status.Runtime != "running" && status.Runtime != "error" && status.Runtime != "stopped" && status.Runtime != "unknown" ||

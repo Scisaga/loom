@@ -280,6 +280,10 @@ tasksLoop:
 				task.due = task.due.Add(-timing.IdlePeriod)
 			}
 			due = append(due, task)
+		} else if task.observed > 0 {
+			budget.mu.Lock()
+			budget.usage.CacheReused++
+			budget.mu.Unlock()
 		}
 	}
 	sort.Slice(due, func(i, j int) bool {

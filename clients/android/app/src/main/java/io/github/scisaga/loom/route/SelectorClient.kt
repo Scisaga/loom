@@ -152,6 +152,8 @@ internal class SelectorClient(
 
     suspend fun readNativeObservations(): ByteArray = requestRaw("GET", "/loom/tcp-observations", null)
 
+    suspend fun readResourceDiagnostics(): ByteArray = requestRaw("GET", "/loom/resources", null)
+
     /** §7.3.3：只读投影 libbox 的实际 selector 状态。 */
     suspend fun readCurrent(targets: List<AppliedSelector>): Map<String, String> = selectorStartupRead {
         if (targets.isEmpty()) {

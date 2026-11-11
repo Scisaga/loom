@@ -571,6 +571,21 @@ class RouteManager private constructor(context: Context) {
 
     fun status(profileId: String): StateFlow<RouteStatus> = runtime(profileId).mutableStatus.asStateFlow()
 
+    /** Explicit diagnostic read; no probe, authority write or selector mutation. */
+    internal suspend fun measurementUsage(profileId: String): ByteArray {
+        val running = operation.withLock {
+            synchronized(profiles) { profiles[profileId] }?.runningProfile
+        }
+        val resources = if (running == null) byteArrayOf() else try {
+            SelectorClient(running.config).readResourceDiagnostics()
+        } catch (error: CancellationException) { throw error
+        } catch (_: Exception) { byteArrayOf() }
+        val current = operation.withLock {
+            running != null && synchronized(profiles) { profiles[profileId] }?.runningProfile === running
+        }
+        return Loomcore.androidMeasurementUsage(if (current) resources else byteArrayOf())
+    }
+
     private fun hasInitialSelectionLocked(profileId: String, profile: ManagedProfile): Boolean {
         val runtime = runtime(profileId)
         val identity = ManagedProfileStore.get(applicationContext, profileId)

@@ -24,7 +24,7 @@ TEST_GROUPS = (
     ("execution-and-transports", ".", (
         "./common/loomprotocol", "./common/execution", "./common/sourcepool",
         "./protocol/wireguard", "./protocol/hysteria2", "./protocol/group",
-        "./transport/wireguard")),
+        "./transport/wireguard", "./experimental/clashapi")),
     ("quic", ".loom-sing-quic", ("./hysteria2",)),
     ("wireguard", ".loom-wireguard", ("./conn", "./device")),
     ("gvisor", ".loom-sing-tun", (

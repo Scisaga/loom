@@ -42,6 +42,15 @@ func AuthenticateHY2(ctx context.Context, resource control.TransportResource, so
 }
 
 func authenticateHY2(ctx context.Context, resource control.TransportResource, socket net.PacketConn, peer net.Addr, credential string, at time.Time, request protocol.Request, record func(string, time.Duration, error)) (measuredResult firstHopMeasurement, resultErr error) {
+	budget := nodeMeasurementBudget(ctx)
+	authenticationStarted := false
+	defer func() {
+		budget.mu.Lock()
+		if authenticationStarted {
+			finishMeasurementCount(&budget.usage.HY2Authentications, measuredResult, resultErr, ctx.Err())
+		}
+		budget.mu.Unlock()
+	}()
 	authStarted := time.Now()
 	authRecorded := false
 	defer func() {
@@ -66,6 +75,13 @@ func authenticateHY2(ctx context.Context, resource control.TransportResource, so
 	transport := &http3.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots,
 		ServerName: *resource.Authentication.ServerName, Time: func() time.Time { return at }},
 		Dial: func(ctx context.Context, _ string, tlsConfig *tls.Config, config *quic.Config) (quic.EarlyConnection, error) {
+			budget.mu.Lock()
+			if !authenticationStarted {
+				authenticationStarted = true
+				budget.usage.HY2Authentications.Started++
+				budget.usage.HY2Authentications.InFlight++
+			}
+			budget.mu.Unlock()
 			connection, err := udp.DialEarly(ctx, peer, tlsConfig, config)
 			if err == nil {
 				authenticated = connection

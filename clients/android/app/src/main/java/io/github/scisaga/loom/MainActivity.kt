@@ -88,6 +88,7 @@ import io.github.scisaga.loom.vpn.LoomVpnService
 import io.github.scisaga.loom.vpn.VpnConnectionPreference
 import io.github.scisaga.loom.vpn.VpnRuntime
 import io.github.scisaga.loom.vpn.VpnStatus
+import org.json.JSONObject
 import io.github.scisaga.loomcore.Loomcore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -344,10 +345,23 @@ private fun LoomHomeRoute(
         scanning = false
         if (viewedProfileId.isNotEmpty()) enrollment.initialize(viewedProfileId) else profileSheet = false
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(selectedTab, viewedProfileId) {
         diagnostics = withContext(Dispatchers.IO) {
             runCatching {
-                "libbox ${Libbox.version()} · core ${Loomcore.version()}"
+                val versions = "libbox ${Libbox.version()} · core ${Loomcore.version()}"
+                if (selectedTab != HomeTab.DIAGNOSTICS) versions else {
+                    val usage = JSONObject(RouteManager.get(context).measurementUsage(viewedProfileId).decodeToString())
+                    val flights = usage.getJSONObject("host").getJSONObject("flights")
+                    val native = usage.optJSONObject("native")?.getJSONObject("dials")
+                    val host = usage.getJSONObject("host")
+                    val nativeText = native?.keys()?.asSequence()?.toList()?.sorted()?.joinToString("；") { kind ->
+                        val counts = native.getJSONObject(kind)
+                        "$kind：开始 ${counts.getLong("started")}，成功 ${counts.getLong("succeeded")}，失败 ${counts.getLong("failed")}，取消 ${counts.getLong("canceled")}，超时 ${counts.getLong("deadline")}，在途 ${counts.getLong("in_flight")}"
+                    } ?: "未知"
+                    versions + "\n本进程测量：开始 ${flights.getLong("started")}，成功 ${flights.getLong("succeeded")}，失败 ${flights.getLong("failed")}，取消 ${flights.getLong("canceled")}，超时 ${flights.getLong("deadline")}，执行推迟 ${flights.getLong("deferred")}，在途 ${flights.getLong("in_flight")}" +
+                        "\n共享 ${host.getLong("shared")}，预算推迟 ${host.getLong("admission_deferred")}，消费者取消 ${host.getLong("consumer_canceled")}，缓存复用检查 ${host.getLong("cache_reused")}" +
+                        "\n原生拨号（与测量不相加）：$nativeText"
+                }
             }.getOrElse { "自检失败：${it.message}" }
         }
     }

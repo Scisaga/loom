@@ -253,6 +253,12 @@ sudo loom client status
 sudo loom client inspect
 ```
 
+`client status` 同时返回产生该 status 的 daemon 进程测量计数及其固定 epoch；它不是
+本次 CLI 读取进程的计数。显式增加 `-native-config <当前运行配置>` 时，沿既有认证回环
+resources GET 读取原生诊断拨号计数；读取不发测，缺失或失败明确保持未知。原生拨号与 Go
+flight 是不同层级，不能相加。计数仅供解释成本，不参与路径、权限或报告判定；重启后的
+不同 epoch 不能直接作差，详见[测量成本统计](../clients/client-runtime-model.md#测量执行成本的只读统计)。
+
 `status` 来自 `/run`，service 未运行时不能用上次期望值冒充当前路径。签名报告经私有 device tunnel 提交，
 控制 Web/API 的 Devices 与 Live paths 页面从同一观测投影回读结果。
 

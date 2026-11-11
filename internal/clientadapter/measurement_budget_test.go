@@ -65,12 +65,20 @@ func TestNodeMeasurementBudgetSharesInflightAndCancelsOnlyAfterLastConsumer(t *t
 	if _, err := runMeasurementOn(context.Background(), budget, "demo-other", 256, func(context.Context) (string, error) { t.Fatal("concurrency cap bypassed"); return "", nil }); !errors.Is(err, ErrMeasurementDeferred) {
 		t.Fatal(err)
 	}
+	usage := budget.Usage()
+	if usage.Requested != 3 || usage.Shared != 1 || usage.AdmissionDeferred != 1 || usage.ConsumerCanceled != 1 || usage.CancelRequested != 0 || usage.Flights.InFlight != 1 || !usage.Flights.Valid() {
+		t.Fatal("consumer cancellation was counted as a network cancellation", usage)
+	}
 	close(finish)
 	if err := <-secondDone; err != nil || calls.Load() != 1 {
 		t.Fatal("one cancellation cancelled the shared measurement", err, calls.Load())
 	}
 	if !firstTiming.timing.completed.IsZero() || !secondTiming.timing.completed.Equal(at) {
 		t.Fatal("actual completion mutated a canceled consumer or borrowed a later consumer's clock")
+	}
+	usage = budget.Usage()
+	if usage.Flights.Started != 1 || usage.Flights.Succeeded != 1 || usage.Flights.Canceled != 0 || !usage.Flights.Valid() {
+		t.Fatal("shared execution did not have one terminal result", usage)
 	}
 }
 
@@ -154,6 +162,14 @@ func TestLastMeasurementConsumerWaitsForActualCleanupWithoutHoldingBudgetLock(t 
 	budget.mu.Lock()
 	active := budget.active
 	budget.mu.Unlock()
+	usage := budget.Usage()
+	if usage.CancelRequested != 1 || usage.Flights.InFlight != 1 || usage.Flights.Canceled != 0 || !usage.Flights.Valid() {
+		t.Fatal("cleanup was prematurely recorded as finished", usage)
+	}
+	newBudget, _ := NewMeasurementBudget(budget.limits, time.Now)
+	if newBudget.Usage().Epoch == usage.Epoch {
+		t.Fatal("new instance reused its usage epoch")
+	}
 	close(release)
 	if err := <-done; !errors.Is(err, context.Canceled) || active != 1 {
 		t.Fatal("cleanup result or shared concurrency ownership changed", err)
@@ -162,6 +178,9 @@ func TestLastMeasurementConsumerWaitsForActualCleanupWithoutHoldingBudgetLock(t 
 	defer budget.mu.Unlock()
 	if budget.active != 0 {
 		t.Fatal("consumer returned before actual operation released the budget")
+	}
+	if budget.usage.Flights.Canceled != 1 || !budget.usage.Flights.Valid() || newBudget.Usage().Flights.Started != 0 {
+		t.Fatal("late completion changed another instance or lost its cancellation")
 	}
 }
 

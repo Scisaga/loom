@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"loom/internal/clientmodel"
 	"loom/internal/control"
@@ -159,6 +160,7 @@ func cmdClientStatus(args []string) error {
 	fs := flag.NewFlagSet("client status", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	path := fs.String("status", defaultLinuxStatus, "deletable selector readback")
+	nativeConfig := fs.String("native-config", "", "optionally read native measurement counters using this protected runtime config")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -168,6 +170,19 @@ func cmdClientStatus(args []string) error {
 	status, err := linuxclient.ReadStatus(*path)
 	if err != nil {
 		return err
+	}
+	if *nativeConfig != "" {
+		// Optional diagnostics never change runtime/health or start a probe.
+		configuration, readErr := os.ReadFile(*nativeConfig)
+		if readErr == nil && len(configuration) <= 8<<20 {
+			selector, selectorErr := linuxclient.NewHTTPSelector(string(configuration))
+			if selectorErr == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				status.NativeMeasurements, _ = selector.ReadMeasurementUsage(ctx)
+				cancel()
+			}
+		}
+		status.NativeMeasurementsUnavailable = status.NativeMeasurements == nil
 	}
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
