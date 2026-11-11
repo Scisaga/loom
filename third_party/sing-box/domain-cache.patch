@@ -27693,20 +27693,77 @@
 +}
 --- a/.loom-wireguard/device/noise-protocol.go
 +++ b/.loom-wireguard/device/noise-protocol.go
-@@ -325,6 +325,13 @@
- 	// update handshake state
+@@ -326,6 +326,13 @@
  
  	handshake.mutex.Lock()
-+
+ 
 +	// Another receiver can consume the same or a newer initiation after the
 +	// read-side authentication. Admit it only while advancing this handshake.
 +	if !timestamp.After(handshake.lastTimestamp) || time.Since(handshake.lastInitiationConsumption) <= HandshakeInitationRate {
 +		handshake.mutex.Unlock()
 +		return nil
 +	}
- 
++
  	handshake.hash = hash
  	handshake.chainKey = chainKey
+ 	handshake.remoteIndex = msg.Sender
+@@ -415,7 +422,7 @@
+ 	return &msg, nil
+ }
+ 
+-func (device *Device) ConsumeMessageResponse(msg *MessageResponse) *Peer {
++func (device *Device) ConsumeMessageResponse(msg *MessageResponse) (peer *Peer) {
+ 	if msg.Type != MessageResponseType {
+ 		return nil
+ 	}
+@@ -429,8 +436,9 @@
+ 	}
+ 
+ 	var (
+-		hash     [blake2s.Size]byte
+-		chainKey [blake2s.Size]byte
++		hash           [blake2s.Size]byte
++		chainKey       [blake2s.Size]byte
++		localEphemeral NoisePrivateKey
+ 	)
+ 
+ 	ok := func() bool {
+@@ -488,6 +496,7 @@
+ 			return false
+ 		}
+ 		mixHash(&hash, &hash, msg.Empty[:])
++		copy(localEphemeral[:], handshake.localEphemeral[:])
+ 		return true
+ 	}()
+ 
+@@ -499,17 +508,21 @@
+ 
+ 	handshake.mutex.Lock()
+ 
+-	handshake.hash = hash
+-	handshake.chainKey = chainKey
+-	handshake.remoteIndex = msg.Sender
+-	handshake.state = handshakeResponseConsumed
++	if handshake.state == handshakeInitiationCreated && handshake.localEphemeral.Equals(localEphemeral) {
++		handshake.hash = hash
++		handshake.chainKey = chainKey
++		handshake.remoteIndex = msg.Sender
++		handshake.state = handshakeResponseConsumed
++		peer = lookup.peer
++	}
+ 
+ 	handshake.mutex.Unlock()
+ 
+ 	setZero(hash[:])
+ 	setZero(chainKey[:])
+-
+-	return lookup.peer
++	setZero(localEphemeral[:])
++
++	return
+ }
+ 
+ /* Derives a new keypair from the current handshake state
 --- /dev/null
 +++ b/.loom-wireguard/device/noise_concurrency_test.go
 @@ -0,0 +1,76 @@
@@ -27783,6 +27840,80 @@
 +		incoming.handshake.mutex.RUnlock()
 +		if !unchanged {
 +			t.Fatal("rejected replay changed the accepted handshake")
++		}
++	}
++}
+--- /dev/null
++++ b/.loom-wireguard/device/noise_response_concurrency_test.go
+@@ -0,0 +1,71 @@
++package device
++
++import (
++	"sync"
++	"testing"
++	"time"
++)
++
++// An authenticated response belongs to exactly one in-flight initiation.
++// Concurrent copies must not consume that response more than once.
++func TestConcurrentDuplicateResponseAdmitsOne(t *testing.T) {
++	sender := newCounterTestDevice(t)
++	receiver := newCounterTestDevice(t)
++	a, e := newPrivateKey()
++	if e != nil {
++		t.Fatal(e)
++	}
++	b, e := newPrivateKey()
++	if e != nil {
++		t.Fatal(e)
++	}
++	if e = sender.SetPrivateKey(a); e != nil {
++		t.Fatal(e)
++	}
++	if e = receiver.SetPrivateKey(b); e != nil {
++		t.Fatal(e)
++	}
++	out, e := sender.NewPeer(b.publicKey())
++	if e != nil {
++		t.Fatal(e)
++	}
++	in, e := receiver.NewPeer(a.publicKey())
++	if e != nil {
++		t.Fatal(e)
++	}
++	out.Start()
++	in.Start()
++	for iteration := 0; iteration < 64; iteration++ {
++		time.Sleep(HandshakeInitationRate + time.Millisecond)
++		msg, e := sender.CreateMessageInitiation(out)
++		if e != nil {
++			t.Fatal(e)
++		}
++		if receiver.ConsumeMessageInitiation(msg) != in {
++			t.Fatal("fresh initiation rejected")
++		}
++		response, e := receiver.CreateMessageResponse(in)
++		if e != nil {
++			t.Fatal(e)
++		}
++		start := make(chan struct{})
++		results := make(chan *Peer, 16)
++		var wg sync.WaitGroup
++		for i := 0; i < 16; i++ {
++			wg.Add(1)
++			go func() { defer wg.Done(); <-start; results <- sender.ConsumeMessageResponse(response) }()
++		}
++		close(start)
++		wg.Wait()
++		close(results)
++		accepted := 0
++		for p := range results {
++			if p != nil {
++				accepted++
++			}
++		}
++		if accepted != 1 {
++			t.Fatalf("one authenticated response admitted %d times concurrently, iteration %d", accepted, iteration)
 +		}
 +	}
 +}
