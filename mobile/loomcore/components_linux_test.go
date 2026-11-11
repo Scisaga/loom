@@ -2,11 +2,13 @@ package loomcore
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"debug/elf"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,7 +126,7 @@ func androidAPKAccessEvents(t *testing.T, path string) func() map[uint32]int {
 
 func TestAndroidComponentCacheAvoidsBodyReadsAndOwnsCopies(t *testing.T) {
 	path, _, maps := androidMappedFixture(t, elf.EM_X86_64, "lib/x86_64/libbox.so")
-	read := func() ([]byte, error) { return maps, nil }
+	read := func() (io.ReadCloser, error) { return openAndroidMapsBytes(maps) }
 	var cache androidComponentCache
 	t.Cleanup(func() { clearAndroidComponentCache(&cache) })
 	want, err := measureAndroidComponents(path, strings.Repeat("a", 40), "demo-native", "amd64", 0x1010, read)
@@ -154,7 +156,7 @@ func TestAndroidComponentCacheRejectsChangedOrUnavailableBindings(t *testing.T) 
 	for _, problem := range []string{"missing-path", "other-path", "map-error-before", "map-error-after", "map-change-after", "unmapped-before", "retained-fd-closed", "file-change-after"} {
 		t.Run(problem, func(t *testing.T) {
 			path, _, maps := androidMappedFixture(t, elf.EM_X86_64, "lib/x86_64/libbox.so")
-			read := func() ([]byte, error) { return maps, nil }
+			read := func() (io.ReadCloser, error) { return openAndroidMapsBytes(maps) }
 			var cache androidComponentCache
 			t.Cleanup(func() { clearAndroidComponentCache(&cache) })
 			if _, err := cache.measure(path, "", "demo-native", "amd64", 0x1010, read); err != nil {
@@ -181,16 +183,16 @@ func TestAndroidComponentCacheRejectsChangedOrUnavailableBindings(t *testing.T) 
 				}
 			}
 			calls := 0
-			readFailure := func() ([]byte, error) {
+			readFailure := func() (io.ReadCloser, error) {
 				calls++
 				if (problem == "map-error-before" && calls == 1) || (problem == "map-error-after" && calls == 2) {
 					return nil, errors.New("demo map read failure")
 				}
 				if problem == "unmapped-before" {
-					return []byte(""), nil
+					return openAndroidMapsBytes(nil)
 				}
 				if calls == 2 && problem == "map-change-after" {
-					return []byte(strings.Replace(string(maps), "1000-2000", "1000-1900", 1)), nil
+					return openAndroidMapsBytes([]byte(strings.Replace(string(maps), "1000-2000", "1000-1900", 1)))
 				}
 				if calls == 2 && problem == "file-change-after" {
 					file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
@@ -203,7 +205,7 @@ func TestAndroidComponentCacheRejectsChangedOrUnavailableBindings(t *testing.T) 
 						t.Fatal(err)
 					}
 				}
-				return maps, nil
+				return openAndroidMapsBytes(maps)
 			}
 			if got, err := cache.measure(lookup, "", "demo-native", "amd64", 0x1010, readFailure); err == nil || len(got) != 0 {
 				t.Fatal("stale cache value returned after binding/read failure")
@@ -223,7 +225,7 @@ func TestAndroidComponentCacheRemeasuresFileMappingAndVersionChanges(t *testing.
 			if err := os.Chtimes(path, oldTime, oldTime); err != nil {
 				t.Fatal(err)
 			}
-			read := func() ([]byte, error) { return maps, nil }
+			read := func() (io.ReadCloser, error) { return openAndroidMapsBytes(maps) }
 			var cache androidComponentCache
 			t.Cleanup(func() { clearAndroidComponentCache(&cache) })
 			first, err := cache.measure(path, strings.Repeat("a", 40), "demo-native", "amd64", 0x1010, read)
@@ -287,7 +289,7 @@ func TestAndroidComponentCacheRemeasuresFileMappingAndVersionChanges(t *testing.
 
 func TestAndroidComponentCacheDoesNotCachePartialOrFailedMeasurement(t *testing.T) {
 	path, _, maps := androidMappedFixture(t, elf.EM_X86_64, "lib/x86_64/libbox.so")
-	read := func() ([]byte, error) { return maps, nil }
+	read := func() (io.ReadCloser, error) { return openAndroidMapsBytes(maps) }
 	var cache androidComponentCache
 	t.Cleanup(func() { clearAndroidComponentCache(&cache) })
 	if _, err := cache.measure(path, "", "demo-native", "amd64", 0x1010, read); err != nil {
@@ -332,7 +334,7 @@ func TestAndroidComponentCacheConcurrentColdCallsHashOnceAndReleaseDescriptors(t
 	for range callers {
 		group.Go(func() {
 			<-start
-			got, err := cache.measure(path, "", "demo-native", "amd64", 0x1010, func() ([]byte, error) { return maps, nil })
+			got, err := cache.measure(path, "", "demo-native", "amd64", 0x1010, func() (io.ReadCloser, error) { return openAndroidMapsBytes(maps) })
 			if err == nil && len(got) != 2 {
 				err = fmt.Errorf("incomplete concurrent result")
 			}
@@ -362,7 +364,7 @@ func TestAndroidMeasuresLoadedPackageAndNativeWithoutExpectations(t *testing.T) 
 		t.Run(arch, func(t *testing.T) {
 			name, machine, _ := androidLibrary(arch)
 			path, native, maps := androidMappedFixture(t, machine, name)
-			read := func() ([]byte, error) { return maps, nil }
+			read := func() (io.ReadCloser, error) { return openAndroidMapsBytes(maps) }
 			components, err := measureAndroidComponents(path, strings.Repeat("a", 40), "demo-native", arch, 0x1010, read)
 			if err != nil || len(components) != 2 {
 				t.Fatalf("actual components unavailable: %v", err)
@@ -410,10 +412,10 @@ func TestAndroidRejectsUnprovedNativeLibraryAndChangingPackage(t *testing.T) {
 				pc = 0x3000
 			}
 			calls := 0
-			read := func() ([]byte, error) {
+			read := func() (io.ReadCloser, error) {
 				calls++
 				if calls == 2 && problem == "mapping-change" {
-					return []byte(strings.Replace(string(maps), "1000-2000", "1000-1900", 1)), nil
+					return openAndroidMapsBytes([]byte(strings.Replace(string(maps), "1000-2000", "1000-1900", 1)))
 				}
 				if calls == 2 && problem == "file-change" {
 					file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
@@ -426,7 +428,7 @@ func TestAndroidRejectsUnprovedNativeLibraryAndChangingPackage(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				return maps, nil
+				return openAndroidMapsBytes(maps)
 			}
 			got, err := measureAndroidComponents(path, "", "demo-native", "amd64", pc, read)
 			if err == nil {
@@ -441,4 +443,8 @@ func TestAndroidRejectsUnprovedNativeLibraryAndChangingPackage(t *testing.T) {
 			}
 		})
 	}
+}
+
+func openAndroidMapsBytes(body []byte) (io.ReadCloser, error) {
+	return io.NopCloser(bytes.NewReader(body)), nil
 }

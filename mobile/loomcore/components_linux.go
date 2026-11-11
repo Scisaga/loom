@@ -3,6 +3,7 @@ package loomcore
 import (
 	"archive/zip"
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"debug/elf"
 	"encoding/hex"
@@ -14,7 +15,6 @@ import (
 	"reflect"
 	"runtime"
 	"strconv"
-	"strings"
 	"sync"
 
 	"golang.org/x/sys/unix"
@@ -28,8 +28,8 @@ var androidRuntimeComponentCache androidComponentCache
 // only its primary package path and the versions embedded in executing code.
 func AndroidRuntimeComponents(apkPath, sourceCommit, dataPlaneVersion string) []byte {
 	pc := uint64(reflect.ValueOf(AndroidRuntimeComponents).Pointer())
-	components, err := androidRuntimeComponentCache.measure(apkPath, sourceCommit, dataPlaneVersion, runtime.GOARCH, pc, func() ([]byte, error) {
-		return os.ReadFile("/proc/self/maps")
+	components, err := androidRuntimeComponentCache.measure(apkPath, sourceCommit, dataPlaneVersion, runtime.GOARCH, pc, func() (io.ReadCloser, error) {
+		return os.Open("/proc/self/maps")
 	})
 	if err != nil {
 		// Never log package paths, map contents or host inputs.
@@ -46,26 +46,37 @@ type executableMapping struct {
 	start, end, offset, major, minor, inode uint64
 }
 
-func mappingForPC(body []byte, pc uint64) (executableMapping, error) {
+func mappingForPC(reader io.Reader, pc uint64) (executableMapping, error) {
 	var found executableMapping
-	scanner := bufio.NewScanner(strings.NewReader(string(body)))
+	scanner := bufio.NewScanner(reader)
 	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) < 5 {
+		// Only the five kernel fields identify a mapping. Borrow their bytes
+		// until the next Scan; path names are neither copied nor trusted.
+		var fields [5][]byte
+		count := 0
+		for field := range bytes.FieldsSeq(scanner.Bytes()) {
+			fields[count] = field
+			count++
+			if count == len(fields) {
+				break
+			}
+		}
+		if count != len(fields) {
 			return found, errors.New("invalid process mapping")
 		}
-		bounds, device := strings.Split(fields[0], "-"), strings.Split(fields[3], ":")
-		if len(bounds) != 2 || len(device) != 2 {
+		start, end, bounds := bytes.Cut(fields[0], []byte("-"))
+		major, minor, device := bytes.Cut(fields[3], []byte(":"))
+		if !bounds || !device || bytes.ContainsRune(end, '-') || bytes.ContainsRune(minor, ':') {
 			return found, errors.New("invalid process mapping")
 		}
-		values := []string{bounds[0], bounds[1], fields[2], device[0], device[1], fields[4]}
+		values := [6][]byte{start, end, fields[2], major, minor, fields[4]}
 		var numbers [6]uint64
 		for i, value := range values {
 			base := 16
 			if i == 5 {
 				base = 10
 			}
-			number, err := strconv.ParseUint(value, base, 64)
+			number, err := strconv.ParseUint(string(value), base, 64)
 			if err != nil {
 				return found, errors.New("invalid process mapping")
 			}
@@ -136,20 +147,20 @@ func loadedLibrary(apk *os.File, size int64, name string, machine elf.Machine, c
 	return nil, errors.New("executing code is outside native ELF text")
 }
 
-func measureAndroidComponents(path, source, version, arch string, pc uint64, readMaps func() ([]byte, error)) ([]control.ComponentReadback, error) {
+func measureAndroidComponents(path, source, version, arch string, pc uint64, openMaps func() (io.ReadCloser, error)) ([]control.ComponentReadback, error) {
 	apk, err := os.Open(path)
 	if err != nil {
 		return nil, errors.New("APK unavailable")
 	}
 	defer apk.Close()
-	identity, err := readAndroidComponentIdentity(apk, pc, readMaps)
+	identity, err := readAndroidComponentIdentity(apk, pc, openMaps)
 	if err != nil {
 		return nil, err
 	}
-	return measureOpenAndroidComponents(apk, source, version, arch, pc, readMaps, identity)
+	return measureOpenAndroidComponents(apk, source, version, arch, pc, openMaps, identity)
 }
 
-func measureOpenAndroidComponents(apk *os.File, source, version, arch string, pc uint64, readMaps func() ([]byte, error), identity androidComponentIdentity) ([]control.ComponentReadback, error) {
+func measureOpenAndroidComponents(apk *os.File, source, version, arch string, pc uint64, openMaps func() (io.ReadCloser, error), identity androidComponentIdentity) ([]control.ComponentReadback, error) {
 	name, machine, err := androidLibrary(arch)
 	if err != nil {
 		return nil, err
@@ -174,7 +185,7 @@ func measureOpenAndroidComponents(apk *os.File, source, version, arch string, pc
 		}
 		components = append(components, control.ComponentReadback{ComponentID: item.id, Platform: "android-" + arch, Version: item.version, ArtifactDigest: "sha256:" + hex.EncodeToString(hash.Sum(nil))})
 	}
-	current, err := readAndroidComponentIdentity(apk, pc, readMaps)
+	current, err := readAndroidComponentIdentity(apk, pc, openMaps)
 	if err != nil || current != identity {
 		return nil, errors.New("executing APK changed during measurement")
 	}
@@ -211,17 +222,21 @@ func readAndroidComponentFile(apk *os.File) (androidComponentIdentity, error) {
 	return androidComponentIdentity{device: value.Dev, ino: value.Ino, size: value.Size, mtime: value.Mtim, ctime: value.Ctim}, nil
 }
 
-func readAndroidComponentIdentity(apk *os.File, pc uint64, readMaps func() ([]byte, error)) (androidComponentIdentity, error) {
-	maps, err := readMaps()
+func readAndroidComponentIdentity(apk *os.File, pc uint64, openMaps func() (io.ReadCloser, error)) (androidComponentIdentity, error) {
+	maps, err := openMaps()
 	if err != nil {
 		return androidComponentIdentity{}, errors.New("process mappings unavailable")
+	}
+	defer maps.Close()
+	mapping, err := mappingForPC(maps, pc)
+	if err != nil {
+		return androidComponentIdentity{}, err
 	}
 	identity, err := readAndroidComponentFile(apk)
 	if err != nil {
 		return androidComponentIdentity{}, err
 	}
-	mapping, err := mappingForPC(maps, pc)
-	if err != nil || mapping.inode != identity.ino || mapping.major != uint64(unix.Major(identity.device)) || mapping.minor != uint64(unix.Minor(identity.device)) || mapping.offset > ^uint64(0)-(pc-mapping.start) {
+	if mapping.inode != identity.ino || mapping.major != uint64(unix.Major(identity.device)) || mapping.minor != uint64(unix.Minor(identity.device)) || mapping.offset > ^uint64(0)-(pc-mapping.start) {
 		return androidComponentIdentity{}, errors.New("APK is not backing executing code")
 	}
 	identity.mapping = mapping
@@ -243,7 +258,7 @@ func (cache *androidComponentCache) clearLocked() {
 	cache.source, cache.version, cache.arch, cache.pc = "", "", "", 0
 }
 
-func (cache *androidComponentCache) measure(path, source, version, arch string, pc uint64, readMaps func() ([]byte, error)) ([]control.ComponentReadback, error) {
+func (cache *androidComponentCache) measure(path, source, version, arch string, pc uint64, openMaps func() (io.ReadCloser, error)) ([]control.ComponentReadback, error) {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	apk, err := os.Open(path)
@@ -257,14 +272,14 @@ func (cache *androidComponentCache) measure(path, source, version, arch string, 
 			apk.Close()
 		}
 	}()
-	identity, err := readAndroidComponentIdentity(apk, pc, readMaps)
+	identity, err := readAndroidComponentIdentity(apk, pc, openMaps)
 	if err != nil {
 		cache.clearLocked()
 		return nil, err
 	}
 	if cache.apk != nil && cache.identity == identity && cache.source == source && cache.version == version && cache.arch == arch && cache.pc == pc {
 		before, beforeErr := readAndroidComponentFile(cache.apk)
-		current, currentErr := readAndroidComponentIdentity(apk, pc, readMaps)
+		current, currentErr := readAndroidComponentIdentity(apk, pc, openMaps)
 		after, afterErr := readAndroidComponentFile(cache.apk)
 		if beforeErr != nil || currentErr != nil || afterErr != nil || before != identity.file() || current != identity || after != identity.file() {
 			cache.clearLocked()
@@ -273,7 +288,7 @@ func (cache *androidComponentCache) measure(path, source, version, arch string, 
 		return append([]control.ComponentReadback(nil), cache.components...), nil
 	}
 	cache.clearLocked()
-	components, err := measureOpenAndroidComponents(apk, source, version, arch, pc, readMaps, identity)
+	components, err := measureOpenAndroidComponents(apk, source, version, arch, pc, openMaps, identity)
 	if err != nil {
 		return components, err
 	}
