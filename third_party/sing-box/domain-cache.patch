@@ -27691,3 +27691,98 @@
 +		t.Fatal("physical count invented zero, confused counters or lost actual objects")
 +	}
 +}
+--- a/.loom-wireguard/device/noise-protocol.go
++++ b/.loom-wireguard/device/noise-protocol.go
+@@ -325,6 +325,13 @@
+ 	// update handshake state
+ 
+ 	handshake.mutex.Lock()
++
++	// Another receiver can consume the same or a newer initiation after the
++	// read-side authentication. Admit it only while advancing this handshake.
++	if !timestamp.After(handshake.lastTimestamp) || time.Since(handshake.lastInitiationConsumption) <= HandshakeInitationRate {
++		handshake.mutex.Unlock()
++		return nil
++	}
+ 
+ 	handshake.hash = hash
+ 	handshake.chainKey = chainKey
+--- /dev/null
++++ b/.loom-wireguard/device/noise_concurrency_test.go
+@@ -0,0 +1,76 @@
++package device
++
++import (
++	"sync"
++	"testing"
++	"time"
++)
++
++func TestConcurrentDuplicateInitiationAdmitsOne(t *testing.T) {
++	sender := newCounterTestDevice(t)
++	receiver := newCounterTestDevice(t)
++	sk1, e := newPrivateKey()
++	if e != nil {
++		t.Fatal(e)
++	}
++	sk2, e := newPrivateKey()
++	if e != nil {
++		t.Fatal(e)
++	}
++	if e = sender.SetPrivateKey(sk1); e != nil {
++		t.Fatal(e)
++	}
++	if e = receiver.SetPrivateKey(sk2); e != nil {
++		t.Fatal(e)
++	}
++	outgoing, e := sender.NewPeer(sk2.publicKey())
++	if e != nil {
++		t.Fatal(e)
++	}
++	incoming, e := receiver.NewPeer(sk1.publicKey())
++	if e != nil {
++		t.Fatal(e)
++	}
++	outgoing.Start()
++	incoming.Start()
++	// Let the existing timestamp whitening and flood interval advance between
++	// distinct messages. Every burst contains copies of one immutable datagram.
++	for iteration := 0; iteration < 256; iteration++ {
++		time.Sleep(HandshakeInitationRate + time.Millisecond)
++		msg, e := sender.CreateMessageInitiation(outgoing)
++		if e != nil {
++			t.Fatal(e)
++		}
++		start := make(chan struct{})
++		results := make(chan *Peer, 16)
++		var wg sync.WaitGroup
++		for i := 0; i < 16; i++ {
++			wg.Add(1)
++			go func() { defer wg.Done(); <-start; results <- receiver.ConsumeMessageInitiation(msg) }()
++		}
++		close(start)
++		wg.Wait()
++		close(results)
++		accepted := 0
++		for p := range results {
++			if p != nil {
++				accepted++
++			}
++		}
++		if accepted != 1 {
++			t.Fatalf("one authenticated datagram admitted %d times under concurrent receive, iteration %d", accepted, iteration)
++		}
++		incoming.handshake.mutex.RLock()
++		timestamp, index, hash := incoming.handshake.lastTimestamp, incoming.handshake.remoteIndex, incoming.handshake.hash
++		incoming.handshake.mutex.RUnlock()
++		if receiver.ConsumeMessageInitiation(msg) != nil {
++			t.Fatal("later replay was admitted")
++		}
++		incoming.handshake.mutex.RLock()
++		unchanged := timestamp == incoming.handshake.lastTimestamp && index == incoming.handshake.remoteIndex && hash == incoming.handshake.hash
++		incoming.handshake.mutex.RUnlock()
++		if !unchanged {
++			t.Fatal("rejected replay changed the accepted handshake")
++		}
++	}
++}
