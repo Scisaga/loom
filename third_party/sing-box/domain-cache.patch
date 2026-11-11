@@ -27917,3 +27917,156 @@
 +		}
 +	}
 +}
+--- a/.loom-wireguard/conn/controlfns_linux.go
++++ b/.loom-wireguard/conn/controlfns_linux.go
+@@ -6,6 +6,7 @@
+ package conn
+ 
+ import (
++	"errors"
+ 	"fmt"
+ 	"runtime"
+ 	"syscall"
+@@ -58,8 +59,22 @@
+ 			return err
+ 		},
+ 
+-		// Attempt to enable UDP_GRO
++		// Android receives individual datagrams without GRO control metadata;
++		// keep that socket contract even on kernels supporting aggregation.
++		// Linux keeps its existing optional GRO batch path.
+ 		func(network, address string, c syscall.RawConn) error {
++			if runtime.GOOS == "android" {
++				var optionErr error
++				if err := c.Control(func(fd uintptr) {
++					optionErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_UDP, socketOptionUDPGRO, 0)
++				}); err != nil {
++					return err
++				}
++				if optionErr != nil && !errors.Is(optionErr, unix.ENOPROTOOPT) && !errors.Is(optionErr, unix.EOPNOTSUPP) {
++					return optionErr
++				}
++				return nil
++			}
+ 			c.Control(func(fd uintptr) {
+ 				_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_UDP, socketOptionUDPGRO, 1)
+ 			})
+--- a/.loom-wireguard/conn/features_linux.go
++++ b/.loom-wireguard/conn/features_linux.go
+@@ -7,6 +7,7 @@
+ 
+ import (
+ 	"net"
++	"runtime"
+ 
+ 	"golang.org/x/sys/unix"
+ )
+@@ -19,6 +20,10 @@
+ )
+ 
+ func supportsUDPOffload(conn *net.UDPConn) (txOffload, rxOffload bool) {
++	// Android uses single-message reads and no UDP offload control parser.
++	if runtime.GOOS == "android" {
++		return false, false
++	}
+ 	rc, err := conn.SyscallConn()
+ 	if err != nil {
+ 		return
+--- /dev/null
++++ b/.loom-wireguard/conn/bind_android_datagram_test.go
+@@ -0,0 +1,95 @@
++//go:build android
++
++package conn
++
++import (
++	"bytes"
++	"context"
++	"fmt"
++	"net"
++	"syscall"
++	"testing"
++	"time"
++
++	"golang.org/x/sys/unix"
++)
++
++type androidLoopbackListener struct {
++	family string
++	host   string
++}
++
++func (l androidLoopbackListener) ListenPacketCompat(network, address string) (net.PacketConn, error) {
++	if network != l.family {
++		return nil, syscall.EAFNOSUPPORT
++	}
++	_, port, err := net.SplitHostPort(address)
++	if err != nil {
++		return nil, err
++	}
++	return listenConfig().ListenPacket(context.Background(), network, net.JoinHostPort(l.host, port))
++}
++
++// The Android consumer supplies one 2200-byte packet buffer. A segmented UDP
++// send must remain four independent datagrams, even on a GRO-capable kernel.
++// Both ends are fresh loopback sockets, with no VPN, keys or external traffic.
++func TestAndroidSegmentedUDPRemainsIndependentDatagrams(t *testing.T) {
++	for _, host := range []string{"127.0.0.1", "::1"} {
++		t.Run(host, func(t *testing.T) {
++			family := "udp4"
++			if host == "::1" {
++				family = "udp6"
++			}
++			bind := NewStdNetBind(androidLoopbackListener{family: family, host: host}).(*StdNetBind)
++			functions, port, err := bind.Open(0)
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer bind.Close()
++			if len(functions) != 1 || bind.BatchSize() != 1 {
++				t.Fatal("unexpected Android receive contract")
++			}
++			receiver := bind.ipv4
++			if family == "udp6" {
++				receiver = bind.ipv6
++			}
++			if err := receiver.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
++				t.Fatal(err)
++			}
++			sender, err := net.DialUDP(family, nil, &net.UDPAddr{IP: net.ParseIP(host), Port: int(port)})
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer sender.Close()
++			raw, err := sender.SyscallConn()
++			if err != nil {
++				t.Fatal(err)
++			}
++			var optionErr error
++			if err := raw.Control(func(fd uintptr) {
++				optionErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_UDP, 103, 1000)
++			}); err != nil || optionErr != nil {
++				t.Fatalf("required kernel UDP segmentation unavailable: %v %v", err, optionErr)
++			}
++			var aggregate []byte
++			want := make([][]byte, 4)
++			for i := range want {
++				want[i] = bytes.Repeat([]byte{byte(i + 1)}, 1000)
++				copy(want[i], []byte{4, 0, 0, 0})
++				aggregate = append(aggregate, want[i]...)
++			}
++			if n, err := sender.Write(aggregate); err != nil || n != len(aggregate) {
++				t.Fatalf("one complete segmented write: n=%d err=%v", n, err)
++			}
++			buffer := [][]byte{make([]byte, 2200)}
++			sizes := make([]int, 1)
++			endpoints := make([]Endpoint, 1)
++			for i := range want {
++				n, err := functions[0](buffer, sizes, endpoints)
++				if err != nil || n != 1 || sizes[0] != len(want[i]) || !bytes.Equal(buffer[0][:sizes[0]], want[i]) {
++					t.Fatal(fmt.Sprintf("datagram %d lost its boundary: count=%d bytes=%d err=%v", i, n, sizes[0], err))
++				}
++			}
++		})
++	}
++}
