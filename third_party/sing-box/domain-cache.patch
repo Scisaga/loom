@@ -1,3 +1,220 @@
+--- a/.loom-quic-go/internal/ackhandler/sent_packet_handler.go
++++ b/.loom-quic-go/internal/ackhandler/sent_packet_handler.go
+@@ -347,6 +347,8 @@
+ 		return false, err
+ 	}
+ 
++	// Authentication may replace the controller concurrently. Keep every
++	// callback for this ACK on the same snapshot, including loss detection.
+ 	cc := h.getCongestionControl()
+ 
+ 	// update the RTT, if the largest acked is newly acknowledged
+@@ -375,7 +377,7 @@
+ 
+ 	pnSpace.largestAcked = utils.Max(pnSpace.largestAcked, largestAcked)
+ 
+-	if err := h.detectLostPackets(rcvTime, encLevel); err != nil {
++	if err := h.detectLostPackets(rcvTime, encLevel, cc); err != nil {
+ 		return false, err
+ 	}
+ 	h.ackedPacketsInfo = h.ackedPacketsInfo[:0]
+@@ -395,7 +397,7 @@
+ 		putPacket(p)
+ 	}
+ 
+-	if cex, ok := h.congestion.(congestion.SendAlgorithmEx); ok &&
++	if cex, ok := cc.(congestion.SendAlgorithmEx); ok &&
+ 		(len(h.ackedPacketsInfo) != 0 || len(h.lostPacketsInfo) != 0) {
+ 		cex.OnCongestionEventEx(priorInFlight, rcvTime, h.ackedPacketsInfo, h.lostPacketsInfo)
+ 	}
+@@ -627,7 +629,7 @@
+ 	}
+ }
+ 
+-func (h *sentPacketHandler) detectLostPackets(now time.Time, encLevel protocol.EncryptionLevel) error {
++func (h *sentPacketHandler) detectLostPackets(now time.Time, encLevel protocol.EncryptionLevel, cc congestion.SendAlgorithm) error {
+ 	h.lostPacketsInfo = h.lostPacketsInfo[:0]
+ 	pnSpace := h.getPacketNumberSpace(encLevel)
+ 	pnSpace.lossTime = time.Time{}
+@@ -640,8 +642,6 @@
+ 
+ 	// Packets sent before this time are deemed lost.
+ 	lostSendTime := now.Add(-lossDelay)
+-
+-	cc := h.getCongestionControl()
+ 
+ 	priorInFlight := h.bytesInFlight
+ 	err := pnSpace.history.Iterate(func(p *packet) (bool, error) {
+@@ -713,9 +713,10 @@
+ 			h.tracer.LossTimerExpired(logging.TimerTypeACK, encLevel)
+ 		}
+ 		// Early retransmit or time loss detection
+-		err := h.detectLostPackets(now, encLevel)
+-
+-		if cex, ok := h.congestion.(congestion.SendAlgorithmEx); ok &&
++		cc := h.getCongestionControl()
++		err := h.detectLostPackets(now, encLevel, cc)
++
++		if cex, ok := cc.(congestion.SendAlgorithmEx); ok &&
+ 			len(h.lostPacketsInfo) != 0 {
+ 			cex.OnCongestionEventEx(priorInFlight, time.Now(), nil, h.lostPacketsInfo)
+ 		}
+--- /dev/null
++++ b/.loom-quic-go/internal/ackhandler/congestion_snapshot_test.go
+@@ -0,0 +1,153 @@
++package ackhandler
++
++import (
++	"testing"
++	"time"
++
++	external "github.com/sagernet/quic-go/congestion"
++	"github.com/sagernet/quic-go/internal/protocol"
++	"github.com/sagernet/quic-go/internal/utils"
++	"github.com/sagernet/quic-go/internal/wire"
++)
++
++type snapshotController struct {
++	acked, lost, batches int
++	onSlowStart, onLoss  func()
++}
++
++func (*snapshotController) SetRTTStatsProvider(external.RTTStatsProvider) {}
++func (*snapshotController) TimeUntilSend(external.ByteCount) time.Time    { return time.Time{} }
++func (*snapshotController) HasPacingBudget(time.Time) bool                { return true }
++func (*snapshotController) OnPacketSent(time.Time, external.ByteCount, external.PacketNumber, external.ByteCount, bool) {
++}
++func (*snapshotController) CanSend(external.ByteCount) bool { return true }
++func (c *snapshotController) MaybeExitSlowStart() {
++	if c.onSlowStart != nil {
++		c.onSlowStart()
++	}
++}
++func (c *snapshotController) OnPacketAcked(external.PacketNumber, external.ByteCount, external.ByteCount, time.Time) {
++	c.acked++
++}
++func (c *snapshotController) OnCongestionEvent(external.PacketNumber, external.ByteCount, external.ByteCount) {
++	c.lost++
++	if c.onLoss != nil {
++		c.onLoss()
++	}
++}
++func (*snapshotController) OnRetransmissionTimeout(bool)          {}
++func (*snapshotController) SetMaxDatagramSize(external.ByteCount) {}
++func (*snapshotController) InSlowStart() bool                     { return false }
++func (*snapshotController) InRecovery() bool                      { return false }
++func (*snapshotController) GetCongestionWindow() external.ByteCount {
++	return 1 << 20
++}
++func (c *snapshotController) OnCongestionEventEx(external.ByteCount, time.Time, []external.AckedPacketInfo, []external.LostPacketInfo) {
++	c.batches++
++}
++
++func snapshotHandler() (*sentPacketHandler, *snapshotController) {
++	h := newSentPacketHandler(0, 1200, &utils.RTTStats{}, true, false, protocol.PerspectiveServer, nil, utils.DefaultLogger)
++	c := &snapshotController{}
++	h.SetCongestionControl(c)
++	return h, c
++}
++
++func snapshotSend(h *sentPacketHandler, at time.Time, number protocol.PacketNumber) {
++	h.SentPacket(at, number, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false)
++}
++
++func snapshotAck(h *sentPacketHandler, at time.Time, number protocol.PacketNumber) error {
++	_, err := h.ReceivedAck(&wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: number, Largest: number}}}, protocol.Encryption1RTT, at)
++	return err
++}
++
++func TestCongestionControllerSnapshot(t *testing.T) {
++	at := time.Unix(1, 0)
++	t.Run("ACK keeps loss and acknowledgment callbacks together", func(t *testing.T) {
++		h, old := snapshotHandler()
++		next := &snapshotController{}
++		for number := protocol.PacketNumber(0); number < 4; number++ {
++			snapshotSend(h, at, number)
++		}
++		// Replace the controller after ReceivedAck captures it, before loss
++		// detection. SetCongestionControl must not wait on callback execution.
++		old.onSlowStart = func() { h.SetCongestionControl(next) }
++		if err := snapshotAck(h, at.Add(time.Millisecond), 3); err != nil {
++			t.Fatal(err)
++		}
++		if old.acked != 1 || old.lost != 1 || old.batches != 1 || next.acked != 0 || next.lost != 0 || next.batches != 0 {
++			t.Fatalf("split ACK callbacks: old=%+v next=%+v", old, next)
++		}
++		snapshotSend(h, at.Add(3*time.Millisecond), 4)
++		if err := snapshotAck(h, at.Add(4*time.Millisecond), 4); err != nil {
++			t.Fatal(err)
++		}
++		if next.acked != 1 || next.batches != 1 {
++			t.Fatal("replacement did not receive the next ACK")
++		}
++	})
++	t.Run("loss timeout keeps individual and batch callbacks together", func(t *testing.T) {
++		h, old := snapshotHandler()
++		next := &snapshotController{}
++		snapshotSend(h, at, 0)
++		snapshotSend(h, at, 1)
++		if err := snapshotAck(h, at.Add(time.Millisecond), 1); err != nil {
++			t.Fatal(err)
++		}
++		old.acked, old.lost, old.batches = 0, 0, 0
++		old.onLoss = func() { h.SetCongestionControl(next) }
++		if err := h.OnLossDetectionTimeout(at.Add(3 * time.Millisecond)); err != nil {
++			t.Fatal(err)
++		}
++		if old.lost != 1 || old.batches != 1 || next.lost != 0 || next.batches != 0 {
++			t.Fatalf("split timeout callbacks: old=%+v next=%+v", old, next)
++		}
++		snapshotSend(h, at.Add(5*time.Millisecond), 2)
++		if err := snapshotAck(h, at.Add(6*time.Millisecond), 2); err != nil {
++			t.Fatal(err)
++		}
++		if next.acked != 1 || next.batches != 1 {
++			t.Fatal("replacement did not receive the next ACK")
++		}
++	})
++}
++
++func TestCongestionControllerConcurrentReplacement(t *testing.T) {
++	for _, timeout := range []bool{false, true} {
++		name := "ACK"
++		if timeout {
++			name = "loss timeout"
++		}
++		t.Run(name, func(t *testing.T) {
++			for i := 0; i < 1000; i++ {
++				h, _ := snapshotHandler()
++				at := time.Unix(1, 0)
++				snapshotSend(h, at, 0)
++				if timeout {
++					snapshotSend(h, at, 1)
++					if err := snapshotAck(h, at.Add(time.Millisecond), 1); err != nil {
++						t.Fatal(err)
++					}
++				}
++				start, done := make(chan struct{}), make(chan struct{})
++				go func() {
++					<-start
++					h.SetCongestionControl(&snapshotController{})
++					close(done)
++				}()
++				close(start)
++				var err error
++				if timeout {
++					err = h.OnLossDetectionTimeout(at.Add(3 * time.Millisecond))
++				} else {
++					err = snapshotAck(h, at.Add(time.Millisecond), 0)
++				}
++				<-done
++				if err != nil {
++					t.Fatal(err)
++				}
++			}
++		})
++	}
++}
 --- a/.loom-sing-quic/hysteria2/client.go
 +++ b/.loom-sing-quic/hysteria2/client.go
 @@ -12,6 +12,7 @@
@@ -14716,7 +14933,7 @@
 +}
 --- a/go.mod
 +++ b/go.mod
-@@ -102,3 +102,11 @@
+@@ -102,3 +102,13 @@
  	gopkg.in/yaml.v3 v3.0.1 // indirect
  	lukechampine.com/blake3 v1.3.0 // indirect
  )
@@ -14724,6 +14941,8 @@
 +replace github.com/sagernet/sing-tun => ./.loom-sing-tun
 +
 +replace github.com/sagernet/sing-quic => ./.loom-sing-quic
++
++replace github.com/sagernet/quic-go => ./.loom-quic-go
 +
 +replace github.com/sagernet/sing => ./.loom-sing
 +

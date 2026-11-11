@@ -12,7 +12,7 @@
 缓存文件仅拥有者可读写。没有新增 Service、授权、选路或签名状态。
 同时禁止该 DNS 缓存恢复或保存 selector 与 Clash mode；两者只能消费本次认证运行配置及 Loom 的实际选择。
 
-当前补丁与构建脚本的制品坐标为 `1.11.4-loom.34`，本次 Linux 与 Android 发布使用该坐标。
+当前补丁与构建脚本的制品坐标为 `1.11.4-loom.35`，供 Linux 与 Android 后续构建使用。
 Windows 应用继续消费独立登记的 `.27` 精确制品及其原来源；Windows 应用的成本去重未替换该 native 字节。`.29` 起的可选物理诊断与本次原生拨号计数
 不由原 Windows `.27` 消费。重建
 Windows `.27` 须使用其随包来源，不能将当前补丁只改版本字符串后冒充旧制品。
@@ -34,17 +34,17 @@ python3 scripts/test-native-dataplane.py
 ```
 
 每次在 `out/native-dataplane-tests/run-*` 新建独立结果目录，保留已有失败日志。
-入口按根 `go.mod` 使用 Go 工具链，再调用 `prepare-sing-box.py` 核验五份上游的 commit
+入口按根 `go.mod` 使用 Go 工具链，再调用 `prepare-sing-box.py` 核验六份上游的 commit
 与 module sum、补丁正向检查／应用／反向检查，以及 `common/loomprotocol` 与仓库 `protocol/`
 全部 Go 文件的精确字节一致性。来源 JSON 记录全部固定依赖、补丁和执行协议摘要。
 
-测试分别在 sing-box 主模块、`.loom-sing-quic`、`.loom-wireguard` 和 `.loom-sing-tun`
-工作目录执行；临时 `go.work` 将五个固定模块放在同一依赖图中，不改上游 `go.mod`。
+测试分别在 sing-box 主模块、`.loom-sing-quic`、`.loom-quic-go`、`.loom-wireguard` 和 `.loom-sing-tun`
+工作目录执行；临时 `go.work` 将六个固定模块放在同一依赖图中，消费构建使用的相同修补依赖。
 每次 PR 均执行下列关键集及其 race 检查，不依赖平台签名私钥：
 
 - 主模块 `common/loomprotocol`、`common/execution`、`common/sourcepool`、
   `protocol/wireguard`、`protocol/hysteria2`、`protocol/group`、`transport/wireguard`；
-- sing-quic 的 `hysteria2`；wireguard-go 的 `conn`、`device`；
+- sing-quic 的 `hysteria2`；quic-go 的 `internal/ackhandler`；wireguard-go 的 `conn`、`device`；
 - sing-tun 的纯内存 `TestGVisorUDPForwarderPreservesFragmentedPayload`。
 
 随后按正式构建 tags 构建 Linux amd64，记录来源、二进制摘要及 `go version -m`。
@@ -54,6 +54,13 @@ python3 scripts/test-native-dataplane.py
 宿主网络验证仍须遵守[隔离边界](../../docs/incidents/2026-09-21-host-network-takeover.md)。
 
 ## 既有修订与验收边界
+
+`.35` 固定原 `quic-go v0.49.0-beta.1` 的 commit 与 module sum，将其解包到与其他固定依赖
+相同的临时源码树后应用唯一补丁。ACK 和丢包超时从原锁取得控制器快照，丢包、确认与批量回调
+在同一事件内使用相同对象；回调期间不持锁，后续事件才消费替换后的控制器。确定性回归在事件
+中途替换控制器，同时检查旧回调归属与下一事件接管；并发回归分别覆盖 ACK 和丢包超时。
+该修订不改变传输协议、认证、拥塞算法、业务权限或 systemd 恢复策略；来源与构建通过不表示
+已经签名发布、安装到生产或完成平台业务验收。
 
 `.34` 沿现有认证回环 resources GET 读回实际诊断拨号次数，按原 Clash API 实例固定 epoch，
 分别统计 probe、egress 和 TCP calibration 的真实 DialContext 开始、在途及互斥终态。

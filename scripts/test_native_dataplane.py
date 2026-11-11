@@ -63,7 +63,8 @@ class NativeDataplaneTests(unittest.TestCase):
 
     def test_each_upstream_rejects_wrong_commit_and_module_sum(self):
         sources = ((prepare.COMMIT, prepare.SUM), (prepare.TUN_COMMIT, prepare.TUN_SUM),
-                   (prepare.QUIC_COMMIT, prepare.QUIC_SUM), (prepare.SING_COMMIT, prepare.SING_SUM),
+                   (prepare.QUIC_COMMIT, prepare.QUIC_SUM), (prepare.QUIC_GO_COMMIT, prepare.QUIC_GO_SUM),
+                   (prepare.SING_COMMIT, prepare.SING_SUM),
                    (prepare.WG_COMMIT, prepare.WG_SUM))
         for index in range(len(sources)):
             for field in ("commit", "sum"):

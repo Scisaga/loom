@@ -18,6 +18,7 @@ MODULES = (
     (".loom-sing", "github.com/sagernet/sing"),
     (".loom-sing-tun", "github.com/sagernet/sing-tun"),
     (".loom-sing-quic", "github.com/sagernet/sing-quic"),
+    (".loom-quic-go", "github.com/sagernet/quic-go"),
     (".loom-wireguard", "github.com/sagernet/wireguard-go"),
 )
 TEST_GROUPS = (
@@ -26,6 +27,7 @@ TEST_GROUPS = (
         "./protocol/wireguard", "./protocol/hysteria2", "./protocol/group",
         "./transport/wireguard", "./experimental/clashapi")),
     ("quic", ".loom-sing-quic", ("./hysteria2",)),
+    ("quic-congestion", ".loom-quic-go", ("./internal/ackhandler",)),
     ("wireguard", ".loom-wireguard", ("./conn", "./device")),
     ("gvisor", ".loom-sing-tun", (
         "-run=^TestGVisor(UDPForwarderPreservesFragmentedPayload|LazyConn.*)$", ".")),
@@ -81,7 +83,7 @@ def write_summary(directory, summary):
         counts = "/".join(str(tests[key]) for key in ("pass", "fail", "skip")) if tests else ""
         lines.append("| " + step["name"] + " | " + step["status"] + " | " + str(step["seconds"]) + " | " + counts + " |")
     lines += ["", "Coverage: execution codec, execution, source pool, WG, Hy2, selectors, WG transport;",
-              "nested sing-quic/hysteria2, wireguard-go/conn and device, in-memory gVisor UDP and TCP lazy-handshake termination/duplex; each also with race.",
+              "nested sing-quic/hysteria2, quic-go ACK/loss controller snapshots, wireguard-go/conn and device, in-memory gVisor UDP and TCP lazy-handshake termination/duplex; each also with race.",
               "Build: Linux amd64 with production data-plane tags. No signing, publication or deployment.",
               "Excludes host TUN/routes, device acceptance and production traffic."]
     if "error" in summary:

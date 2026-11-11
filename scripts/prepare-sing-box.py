@@ -21,6 +21,9 @@ TUN_SUM = "h1:4l0+gnEKcGjlWfUVTD+W0BRApqIny/lU2ZliurE+VMo="
 QUIC_VERSION = "v0.4.0"
 QUIC_COMMIT = "297f0b2a2bb5aa0ba1a20b269ad31b4fede53272"
 QUIC_SUM = "h1:E4geazHk/UrJTXMlT+CBCKmn8V86RhtNeczWtfeoEFc="
+QUIC_GO_VERSION = "v0.49.0-beta.1"
+QUIC_GO_COMMIT = "e99a35ee2bbd448c65066a857c13a567d0b75ea9"
+QUIC_GO_SUM = "h1:3LdoCzVVfYRibZns1tYWSIoB65fpTmrwy+yfK8DQ8Jk="
 SING_VERSION = "v0.6.1"
 SING_COMMIT = "9eafc7fc62b10528df821cdfbf4e4e8f122f4b7a"
 SING_SUM = "h1:mJ6e7Ir2wtCoGLbdnnXWBsNJu5YHtbXmv66inoE0zFA="
@@ -50,6 +53,10 @@ def prepare(destination):
         ["go", "mod", "download", "-json", "github.com/sagernet/sing-quic@" + QUIC_VERSION], env=env, cwd=REPO))
     if quic["Sum"] != QUIC_SUM or quic["Origin"]["Hash"] != QUIC_COMMIT:
         raise ValueError("QUIC source does not match the reviewed module and commit")
+    quic_go = json.loads(subprocess.check_output(
+        ["go", "mod", "download", "-json", "github.com/sagernet/quic-go@" + QUIC_GO_VERSION], env=env, cwd=REPO))
+    if quic_go["Sum"] != QUIC_GO_SUM or quic_go["Origin"]["Hash"] != QUIC_GO_COMMIT:
+        raise ValueError("QUIC transport source does not match the reviewed module and commit")
     sing = json.loads(subprocess.check_output(
         ["go", "mod", "download", "-json", "github.com/sagernet/sing@" + SING_VERSION], env=env, cwd=REPO))
     if sing["Sum"] != SING_SUM or sing["Origin"]["Hash"] != SING_COMMIT:
@@ -67,6 +74,7 @@ def prepare(destination):
             (module, "github.com/sagernet/sing-box", VERSION, stage),
             (tun, "github.com/sagernet/sing-tun", TUN_VERSION, stage / ".loom-sing-tun"),
             (quic, "github.com/sagernet/sing-quic", QUIC_VERSION, stage / ".loom-sing-quic"),
+            (quic_go, "github.com/sagernet/quic-go", QUIC_GO_VERSION, stage / ".loom-quic-go"),
             (sing, "github.com/sagernet/sing", SING_VERSION, stage / ".loom-sing"),
             (wireguard, "github.com/sagernet/wireguard-go", WG_VERSION, stage / ".loom-wireguard"),
         ):
@@ -116,9 +124,10 @@ def prepare(destination):
             "execution_protocol_sha256": execution_hash.hexdigest(),
             "sing_tun_version": TUN_VERSION, "sing_tun_commit": TUN_COMMIT, "sing_tun_module_sum": TUN_SUM,
             "sing_quic_version": QUIC_VERSION, "sing_quic_commit": QUIC_COMMIT, "sing_quic_module_sum": QUIC_SUM,
+            "quic_go_version": QUIC_GO_VERSION, "quic_go_commit": QUIC_GO_COMMIT, "quic_go_module_sum": QUIC_GO_SUM,
             "sing_version": SING_VERSION, "sing_commit": SING_COMMIT, "sing_module_sum": SING_SUM,
             "wireguard_version": WG_VERSION, "wireguard_commit": WG_COMMIT, "wireguard_module_sum": WG_SUM,
-            "artifact_version": "1.11.4-loom.34"}
+            "artifact_version": "1.11.4-loom.35"}
 
 
 if __name__ == "__main__":
