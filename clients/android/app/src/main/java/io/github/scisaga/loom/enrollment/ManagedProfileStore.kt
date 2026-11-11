@@ -55,6 +55,7 @@ internal class ManagedProfileStore internal constructor(
     private val replacePolicy: (ByteArray, ByteArray, ByteArray) -> ByteArray = Loomcore::replaceAndroidPolicySelection,
     private val acceptImportedView: (ByteArray, ByteArray) -> ByteArray = Loomcore::acceptAndroidCertifiedView,
     private val advanceReportSequence: (ByteArray) -> ByteArray = Loomcore::reserveAndroidReportSequence,
+    private val preferenceProjection: (ByteArray) -> ByteArray = Loomcore::androidPreference,
 ) {
     constructor(context: Context, profileId: String) : this(
         object : ProfileByteStore {
@@ -97,6 +98,7 @@ internal class ManagedProfileStore internal constructor(
     private var profileRead = false
     private var cachedDigest: String? = null
     private var cachedRisk: Boolean? = null
+    private var cachedPreference: ByteArray? = null
 
     private fun forgetRead() {
         cachedBytes?.fill(0)
@@ -105,6 +107,8 @@ internal class ManagedProfileStore internal constructor(
         profileRead = false
         cachedDigest = null
         cachedRisk = null
+        cachedPreference?.fill(0)
+        cachedPreference = null
     }
 
     // Explicit import supports ordinary current Views and the finite one-time
@@ -185,6 +189,14 @@ internal class ManagedProfileStore internal constructor(
             forgetRead()
             throw error
         }
+    }
+
+    // Callers supply the state freshly read in their current operation phase.
+    // This only reuses its pure projection; it never proves current ownership.
+    fun preferenceFor(body: ByteArray): ByteArray = synchronized(stateLock) {
+        if (cachedBytes?.contentEquals(body) != true) return@synchronized preferenceProjection(body)
+        cachedPreference?.let { return@synchronized it.copyOf() }
+        preferenceProjection(body).also { cachedPreference = it.copyOf() }
     }
 
     fun saveState(body: ByteArray) = synchronized(stateLock) {

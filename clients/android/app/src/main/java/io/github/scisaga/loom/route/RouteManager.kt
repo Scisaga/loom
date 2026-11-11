@@ -267,18 +267,21 @@ class RouteManager private constructor(context: Context) {
         plannedScopes: Collection<String> = JSONArray(profile.serviceScopes).strings()): SelectorInput? {
         if (!catalog.contains(profileId)) return null
         val state = currentRouteState(ManagedProfileStore.get(applicationContext, profileId), profile.viewDigest) ?: return null
-        return selectorInputFromState(runtime, profile, state, hostCurrent, plannedScopes)
+        return selectorInputFromState(profileId, runtime, profile, state, hostCurrent, plannedScopes)
     }
 
+    private fun profilePreference(profileId: String, state: ByteArray): ByteArray =
+        ManagedProfileStore.get(applicationContext, profileId).preferenceFor(state)
+
     // Only a fresh read in the caller's current operation phase reaches here.
-    private fun selectorInputFromState(runtime: ProfileRuntime, profile: ManagedProfile, state: ByteArray,
+    private fun selectorInputFromState(profileId: String, runtime: ProfileRuntime, profile: ManagedProfile, state: ByteArray,
         hostCurrent: () -> Boolean, plannedScopes: Collection<String>): SelectorInput {
         cancelSelector(runtime)
         val client = SelectorClient(profile.config)
         planSelectorScopes(runtime, client, plannedScopes)
         runtime.selectorClient = client
         if (client.mayWrite("access")) runtime.mutableStatus.value = runtime.mutableStatus.value.copy(busy = true)
-        return SelectorInput(profile, runtime.runningProfile, runtime.generation, state, Loomcore.androidPreference(state), client, hostCurrent)
+        return SelectorInput(profile, runtime.runningProfile, runtime.generation, state, profilePreference(profileId, state), client, hostCurrent)
     }
 
     // Called under operation, before this call's first GET can refill the
@@ -290,7 +293,7 @@ class RouteManager private constructor(context: Context) {
 
     private fun selectorInputCurrent(profileId: String, runtime: ProfileRuntime, input: SelectorInput): Boolean {
         val state = selectorOwnerState(profileId, runtime, input) ?: return false
-        return Loomcore.androidPreference(state).contentEquals(input.preference)
+        return profilePreference(profileId, state).contentEquals(input.preference)
     }
 
     private fun selectorOwnerState(profileId: String, runtime: ProfileRuntime, input: SelectorInput): ByteArray? {
@@ -390,7 +393,7 @@ class RouteManager private constructor(context: Context) {
                 current = operation.withLock {
                     val state = selectorOwnerState(profileId, runtime, current)
                     if (state == null || attempt == 2) throw error
-                    val preference = Loomcore.androidPreference(state)
+                    val preference = profilePreference(profileId, state)
                     if (!preference.contentEquals(current.preference)) throw error
                     current.copy(state = state, preference = preference)
                 }
@@ -573,7 +576,7 @@ class RouteManager private constructor(context: Context) {
         val identity = ManagedProfileStore.get(applicationContext, profileId)
         if (runtime.runningProfile !== profile || !catalog.contains(profileId)) return false
         val state = currentRouteState(identity, profile.viewDigest) ?: return false
-        val policyID = JSONObject(Loomcore.androidPreference(state).decodeToString()).optString("policy_id")
+        val policyID = JSONObject(profilePreference(profileId, state).decodeToString()).optString("policy_id")
         return runtime.application?.hasInitialSelection(policyID, runtime.actual, runtime.actualTargets,
             runtime.actualPolicies, runtime.actualChoices,
             selectionInFlight = runtime.selectorClient?.mayWrite("access") == true,
@@ -899,7 +902,7 @@ class RouteManager private constructor(context: Context) {
                 JSONObject().put("scope", it.selector).put("candidate_id", it.candidate).put("targets",JSONObject(it.targets))
             }).toString().encodeToByteArray()
             val previous = runtime.resourceObservations ?: protected.get(ProfileStorage.resourceObservations(profileId)) ?: ByteArray(0)
-            val preference=Loomcore.androidPreference(state)
+            val preference=profilePreference(profileId, state)
             val expectedRevision=runtime.actualRevisions["access"]
             request = Loomcore.newAndroidFirstHopRequest(state, selections, previous, runtime.selectionMemory ?: ByteArray(0),
                 currentBody(runtime,runtime.actual),runtime.nativeObservations,
@@ -912,7 +915,7 @@ class RouteManager private constructor(context: Context) {
                     operation.withLock {
                         check(owner?.isActive != false && catalog.contains(profileId) && runtime.firstHopRequest === request &&
                             measurementProfileCurrent(runtime, profile) && runtime.generation == generation &&
-                            currentRouteState(identity, profile.viewDigest)?.let { Loomcore.androidPreference(it).contentEquals(preference) } == true) { "首跳测量输入已替换" }
+                            currentRouteState(identity, profile.viewDigest)?.let { profilePreference(profileId, it).contentEquals(preference) } == true) { "首跳测量输入已替换" }
                         runtime.resourceObservations = Loomcore.mergeAndroidResourceObservations(
                             runtime.resourceObservations ?: previous, body, profile.resourceCacheIdentity, generation)
                         completedAtElapsed = SystemClock.elapsedRealtime()
@@ -928,7 +931,7 @@ class RouteManager private constructor(context: Context) {
                     val changed=operation.withLock {
                         if(owner?.isActive==false||!catalog.contains(profileId)||runtime.firstHopRequest!==request||
                             !measurementProfileCurrent(runtime, profile)||runtime.generation!=generation||runtime.actualRevisions["access"]!=expectedRevision||
-                            currentRouteState(identity,profile.viewDigest)?.let { !Loomcore.androidPreference(it).contentEquals(preference) }!=false) return@withLock false
+                            currentRouteState(identity,profile.viewDigest)?.let { !profilePreference(profileId, it).contentEquals(preference) }!=false) return@withLock false
                         val result=JSONObject(Loomcore.mergeAndroidTCPRecoveryObservations(currentBody(runtime,runtime.actual),
                             runtime.selectionMemory ?: ByteArray(0),runtime.nativeObservations,body,generation,System.currentTimeMillis()).decodeToString())
                         runtime.nativeObservations=result.getJSONArray("native_observations").toString().encodeToByteArray()
@@ -947,7 +950,7 @@ class RouteManager private constructor(context: Context) {
             operation.withLock {
                 val runtime = runtime(profileId)
                 if (owner?.isActive == false || runtime.firstHopRequest !== request || !measurementProfileCurrent(runtime, profile) ||
-                    runtime.generation != input.second || currentRouteState(identity, profile.viewDigest)?.let { Loomcore.androidPreference(it).contentEquals(input.third) } != true) return@withLock
+                    runtime.generation != input.second || currentRouteState(identity, profile.viewDigest)?.let { profilePreference(profileId, it).contentEquals(input.third) } != true) return@withLock
                 runtime.resourceObservations = sampled
                 if (!sampled.contentEquals(input.first)) {
                     runCatching { protected.put(ProfileStorage.resourceObservations(profileId), sampled) }
@@ -979,7 +982,7 @@ class RouteManager private constructor(context: Context) {
         val permissionCurrent = permissionView == acceptedView &&
             (runtime.availableProfile?.viewDigest == acceptedView || runtime.runningProfile?.viewDigest == acceptedView)
         val scopes = JSONArray(runtime.runningProfile?.serviceScopes ?: "[]").strings().toSet()
-        val preferenceBytes = Loomcore.androidPreference(state)
+        val preferenceBytes = profilePreference(profileId, state)
         val preference = JSONObject(preferenceBytes.decodeToString())
         val policiesCurrent = runtime.application?.selectors?.all { selected ->
             val policy = if (selected.selector == "access") preference.optString("policy_id")
@@ -1109,7 +1112,7 @@ class RouteManager private constructor(context: Context) {
                     val scopes = JSONArray(profile.serviceScopes).strings().toSet()
                     val selected = if (!application.hasCompleteReadback(scopes, runtime.actual, runtime.actualTargets, runtime.actualPolicies, runtime.actualChoices)) scopes
                     else {
-                        val preference = JSONObject(Loomcore.androidPreference(state).decodeToString())
+                        val preference = JSONObject(profilePreference(profileId, state).decodeToString())
                         val lan = preference.optJSONObject("lan_policy_ids")
                         application.blockedSelectedScopes(preference.optString("policy_id"),
                             lan?.let { choices -> choices.keys().asSequence().associateWith(choices::getString) }.orEmpty(), runtime.actual).intersect(scopes)
@@ -1133,7 +1136,7 @@ class RouteManager private constructor(context: Context) {
                 runtime.mutableStatus.value.busy || runtime.selectionMemory==null || !catalog.contains(profileId) ||
                 runtime.actualPolicies["access"].isNullOrBlank()) return@withLock null
             val current = state ?: currentRouteState(identity, profile.viewDigest) ?: return@withLock null
-            selectorInputFromState(runtime, profile, current, { true }, emptyList())
+            selectorInputFromState(profileId, runtime, profile, current, { true }, emptyList())
         }
         repairScopes?.let { scopes ->
             // The same current facts can become unknown when their original

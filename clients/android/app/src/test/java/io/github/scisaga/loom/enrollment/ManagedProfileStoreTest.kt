@@ -14,6 +14,120 @@ class ManagedProfileStoreTest {
     private val stateKey = ProfileStorage.state(profileId)
 
     @Test
+    fun preferenceReuseKeepsActualProtectedReadsAndReturnsIndependentBytes() {
+        val storage = MemoryStorage()
+        val body = "demo-current-state".encodeToByteArray()
+        val expected = "demo-preference".encodeToByteArray()
+        var projections = 0
+        val handle = ManagedProfileStore(storage, profileId, {}, { _, _ -> }, { "demo-view" }, { null },
+            preferenceProjection = { projections++; expected.copyOf() })
+        storage.put(stateKey, body)
+        repeat(5) {
+            val current = checkNotNull(handle.state())
+            val preference = handle.preferenceFor(current)
+            assertArrayEquals(expected, preference)
+            preference.fill(0)
+            current.fill(0)
+        }
+        assertEquals(5, storage.reads[stateKey])
+        assertEquals(1, projections)
+        assertArrayEquals(expected, handle.preferenceFor(checkNotNull(handle.state())))
+    }
+
+    @Test
+    fun everyChangedIdentityByteInvalidatesPreferenceEvenIfProjectionIsEqual() {
+        val storage = MemoryStorage()
+        var projections = 0
+        val expected = "demo-same-policy".encodeToByteArray()
+        val handle = ManagedProfileStore(storage, profileId, {}, { _, _ -> }, { "demo-view" }, { null },
+            preferenceProjection = { projections++; expected.copyOf() })
+        for (value in listOf("demo-sequence-one", "demo-sequence-two", "demo-sequence-one")) {
+            storage.put(stateKey, value.encodeToByteArray())
+            assertArrayEquals(expected, handle.preferenceFor(checkNotNull(handle.state())))
+        }
+        assertEquals(3, projections)
+    }
+
+    @Test
+    fun preferenceProjectionFailuresAndUnmatchedInputsAreNeverCached() {
+        val storage = MemoryStorage()
+        val valid = "demo-valid-state".encodeToByteArray()
+        var projections = 0
+        var rejectProjection = true
+        val handle = ManagedProfileStore(storage, profileId, {}, { _, _ -> }, { "demo-view" }, { null },
+            preferenceProjection = { bytes ->
+                projections++
+                check(bytes.contentEquals(valid) && !rejectProjection)
+                "demo-preference".encodeToByteArray()
+            })
+        storage.put(stateKey, valid)
+        val current = checkNotNull(handle.state())
+        repeat(2) { assertThrows(IllegalStateException::class.java) { handle.preferenceFor(current) } }
+        assertEquals(2, projections)
+        rejectProjection = false
+        assertArrayEquals("demo-preference".encodeToByteArray(), handle.preferenceFor(current))
+        repeat(2) {
+            assertThrows(IllegalStateException::class.java) { handle.preferenceFor("demo-malformed".encodeToByteArray()) }
+        }
+        assertEquals(5, projections)
+        assertArrayEquals("demo-preference".encodeToByteArray(), handle.preferenceFor(current))
+        assertEquals(5, projections)
+    }
+
+    @Test
+    fun earlierSnapshotCannotBorrowOrReplaceCurrentPreferenceProjection() {
+        val storage = MemoryStorage()
+        var projections = 0
+        val handle = ManagedProfileStore(storage, profileId, {}, { _, _ -> }, { "demo-view" }, { null },
+            preferenceProjection = { projections++; it.copyOf() })
+        storage.put(stateKey, "demo-first-policy".encodeToByteArray())
+        val first = checkNotNull(handle.state())
+        assertArrayEquals(first, handle.preferenceFor(first))
+        storage.put(stateKey, "demo-second-policy".encodeToByteArray())
+        val second = checkNotNull(handle.state())
+        assertArrayEquals(second, handle.preferenceFor(second))
+        assertArrayEquals(first, handle.preferenceFor(first))
+        assertArrayEquals(second, handle.preferenceFor(second))
+        assertEquals(3, projections)
+    }
+
+    @Test
+    fun failedProtectedReadRemovalAndRecreationDiscardPreferenceProjection() {
+        val storage = MemoryStorage()
+        var projections = 0
+        val handle = ManagedProfileStore(storage, profileId, {}, { _, _ -> }, { "demo-view" }, { null },
+            preferenceProjection = { projections++; "demo-preference".encodeToByteArray() })
+        storage.put(stateKey, "demo-state".encodeToByteArray())
+        handle.preferenceFor(checkNotNull(handle.state()))
+        storage.rejectRead = true
+        assertThrows(IllegalStateException::class.java) { handle.state() }
+        storage.rejectRead = false
+        handle.preferenceFor(checkNotNull(handle.state()))
+        assertEquals(2, projections)
+        storage.remove(stateKey)
+        assertNull(handle.state())
+        storage.put(stateKey, "demo-state".encodeToByteArray())
+        handle.preferenceFor(checkNotNull(handle.state()))
+        assertEquals(3, projections)
+    }
+
+    @Test
+    fun separateProfileStoresDoNotSharePreferenceProjection() {
+        val storage = MemoryStorage()
+        var projections = 0
+        fun handle(id: String) = ManagedProfileStore(storage, id, {}, { _, _ -> }, { "demo-view" }, { null },
+            preferenceProjection = { projections++; "demo-preference".encodeToByteArray() })
+        val otherId = "b".repeat(32)
+        storage.put(stateKey, "demo-state".encodeToByteArray())
+        storage.put(ProfileStorage.state(otherId), "demo-state".encodeToByteArray())
+        val first = handle(profileId)
+        val second = handle(otherId)
+        first.preferenceFor(checkNotNull(first.state()))
+        second.preferenceFor(checkNotNull(second.state()))
+        assertEquals(2, projections)
+    }
+
+    @Test
     fun unchangedReadsReuseProjectionButChangedDamagedAndRemovedBytesDoNot() {
         val storage = MemoryStorage()
         var validations = 0
