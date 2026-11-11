@@ -536,8 +536,12 @@ func NewAndroidReportRequest(stateBody, preferenceBody, resourceBody, observatio
 	if err != nil {
 		return nil, err
 	}
+	binding, err := androidStoppedReportBinding(report)
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(androidNetworkContext(), 30*time.Second)
-	return &AndroidDeviceRequest{ctx: ctx, cancel: cancel, run: func(ctx context.Context) ([]byte, error) {
+	return &AndroidDeviceRequest{ctx: ctx, cancel: cancel, stoppedReportBinding: binding, run: func(ctx context.Context) ([]byte, error) {
 		if report.Runtime.State == "running" && report.Runtime.AppliedViewDigest == report.ViewDigest {
 			diagnostic, diagnosticErr := clientadapter.NativeDiagnosticContext(ctx, androidLocalRuntimeSecret(state), nil)
 			if diagnosticErr == nil {
@@ -555,6 +559,23 @@ func NewAndroidReportRequest(stateBody, preferenceBody, resourceBody, observatio
 		}
 		return nil, deviceclient.PostSignedReport(ctx, identity, report)
 	}}, nil
+}
+
+func androidStoppedReportBinding(report control.DeviceReport) ([]byte, error) {
+	if report.Runtime.State != "stopped" {
+		return nil, nil
+	}
+	body, err := control.CanonicalEncode(report)
+	if err != nil {
+		return nil, err
+	}
+	return control.CanonicalEncode(struct {
+		NetworkID  string      `json:"network_id"`
+		DeviceID   string      `json:"device_id"`
+		Sequence   control.U64 `json:"report_sequence"`
+		ViewDigest string      `json:"view_digest"`
+		ReportID   string      `json:"report_id"`
+	}{report.NetworkID, report.DeviceID, report.ReportSequence, report.ViewDigest, control.ReleaseDigest(body)})
 }
 
 func androidComponentPlatform() string { return "android-" + runtime.GOARCH }

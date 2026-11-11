@@ -13,9 +13,16 @@ import (
 // AndroidDeviceRequest owns one cancellable private I/O call, never a profile
 // or persistent state. The host rechecks the current record before committing.
 type AndroidDeviceRequest struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	run    func(context.Context) ([]byte, error)
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	run                  func(context.Context) ([]byte, error)
+	stoppedReportBinding []byte
+}
+
+// ReportBinding is an owned, read-only public projection of a prepared stopped
+// report. It proves no delivery; only Run's existing authenticated ACK can do so.
+func (request *AndroidDeviceRequest) ReportBinding() []byte {
+	return append([]byte(nil), request.stoppedReportBinding...)
 }
 
 func (request *AndroidDeviceRequest) Cancel() { request.cancel() }

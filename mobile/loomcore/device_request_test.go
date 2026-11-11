@@ -3,6 +3,7 @@ package loomcore
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"testing"
@@ -48,6 +49,66 @@ func TestAndroidConfigurationChangeOmitsOnlyTheSameCompleteEnvelope(t *testing.T
 	damaged.LKG.Signature = previous.LKG.Signature
 	if result, err := androidConfigurationChange(*previous.LKG, *damaged.LKG); err == nil || result != nil {
 		t.Fatal("a different invalid envelope bypassed the normal canonical verifier")
+	}
+}
+
+func TestStoppedReportBindingOwnsPublicMetadataOfTheExactPreparedOriginal(t *testing.T) {
+	_, body := androidFixture(t, 7, false)
+	reserved, err := ReserveAndroidReportSequence(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := []byte(`{"state":"stopped","applied_view_digest":"","error_code":""}`)
+	request, err := NewAndroidReportRequest(reserved, nil, nil, []byte("[]"), []byte("[]"), runtime, []byte("[]"), nil, "demo-underlay", "2030-01-01T00:00:00.000Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer request.Cancel()
+	state, err := decodeState(reserved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := androidReport(state, nil, nil, []byte("[]"), []byte("[]"), runtime, []byte("[]"), nil, "demo-underlay", "2030-01-01T00:00:00.000Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The existing send path filters acknowledged samples and signs again.
+	// An empty stopped original stays byte-identical through that path.
+	report.Observations, err = deviceclient.UnreportedObservations(report, state.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err = control.SignDeviceReport(report, (&androidIdentity{state: state}).PrivateKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := control.CanonicalEncode(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := request.ReportBinding()
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(binding, &fields) != nil || len(fields) != 5 {
+		t.Fatal("binding exposed more than public report coordinates")
+	}
+	var id string
+	if json.Unmarshal(fields["report_id"], &id) != nil || id != control.ReleaseDigest(original) {
+		t.Fatal("binding did not identify the actual signed original")
+	}
+	want, err := androidStoppedReportBinding(report)
+	if err != nil || !bytes.Equal(binding, want) {
+		t.Fatal("send preparation changed the stopped binding", err)
+	}
+	binding[0] = 'x'
+	for i := range reserved {
+		reserved[i] = 0
+	}
+	if !bytes.Equal(request.ReportBinding(), want) {
+		t.Fatal("borrowed JNI inputs or getter output mutated the request binding")
+	}
+	report.Runtime.State = "unknown"
+	if value, err := androidStoppedReportBinding(report); err != nil || value != nil {
+		t.Fatal("a mutable non-stopped report claimed a final-original binding")
 	}
 }
 

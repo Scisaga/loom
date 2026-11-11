@@ -1,6 +1,8 @@
 package io.github.scisaga.loom.enrollment
 
 import android.content.Context
+import android.os.SystemClock
+import android.util.Log
 import io.github.scisaga.libbox.Libbox
 import io.github.scisaga.loom.BuildConfig
 import io.github.scisaga.loom.profiles.ProfileCatalog
@@ -221,7 +223,24 @@ class EnrollmentManager private constructor(context: Context) {
                         reserved, routing.preference, routing.resourceObservations, routing.observations, routing.selections, runtimeBytes,
                         components, addresses, routing.networkGeneration, observedAt,
                     )
-                    privateCall(request::run, request::cancel)
+                    val binding = request.reportBinding()?.takeIf { it.isNotEmpty() }
+                        ?.toString(Charsets.UTF_8)
+                    val started = if (binding == null) 0L else SystemClock.elapsedRealtime()
+                    fun observe(outcome: String) {
+                        if (binding != null) runCatching {
+                            Log.i("Loom", "stopped-report $outcome elapsed_ms=${SystemClock.elapsedRealtime() - started} $binding")
+                        }
+                    }
+                    observe("prepared")
+                    try {
+                        // The shared Go transport validates the authenticated
+                        // response and exact reserved sequence before returning.
+                        privateCall(request::run, request::cancel)
+                        observe("ack")
+                    } catch (error: Throwable) {
+                        observe("unconfirmed")
+                        throw error
+                    }
                 }
                 transmit
             }
