@@ -275,6 +275,18 @@ func (runtime *Runtime) awaitReportTransfer(ctx context.Context) (func(), error)
 	return func() {}, nil
 }
 
+func (runtime *Runtime) reportExpander(member Member) reportRangeExpander {
+	return func(ctx context.Context, scopes []reportScope) (reportIDs, error) {
+		body, err := CanonicalEncode(reportRangesRequest{3, scopes})
+		if err != nil {
+			return reportIDs{}, err
+		}
+		var value reportIDs
+		err = runtime.peerReportJSON(ctx, member, http.MethodPost, "/internal/report-ids", body, &value, maxControlInputBytes)
+		return value, err
+	}
+}
+
 func (runtime *Runtime) reconcileReports(ctx context.Context, member Member) error {
 	if runtime.Reports == nil {
 		return errors.New("local report history unavailable")
@@ -287,9 +299,40 @@ func (runtime *Runtime) reconcileReports(ctx context.Context, member Member) err
 	if remote.NetworkID != projection.NetworkID {
 		return errors.New("peer report tree belongs to another network")
 	}
-	// The latest leaves are independent of historical traversal, including a
-	// newly opened leaf. All other pending nodes remain disposable local hints.
-	pending := append([]reportRangeSummary{}, remote.Heads...)
+	localExpand := reportRangeExpander(func(ctx context.Context, scopes []reportScope) (reportIDs, error) {
+		return runtime.Reports.expandReportTree(ctx, projection, scopes)
+	})
+	remoteExpand := runtime.reportExpander(member)
+	outgoing, err := runtime.outgoingReportRanges(ctx, projection, remote)
+	if err != nil {
+		return err
+	}
+	heads, historical := []reportRangeSummary{}, []reportRangeSummary{}
+	for _, item := range outgoing {
+		if item.Height == reportLeafHeight {
+			heads = append(heads, item)
+		} else {
+			historical = append(historical, item)
+		}
+	}
+	// Reserve room for local latest leaves. Defer ambiguous outgoing history
+	// until incoming originals are durable: proving that an old local tree is
+	// merely a subset must not block receiving the peer's latest report.
+	sendBudget, receiveBudget := &reportDifferenceBudget{}, &reportDifferenceBudget{}
+	push, err := missingReportIDs(ctx, projection, heads, reportTransferCount/2, localExpand, remoteExpand, sendBudget)
+	if err != nil {
+		return err
+	}
+	pending := []reportRangeSummary{}
+	for _, head := range remote.Heads {
+		digest, err := runtime.Reports.reportTreeDigest(ctx, projection.NetworkID, head.scope())
+		if err != nil {
+			return err
+		}
+		if digest != head.Digest {
+			pending = append(pending, head)
+		}
+	}
 	for i, root := range remote.Ranges {
 		matched, err := runtime.Reports.reportPrefixMatches(ctx, projection.NetworkID, root, remote.Heads[i])
 		if err != nil {
@@ -299,128 +342,80 @@ func (runtime *Runtime) reconcileReports(ctx context.Context, member Member) err
 			pending = append(pending, root)
 		}
 	}
-	queued := map[reportScope]bool{}
-	visited := map[reportScope]bool{}
-	for _, item := range pending {
-		queued[item.scope()] = true
-	}
-	wanted := map[string]reportScope{}
-	expansions := 0
-	for len(pending) > 0 && len(wanted) < reportTransferCount && (len(wanted) == 0 || expansions < reportIndexRounds) {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		selected := []reportScope{}
-		for len(pending) > 0 && len(selected) < reportScopeCount {
-			item := pending[0]
-			pending = pending[1:]
-			scope := item.scope()
-			if visited[scope] {
-				continue
-			}
-			visited[scope] = true
-			if _, ok := identityFor(projection, scope.DeviceID); !ok {
-				return errors.New("peer report tree is outside current authorization")
-			}
-			digest, err := runtime.Reports.reportTreeDigest(ctx, projection.NetworkID, scope)
-			if err != nil {
-				return err
-			}
-			if digest != item.Digest {
-				selected = append(selected, scope)
-			}
-		}
-		if len(selected) == 0 {
-			continue
-		}
-		request := reportRangesRequest{3, append([]reportScope{}, selected...)}
-		sort.Slice(request.Ranges, func(i, j int) bool { return scopeBefore(request.Ranges[i], request.Ranges[j]) })
-		body, err := CanonicalEncode(request)
-		if err != nil {
-			return err
-		}
-		var ids reportIDs
-		expansions++
-		if err := runtime.peerReportJSON(ctx, member, http.MethodPost, "/internal/report-ids", body, &ids, maxControlInputBytes); err != nil {
-			return err
-		}
-		if ids.NetworkID != projection.NetworkID || len(ids.Ranges) != len(request.Ranges) {
-			return errors.New("peer report tree differs from requested scope")
-		}
-		byScope := map[reportScope][]string{}
-		children := []reportRangeSummary{}
-		allIDs := []string{}
-		for i, value := range ids.Ranges {
-			if value.scope() != request.Ranges[i] {
-				return errors.New("peer report tree differs from requested scope")
-			}
-			byScope[value.scope()] = value.ReportIDs
-			allIDs = append(allIDs, value.ReportIDs...)
-			children = append(children, value.Children...)
-		}
-		known, err := runtime.Reports.knownReports(ctx, allIDs)
-		if err != nil {
-			return err
-		}
-		for position := 0; len(wanted) < reportTransferCount; position++ {
-			remaining := false
-			for _, scope := range selected {
-				values := byScope[scope]
-				if position >= len(values) {
-					continue
-				}
-				remaining = true
-				id := values[position]
-				if report, ok := known[id]; ok {
-					if report.NetworkID != projection.NetworkID || report.DeviceID != scope.DeviceID || reportRangeStart(report.ReportSequence) != scope.FirstSequence {
-						return errors.New("known report differs from peer leaf")
-					}
-					continue
-				}
-				if prior, ok := wanted[id]; ok && prior != scope {
-					return errors.New("peer assigned one report to different leaves")
-				}
-				wanted[id] = scope
-				if len(wanted) == reportTransferCount {
-					break
-				}
-			}
-			if !remaining {
-				break
-			}
-		}
-		sort.Slice(children, func(i, j int) bool {
-			a, b := children[i].scope(), children[j].scope()
-			return a.DeviceID < b.DeviceID || a.DeviceID == b.DeviceID && (a.FirstSequence > b.FirstSequence || a.FirstSequence == b.FirstSequence && a.Height < b.Height)
-		})
-		next := []reportRangeSummary{}
-		for _, child := range children {
-			if !queued[child.scope()] {
-				queued[child.scope()] = true
-				next = append(next, child)
-			}
-		}
-		pending = append(next, pending...)
-	}
-	if len(wanted) == 0 {
-		return nil
-	}
-	release, err := runtime.awaitReportTransfer(ctx)
+	pull, err := missingReportIDs(ctx, projection, pending, reportTransferCount-len(push), remoteExpand, localExpand, receiveBudget)
 	if err != nil {
 		return err
+	}
+	pulled := 0
+	if len(pull) > 0 {
+		pulled, err = runtime.pullReportOriginals(ctx, member, projection, pull)
+		if err != nil {
+			return err
+		}
+	}
+	remaining := min(reportTransferCount/2, reportTransferCount-pulled)
+	if len(push) < remaining && len(historical) > 0 {
+		extra, err := missingReportIDs(ctx, projection, historical, remaining-len(push), localExpand, remoteExpand, sendBudget)
+		if err != nil {
+			return err
+		}
+		for id, scope := range extra {
+			push[id] = scope
+		}
+	}
+	if len(push) > 0 {
+		return runtime.pushReportOriginals(ctx, member, push)
+	}
+	return nil
+}
+
+func (runtime *Runtime) outgoingReportRanges(ctx context.Context, projection Projection, remote reportRanges) ([]reportRangeSummary, error) {
+	local, err := runtime.Reports.reportRanges(ctx, projection)
+	if err != nil {
+		return nil, err
+	}
+	positions := map[string]int{}
+	for i, root := range remote.Ranges {
+		positions[root.DeviceID] = i
+	}
+	pending, historical := []reportRangeSummary{}, []reportRangeSummary{}
+	for i, root := range local.Ranges {
+		position, found := positions[root.DeviceID]
+		if found && root.Digest == remote.Ranges[position].Digest {
+			continue
+		}
+		pending = append(pending, local.Heads[i])
+		if found && local.Heads[i].FirstSequence <= remote.Heads[position].FirstSequence {
+			matched, err := runtime.Reports.reportPrefixMatches(ctx, projection.NetworkID, remote.Ranges[position], remote.Heads[position])
+			if err != nil {
+				return nil, err
+			}
+			if matched {
+				continue
+			}
+		}
+		historical = append(historical, root)
+	}
+	return append(pending, historical...), nil
+}
+
+func (runtime *Runtime) pullReportOriginals(ctx context.Context, member Member, projection Projection, wanted map[string]reportScope) (int, error) {
+	release, err := runtime.awaitReportTransfer(ctx)
+	if err != nil {
+		return 0, err
 	}
 	defer release()
 	ordered := sortedReportIDs(wanted)
 	known, err := runtime.Reports.knownReports(ctx, ordered)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	missing := make([]string, 0, len(ordered))
 	for _, id := range ordered {
 		if report, ok := known[id]; ok {
 			scope := wanted[id]
 			if report.NetworkID != projection.NetworkID || report.DeviceID != scope.DeviceID || reportRangeStart(report.ReportSequence) != scope.FirstSequence {
-				return errors.New("concurrently received report differs from peer leaf")
+				return 0, errors.New("concurrently received report differs from peer leaf")
 			}
 			continue
 		}
@@ -428,28 +423,28 @@ func (runtime *Runtime) reconcileReports(ctx context.Context, member Member) err
 	}
 	ordered = missing
 	if len(ordered) == 0 {
-		return nil
+		return 0, nil
 	}
 	body, err := CanonicalEncode(reportBatchRequest{3, ordered})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var batch reportBatch
 	if err := runtime.peerReportJSON(ctx, member, http.MethodPost, "/internal/reports", body, &batch, reportBatchBytes); err != nil {
-		return err
+		return 0, err
 	}
 	if len(batch.Reports) > len(ordered) {
-		return errors.New("peer supplied unrequested reports")
+		return 0, errors.New("peer supplied unrequested reports")
 	}
 	for i, report := range batch.Reports {
 		raw, err := CanonicalEncode(report)
 		scope := wanted[ordered[i]]
 		if err != nil || ReleaseDigest(raw) != ordered[i] || report.NetworkID != projection.NetworkID || report.DeviceID != scope.DeviceID || reportRangeStart(report.ReportSequence) != scope.FirstSequence {
-			return errors.New("peer report differs from requested content or leaf")
+			return 0, errors.New("peer report differs from requested content or leaf")
 		}
 	}
 	if err := runtime.Reports.mergeReportHistory(ctx, batch.Reports, runtime.Authority.Snapshot()); err != nil && !errors.Is(err, ErrReportEquivocation) {
-		return err
+		return 0, err
 	}
-	return nil
+	return len(batch.Reports), nil
 }

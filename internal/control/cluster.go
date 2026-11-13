@@ -334,9 +334,22 @@ func (runtime *Runtime) reconcilePeer(ctx context.Context, member Member) error 
 	if err := validateRemoteFrontier(remote); err != nil {
 		return err
 	}
-	if !noConflicts {
-		if err := runtime.reconcileMaterialConflicts(ctx, member); err != nil {
+	conflicts, err := runtime.Authority.materialConflictsAfter("")
+	if err != nil {
+		return err
+	}
+	if !noConflicts || len(conflicts.MaterialIDs) > 0 {
+		changed, err := runtime.exchangeMaterialConflicts(ctx, member, remote)
+		if err != nil {
 			return err
+		}
+		if changed {
+			if err := runtime.peerJSON(ctx, member, http.MethodGet, "/internal/frontier", nil, &remote); err != nil {
+				return err
+			}
+			if err := validateRemoteFrontier(remote); err != nil {
+				return err
+			}
 		}
 	}
 	for _, tip := range remote {
@@ -408,6 +421,9 @@ func (runtime *Runtime) reconcilePeer(ctx context.Context, member Member) error 
 		}
 	}
 	if err := runtime.fillDependencies(ctx, member); err != nil {
+		return err
+	}
+	if err := runtime.pushMaterialPrefixes(ctx, member, remote, nil); err != nil {
 		return err
 	}
 	return runtime.reconcileReports(ctx, member)

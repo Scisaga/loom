@@ -233,6 +233,7 @@ func (server *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /internal/report-ranges", server.internalReportRanges)
 	mux.HandleFunc("POST /internal/report-ids", server.internalReportIDs)
 	mux.HandleFunc("POST /internal/reports", server.internalReports)
+	mux.HandleFunc("PUT /internal/reports", server.internalReportMerge)
 	mux.HandleFunc("/", server.page)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -301,7 +302,11 @@ func (server *Server) exactHost(host string) bool {
 	return false
 }
 func (server *Server) memberRequest(r *http.Request) bool {
-	if server.Runtime == nil || r.TLS == nil || r.TLS.NegotiatedProtocol != controlALPN || !certificateChainsCurrent(r.TLS.VerifiedChains, time.Now()) || len(r.TLS.PeerCertificates) == 0 {
+	return server.Runtime != nil && memberTLSRequest(r, server.Runtime.Authority.Snapshot().Config)
+}
+
+func memberTLSRequest(r *http.Request, membership ControlConfig) bool {
+	if r.TLS == nil || r.TLS.NegotiatedProtocol != controlALPN || !certificateChainsCurrent(r.TLS.VerifiedChains, time.Now()) || len(r.TLS.PeerCertificates) == 0 {
 		return false
 	}
 	leaf := r.TLS.PeerCertificates[0]
@@ -309,7 +314,7 @@ func (server *Server) memberRequest(r *http.Request) bool {
 	if !ok {
 		return false
 	}
-	for _, member := range server.Runtime.Authority.Snapshot().Config.Members {
+	for _, member := range membership.Members {
 		key, err := decodePublicKey(member.PublicKey)
 		if err == nil && member.ControlID == leaf.Subject.CommonName && key.Equal(public) {
 			return true
@@ -658,11 +663,11 @@ func (server *Server) internalMaterial(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "fact does not match its ID", http.StatusBadRequest)
 		return
 	}
-	if _, err := server.Runtime.Authority.PutMaterial(body); err != nil {
+	if _, err := server.Runtime.Authority.PutMaterial(body); err != nil && !errors.Is(err, ErrMaterialEquivocation) {
 		http.Error(w, "fact rejected", http.StatusUnprocessableEntity)
 		return
 	}
-	writeJSON(w, http.StatusOK, struct {
+	writeCanonical(w, http.StatusOK, struct {
 		MaterialID string `json:"material_id"`
 		Status     string `json:"status"`
 	}{id, "accepted"})

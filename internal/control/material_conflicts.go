@@ -79,42 +79,67 @@ func (server *Server) internalMaterialConflicts(w http.ResponseWriter, r *http.R
 	_, _ = w.Write(body)
 }
 
-func (runtime *Runtime) reconcileMaterialConflicts(ctx context.Context, member Member) error {
+func (runtime *Runtime) exchangeMaterialConflicts(ctx context.Context, member Member, remote []FactFrontier) (bool, error) {
 	after := ""
+	known := map[string]bool{}
+	changed := false
 	for {
 		body, err := runtime.peerBody(ctx, member, http.MethodGet, "/internal/material-conflicts?after="+url.QueryEscape(after), nil)
 		if err != nil {
-			return err
+			return changed, err
 		}
 		var page materialConflicts
 		if err := DecodeCanonical(body, &page, ContractDecodeLimits{MaxBytes: 32 << 10, MaxDepth: 4, MaxItems: 1024}); err != nil {
-			return err
+			return changed, err
 		}
 		if page.MaterialIDs == nil || len(page.MaterialIDs) > materialConflictPageSize || page.More && len(page.MaterialIDs) == 0 {
-			return errors.New("peer conflict page has no bounded progress")
+			return changed, errors.New("peer conflict page has no bounded progress")
 		}
 		last := after
 		for _, id := range page.MaterialIDs {
 			if ValidateDigest(id) != nil || id <= last {
-				return errors.New("peer conflict IDs are invalid or not ordered after the cursor")
+				return changed, errors.New("peer conflict IDs are invalid or not ordered after the cursor")
 			}
 			last = id
 		}
 		for _, id := range page.MaterialIDs {
+			known[id] = true
 			if _, err := runtime.Authority.Material(id); err == nil {
 				continue
 			} else if !errors.Is(err, os.ErrNotExist) {
-				return err
+				return changed, err
 			}
 			// PutMaterial returns equivocation only after the original has been
 			// durably saved. Preserve every branch without enabling its signer.
 			if err := runtime.fetchMaterial(ctx, member, id); err != nil && !errors.Is(err, ErrMaterialEquivocation) {
-				return err
+				return changed, err
 			}
+			changed = true
 		}
 		if !page.More {
-			return nil
+			break
 		}
 		after = last
+	}
+	after = ""
+	for {
+		page, err := runtime.Authority.materialConflictsAfter(after)
+		if err != nil {
+			return changed, err
+		}
+		missing := []string{}
+		for _, id := range page.MaterialIDs {
+			if !known[id] {
+				missing = append(missing, id)
+			}
+		}
+		if err := runtime.pushMaterialIDs(ctx, member, remote, nil, missing); err != nil {
+			return changed, err
+		}
+		changed = changed || len(missing) > 0
+		if !page.More {
+			return changed, nil
+		}
+		after = page.MaterialIDs[len(page.MaterialIDs)-1]
 	}
 }

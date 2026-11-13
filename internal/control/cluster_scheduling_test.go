@@ -127,10 +127,19 @@ func TestEnrollmentFactsWakeRemotePullWithoutPeriodicTicks(t *testing.T) {
 		t.Fatal("claim failed", response.Code)
 	}
 	wait(func() bool { _, ok := authorizationFor(remote.Snapshot(), invite.DeviceID); return ok })
-	view, err := peers[1].server.deviceEnvelope(invite.DeviceID)
-	if err != nil || view.View.DevicePublicKey != claim.DevicePublicKey {
-		t.Fatal("remote configuration did not consume the original joined identity", err)
-	}
+	wait(func() bool {
+		view, err := peers[1].server.deviceEnvelope(invite.DeviceID)
+		if err != nil {
+			// The remaining immutable claim facts can arrive while the normal
+			// configuration projection is being built. Its original binding
+			// check must reject that read and a fresh request must succeed.
+			return false
+		}
+		if view.View.DevicePublicKey != claim.DevicePublicKey {
+			t.Fatal("remote configuration changed the original joined identity")
+		}
+		return true
+	})
 	t.Log("local claim through remote signed configuration", time.Since(started))
 	// Idle or rejected synchronization must not create a completion busy loop.
 	before := frontiers.Load()

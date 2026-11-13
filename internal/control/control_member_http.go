@@ -1,6 +1,7 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -241,6 +242,63 @@ func (runtime *Runtime) reconcileControlProof(ctx context.Context, member Member
 		if err = runtime.acceptPeerCertificate(ctx, member, cert, body); err != nil {
 			return err
 		}
+	}
+	return runtime.pushControlProof(ctx, member, remote)
+}
+
+// A newer local proof must cross the available outgoing connection as well.
+// Its old-table support arrives first, so accepting it does not depend on a
+// reverse dial for proposal or pre-withdrawal originals.
+func (runtime *Runtime) pushControlProof(ctx context.Context, member Member, remote ControlProof) error {
+	local, err := runtime.Authority.ControlProof()
+	if err != nil {
+		return err
+	}
+	if _, err := activeLocalMember(runtime.Config, runtime.Authority.Snapshot().Config); err != nil {
+		return err
+	}
+	tables := map[string]bool{}
+	genesis := remote.Genesis.Payload.(Genesis)
+	base, err := ConfigID(genesis.ControlConfig)
+	if err != nil {
+		return err
+	}
+	tables[base] = true
+	for _, cert := range remote.Successors {
+		id, err := ConfigID(cert.Config)
+		if err != nil {
+			return err
+		}
+		tables[id] = true
+	}
+	for i := len(remote.Successors); i < len(local.Successors); i++ {
+		var frontier []FactFrontier
+		if err := runtime.peerJSON(ctx, member, http.MethodGet, "/internal/frontier", nil, &frontier); err != nil {
+			return err
+		}
+		if err := validateRemoteFrontier(frontier); err != nil {
+			return err
+		}
+		if err := runtime.pushMaterialPrefixes(ctx, member, frontier, tables); err != nil {
+			return err
+		}
+		body, err := CanonicalEncode(local.Successors[i])
+		if err != nil {
+			return err
+		}
+		var accepted ControlCertificate
+		if err := runtime.peerJSON(ctx, member, http.MethodPut, "/internal/control-proof", body, &accepted); err != nil {
+			return err
+		}
+		actual, err := CanonicalEncode(accepted)
+		if err != nil || !bytes.Equal(actual, body) {
+			return errors.New("peer did not accept the exact original member certificate")
+		}
+		id, err := ConfigID(accepted.Config)
+		if err != nil {
+			return err
+		}
+		tables[id] = true
 	}
 	return nil
 }

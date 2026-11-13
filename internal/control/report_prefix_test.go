@@ -81,6 +81,19 @@ func TestReportPrefixKeepsOldGapsAndForksWhileIgnoringOnlyTheLatestLeafAndSuffix
 			if !bytes.Equal(before, testObservationBytes(t, stores[0])) {
 				t.Fatal("prefix comparison changed original history")
 			}
+			for _, store := range stores {
+				for _, scope := range []reportScope{{invite.DeviceID, 1, 64}, remote.Heads[0].scope(), {invite.DeviceID, 1, 7}, {invite.DeviceID, 17, reportLeafHeight}} {
+					wire, err := store.expandReportTree(context.Background(), p, []reportScope{scope})
+					if err != nil {
+						t.Fatal(err)
+					}
+					got, err := expandedReportDigest(wire.Ranges[0])
+					want, lookupErr := store.reportTreeDigest(context.Background(), p.NetworkID, scope)
+					if err != nil || lookupErr != nil || got != want {
+						t.Fatal("wire expansion does not represent the committed sparse digest", scope, got, want, err, lookupErr)
+					}
+				}
+			}
 		})
 	}
 }

@@ -28,6 +28,7 @@ type reportTransferCapture struct {
 	calls       int
 	indexBytes  int
 	indexCalls  int
+	bodyIndexes []int
 	failCall    int
 	sent        map[string]int
 	forgedID    string
@@ -105,6 +106,7 @@ func (capture *reportTransferCapture) handler(t *testing.T, next http.Handler) h
 		}
 		capture.mu.Lock()
 		capture.calls++
+		capture.bodyIndexes = append(capture.bodyIndexes, capture.indexCalls)
 		fail := capture.calls == capture.failCall
 		capture.mu.Unlock()
 		if fail {
@@ -114,10 +116,26 @@ func (capture *reportTransferCapture) handler(t *testing.T, next http.Handler) h
 			return
 		}
 		recorded := httptest.NewRecorder()
+		var uploaded reportBatch
+		if r.Method == http.MethodPut {
+			body, err := io.ReadAll(r.Body)
+			if err != nil || DecodeCanonical(body, &uploaded, ContractDecodeLimits{MaxBytes: reportBatchBytes, MaxDepth: 128, MaxItems: len(body)}) != nil {
+				t.Error("invalid captured upload", err)
+				http.Error(w, "demo decode failed", http.StatusBadRequest)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
 		next.ServeHTTP(recorded, r)
-		if recorded.Code == http.StatusOK {
+		if recorded.Code == http.StatusOK || recorded.Code == http.StatusNoContent {
 			var batch reportBatch
-			if err := DecodeCanonical(capturedReportBody(t, recorded), &batch, ContractDecodeLimits{MaxBytes: reportBatchBytes, MaxDepth: 128, MaxItems: recorded.Body.Len()}); err != nil {
+			var err error
+			if r.Method == http.MethodPut {
+				batch = uploaded
+			} else {
+				err = DecodeCanonical(capturedReportBody(t, recorded), &batch, ContractDecodeLimits{MaxBytes: reportBatchBytes, MaxDepth: 128, MaxItems: recorded.Body.Len()})
+			}
+			if err != nil {
 				t.Error(err)
 			} else {
 				capture.mu.Lock()
@@ -411,9 +429,10 @@ func TestReportMemberDeltaFillsOldHolesAndForksThroughPrivateTLS(t *testing.T) {
 	capture.mu.Lock()
 	behindBytes := capture.indexBytes - indexBefore
 	behindCalls := capture.indexCalls - callsBefore
-	if behindCalls != 2 || behindBytes > 4096 || capture.calls != calls {
-		t.Error("a local-only latest report retraversed shared history", behindBytes, behindCalls)
+	if behindCalls > 3 || behindBytes > 4096 || capture.calls != calls+1 {
+		t.Error("local-only latest report was not sent with bounded metadata", behindBytes, behindCalls, capture.calls-calls)
 	}
+	calls = capture.calls
 	indexBefore, callsBefore = capture.indexBytes, capture.indexCalls
 	capture.mu.Unlock()
 	if err := syncPeer(1, 0); err != nil {
@@ -424,8 +443,8 @@ func TestReportMemberDeltaFillsOldHolesAndForksThroughPrivateTLS(t *testing.T) {
 	changedCalls := capture.indexCalls - callsBefore
 	changedBodies := capture.calls - calls
 	capture.mu.Unlock()
-	if changedBytes > 4096 || changedCalls != 2 || changedBodies != 1 {
-		t.Error("one new report retransmitted history metadata", changedBytes, changedCalls, changedBodies)
+	if changedBytes > 2048 || changedCalls != 1 || changedBodies != 0 {
+		t.Error("reverse attempt retransmitted an already exchanged report", changedBytes, changedCalls, changedBodies)
 	}
 	if !bytes.Equal(readHistory(0), readHistory(1)) {
 		t.Fatal("new report did not preserve exact convergence")
@@ -487,6 +506,7 @@ func TestReportMemberDeltaFillsOldHolesAndForksThroughPrivateTLS(t *testing.T) {
 	capture.forgedID = ""
 	capture.delay = 100 * time.Millisecond
 	indexBefore = capture.indexCalls
+	bodyBefore := len(capture.bodyIndexes)
 	capture.mu.Unlock()
 	sparse := []DeviceReport{}
 	base := reportFor(1, "stopped")
@@ -514,11 +534,14 @@ func TestReportMemberDeltaFillsOldHolesAndForksThroughPrivateTLS(t *testing.T) {
 	}
 	capture.mu.Lock()
 	sparseCalls := capture.indexCalls - indexBefore
+	firstBodyIndex := capture.bodyIndexes[bodyBefore] - indexBefore
 	capture.delay = 0
 	capture.mu.Unlock()
 	afterSparse := testReportCount(t, peers[1].server.Runtime.Reports)
-	if sparseCalls > reportIndexRounds+1 || afterSparse <= beforeSparse || afterSparse-beforeSparse >= len(sparse) {
-		t.Fatal("sparse history did not yield a smaller durable batch", sparseCalls, afterSparse-beforeSparse)
+	// One roots request and one local highest-leaf comparison precede the
+	// bounded incoming walk. Outgoing historical work follows its body commit.
+	if firstBodyIndex > reportIndexRounds+2 || afterSparse <= beforeSparse || afterSparse-beforeSparse >= len(sparse) {
+		t.Fatal("sparse history did not yield a smaller durable batch before further index work", firstBodyIndex, sparseCalls, afterSparse-beforeSparse)
 	}
 	got := peers[1].server.Runtime.Reports.All()
 	if len(got) != 2 || got[0].ReportSequence != ^U64(0) {

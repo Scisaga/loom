@@ -2,10 +2,60 @@ package control
 
 import (
 	"compress/gzip"
+	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
 )
+
+func (server *Server) internalReportMerge(w http.ResponseWriter, r *http.Request) {
+	if server.Runtime.Reports == nil {
+		http.Error(w, "report history unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if r.URL.RawQuery != "" {
+		http.Error(w, "report merge does not accept query parameters", http.StatusBadRequest)
+		return
+	}
+	if encoding := r.Header.Get("Content-Encoding"); encoding != "" && encoding != "identity" {
+		http.Error(w, "unsupported report merge encoding", http.StatusUnsupportedMediaType)
+		return
+	}
+	if r.ContentLength > reportBatchBytes {
+		http.Error(w, "report batch exceeds boundary", http.StatusRequestEntityTooLarge)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, reportBatchBytes))
+	if err != nil {
+		http.Error(w, "report batch exceeds boundary", http.StatusRequestEntityTooLarge)
+		return
+	}
+	var batch reportBatch
+	if DecodeCanonical(body, &batch, ContractDecodeLimits{MaxBytes: reportBatchBytes, MaxDepth: 128, MaxItems: 1 << 20}) != nil {
+		http.Error(w, "invalid canonical report batch", http.StatusBadRequest)
+		return
+	}
+	// No network operation holds the authority lock. Keep the current member
+	// and device authorizations fixed only while verifying and committing this
+	// batch to the existing report transaction.
+	authority := server.Runtime.Authority
+	authority.mu.RLock()
+	defer authority.mu.RUnlock()
+	if !memberTLSRequest(r, authority.projection.Config) {
+		http.NotFound(w, r)
+		return
+	}
+	if _, err := activeLocalMember(server.Runtime.Config, authority.projection.Config); err != nil {
+		http.Error(w, "local control qualification has ended", http.StatusServiceUnavailable)
+		return
+	}
+	if err := server.Runtime.Reports.mergeReportHistory(r.Context(), batch.Reports, authority.projection); err != nil && !errors.Is(err, ErrReportEquivocation) {
+		http.Error(w, "report batch rejected", http.StatusUnprocessableEntity)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
 
 func (server *Server) internalReportRanges(w http.ResponseWriter, r *http.Request) {
 	if server.Runtime.Reports == nil {
