@@ -92,7 +92,9 @@ unit、status 和安装输出只是输入或回读投影。正常链为受保护
 
 配置了已验证的通用脚本和可读 HTTPS 分发根时，私有 sh 邀请页现在显示完整命令，Copy command 与可见
 文本逐字一致。下载命令关闭跟踪、禁止 curl 读取用户配置、只允许 HTTPS，并先比较固定脚本摘要；通用
-脚本在 Linux 目标识别架构、比较固定 archive 摘要，再将 stdin 原样交给包内同一 installer。临时目录只供
+脚本在 Linux 目标识别架构、比较固定 archive 摘要，再将 stdin 原样交给包内同一 installer。临时包目录固定在
+root 保护的 `/var/lib` 磁盘目录下创建并按原归属清理，不从 TMPDIR 继承共享目录祖先，不创建身份或安装状态。
+临时目录只供
 操作者访问，失败退出清理；完成、取消或到期后页面不再提供命令。Linux 安装需要 root shell、curl、
 sha256sum、tar、mktemp、uname、id 及既定 systemd 运行条件。缺少发布材料或实际分发回读时页面明确不可用。
 该链已在同机独立来宾验证；生产分发和自动 SSH 执行的状态另见[实施状态](../progress.md)。

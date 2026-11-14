@@ -121,7 +121,7 @@ esac
 case "$loom_arch" in
 ` + choices.String() + `  *) fail 'This release has no verified package for the target architecture.' ;;
 esac
-loom_bootstrap_dir=$(mktemp -d)
+loom_bootstrap_dir=$(mktemp -d /var/lib/.loom-bootstrap-XXXXXXXX)
 trap 'rm -rf -- "$loom_bootstrap_dir"' 0
 trap 'exit 1' 1 2 15
 download_archive() {

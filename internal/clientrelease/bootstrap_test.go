@@ -86,7 +86,10 @@ while [ "$#" -gt 0 ]; do
 done
 case "$address" in https://a.example/*) printf 'untrusted archive\n' > "$output" ;; *) cp "$DEMO_ROOT/approved.tar.gz" "$output" ;; esac
 `
-			for name, contents := range map[string][]byte{"bin/curl": []byte(fake), "bin/id": []byte("#!/bin/sh\necho 0\n"), "bin/uname": []byte("#!/bin/sh\ncase \"$1\" in -s) echo Linux ;; -m) echo x86_64 ;; esac\n"), "bootstrap.sh": body, "approved.tar.gz": archive.Bytes()} {
+			// Redirect only the root-owned disk template at the OS boundary. The
+			// delivery must not inherit an arbitrary TMPDIR for verified packages.
+			mktemp := "#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$1\" = -d ] && [ \"$2\" = /var/lib/.loom-bootstrap-XXXXXXXX ] || exit 73\nexec /usr/bin/mktemp -d \"$DEMO_ROOT/temporary/demo-bootstrap.XXXXXXXX\"\n"
+			for name, contents := range map[string][]byte{"bin/mktemp": []byte(mktemp), "bin/curl": []byte(fake), "bin/id": []byte("#!/bin/sh\necho 0\n"), "bin/uname": []byte("#!/bin/sh\ncase \"$1\" in -s) echo Linux ;; -m) echo x86_64 ;; esac\n"), "bootstrap.sh": body, "approved.tar.gz": archive.Bytes()} {
 				if err := os.WriteFile(filepath.Join(root, name), contents, 0o700); err != nil {
 					t.Fatal(err)
 				}
