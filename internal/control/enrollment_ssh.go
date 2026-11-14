@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// SSHExecutor is a transport adapter over explicitly selected operator inputs.
-// Only the control's verified generic installer and original Invite reach Run.
+// SSHExecutor is the operator-configured maintenance transport. Enrollment
+// uses its separate direct-address adapter; deployment aliases remain here.
 type SSHExecutor interface {
 	Targets() ([]string, error)
 	Resolve(context.Context, string) (SSHTargetReadback, error)
@@ -27,14 +27,14 @@ type SSHTargetReadback struct {
 }
 
 type SSHInspection struct {
-	Target       SSHTargetReadback    `json:"target"`
+	Target       SSHConnection        `json:"target"`
 	Installation InstallationReadback `json:"installation"`
 }
 
 // SSHExecution is disposable process observation, keyed by the existing Invite.
 // It is never persisted, replicated, or used to decide device authorization.
 type SSHExecution struct {
-	Target     string         `json:"target"`
+	Target     *SSHConnection `json:"target,omitempty"`
 	State      string         `json:"state"`
 	ErrorCode  string         `json:"error_code,omitempty"`
 	ExitCode   int            `json:"exit_code,omitempty"`
@@ -42,32 +42,28 @@ type SSHExecution struct {
 }
 
 type sshCheckRequest struct {
-	Target           string   `json:"target"`
-	Responsibilities []string `json:"responsibilities"`
+	Target           SSHConnection `json:"target"`
+	Responsibilities []string      `json:"responsibilities"`
 }
 
 func (request sshCheckRequest) Validate() error {
-	if ValidateSSHTarget(request.Target) != nil || len(request.Responsibilities) == 0 || validateResponsibilities(request.Responsibilities, true) != nil || len(request.Responsibilities) == 1 && request.Responsibilities[0] == "access" {
-		return errors.New("SSH requires a configured target and server responsibilities")
+	if request.Target.Validate() != nil || len(request.Responsibilities) == 0 || validateResponsibilities(request.Responsibilities, true) != nil || len(request.Responsibilities) == 1 && request.Responsibilities[0] == "access" {
+		return errors.New("SSH requires a verified connection and server responsibilities")
 	}
 	return nil
 }
 
-func (server *Server) inspectSSHTarget(ctx context.Context, target string, bases []string, artifact ReleaseArtifact) (SSHInspection, error) {
+func (server *Server) inspectSSHTarget(ctx context.Context, target SSHConnection, bases []string, artifact ReleaseArtifact) (SSHInspection, error) {
 	var result SSHInspection
-	if server.SSH == nil {
+	if server.EnrollmentSSH == nil {
 		return result, errors.New("ssh_executor_unavailable")
 	}
-	resolved, err := server.SSH.Resolve(ctx, target)
-	if err != nil {
-		return result, err
-	}
-	result.Target = resolved
+	result.Target = target
 	script, err := SSHInspectionDelivery(bases, artifact)
 	if err != nil {
 		return result, errors.New("verified_installer_unavailable")
 	}
-	body, err := server.SSH.Run(ctx, target, script)
+	body, err := server.EnrollmentSSH.Run(ctx, target, script)
 	if err != nil {
 		return result, err
 	}
@@ -78,7 +74,7 @@ func (server *Server) inspectSSHTarget(ctx context.Context, target string, bases
 	return result, nil
 }
 
-func (server *Server) checkNewSSHTarget(ctx context.Context, target string) (SSHInspection, error) {
+func (server *Server) checkNewSSHTarget(ctx context.Context, target SSHConnection) (SSHInspection, error) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	bases, artifact, err := server.verifiedBootstrap(ctx)
@@ -106,7 +102,7 @@ func (server *Server) sshPreflight(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := boundedBody(w, r)
 	var request sshCheckRequest
-	if err != nil || DecodeCanonical(body, &request, ContractDecodeLimits{MaxBytes: 4096, MaxDepth: 4, MaxItems: 16}) != nil {
+	if err != nil || DecodeCanonical(body, &request, ContractDecodeLimits{MaxBytes: 20 << 10, MaxDepth: 4, MaxItems: 32}) != nil {
 		http.Error(w, "invalid SSH target check", http.StatusBadRequest)
 		return
 	}
@@ -116,6 +112,39 @@ func (server *Server) sshPreflight(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func (server *Server) sshHostKey(w http.ResponseWriter, r *http.Request) {
+	if !server.sshAdminMutation(w, r) {
+		return
+	}
+	var request struct {
+		Host string `json:"host"`
+		Port int    `json:"port"`
+		User string `json:"user"`
+	}
+	body, err := boundedBody(w, r)
+	if err != nil || DecodeCanonical(body, &request, ContractDecodeLimits{MaxBytes: 1024, MaxDepth: 2, MaxItems: 8}) != nil {
+		http.Error(w, "invalid SSH address", http.StatusBadRequest)
+		return
+	}
+	target := SSHConnection{Host: request.Host, Port: request.Port, User: request.User}
+	if target.validateAddress() != nil {
+		http.Error(w, "invalid SSH IP, port or user", http.StatusBadRequest)
+		return
+	}
+	if server.EnrollmentSSH == nil {
+		http.Error(w, "ssh_executor_unavailable", http.StatusUnprocessableEntity)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	key, err := server.EnrollmentSSH.Probe(ctx, target)
+	if err != nil {
+		http.Error(w, sshErrorCode(err), http.StatusUnprocessableEntity)
+		return
+	}
+	writeJSON(w, http.StatusOK, key)
 }
 
 func sshErrorCode(err error) string {
@@ -141,7 +170,7 @@ func (server *Server) sshInvite(transaction string) (BootstrapInvite, string, er
 	}
 	value := invite.Material.Payload.(Invite)
 	state, err := server.Runtime.Authority.EnrollmentState(transaction)
-	if err != nil || value.Medium != "ssh" || value.SSHTarget == "" || value.IssuerControlID != server.Config.ControlID || state != "open" && state != "bound" && state != "completed" || state == "open" && !server.now().Before(time.UnixMilli(value.ExpiresAt)) {
+	if err != nil || value.Medium != "ssh" || value.SSHConnection == nil || value.IssuerControlID != server.Config.ControlID || state != "open" && state != "bound" && state != "completed" || state == "open" && !server.now().Before(time.UnixMilli(value.ExpiresAt)) {
 		return invite, state, errors.New("enrollment_not_executable")
 	}
 	if state == "completed" {
@@ -208,7 +237,7 @@ func (server *Server) startSSHWorkers(ctx context.Context) func() {
 	}
 }
 
-func (server *Server) sshObservation(transaction, target string) SSHExecution {
+func (server *Server) sshObservation(transaction string, target *SSHConnection) SSHExecution {
 	server.sshMu.Lock()
 	defer server.sshMu.Unlock()
 	if value, ok := server.sshExecutions[transaction]; ok {
@@ -225,18 +254,18 @@ func (server *Server) startSSHInstallation(transaction string) (SSHExecution, er
 	value := invite.Material.Payload.(Invite)
 	server.sshMu.Lock()
 	defer server.sshMu.Unlock()
-	if server.SSH == nil || server.sshContext == nil || server.sshContext.Err() != nil {
+	if server.EnrollmentSSH == nil || server.sshContext == nil || server.sshContext.Err() != nil {
 		return SSHExecution{}, errors.New("ssh_executor_unavailable")
 	}
 	if previous, ok := server.sshExecutions[transaction]; ok && (previous.State == "running" || previous.State == "succeeded") {
 		return previous, nil
 	}
 	for _, current := range server.sshExecutions {
-		if current.Target == value.SSHTarget && current.State == "running" {
+		if current.Target != nil && current.Target.sameAddress(*value.SSHConnection) && current.State == "running" {
 			return SSHExecution{}, errors.New("another SSH execution is using this target")
 		}
 	}
-	observation := SSHExecution{Target: value.SSHTarget, State: "running"}
+	observation := SSHExecution{Target: value.SSHConnection, State: "running"}
 	server.sshExecutions[transaction] = observation
 	server.sshWorkers.Add(1)
 	go server.executeSSH(server.sshContext, invite, observation)
@@ -278,8 +307,11 @@ func (server *Server) executeSSH(ctx context.Context, invite BootstrapInvite, ob
 // cannot retroactively assert that installation failed or erase an earlier read.
 func (server *Server) installSSH(ctx context.Context, invite BootstrapInvite, bases []string, artifact ReleaseArtifact) (SSHExecution, error) {
 	value := invite.Material.Payload.(Invite)
-	observation := SSHExecution{Target: value.SSHTarget, State: "failed"}
-	inspection, err := server.inspectSSHTarget(ctx, value.SSHTarget, bases, artifact)
+	observation := SSHExecution{Target: value.SSHConnection, State: "failed"}
+	if value.SSHConnection == nil {
+		return observation, errors.New("enrollment_not_executable")
+	}
+	inspection, err := server.inspectSSHTarget(ctx, *value.SSHConnection, bases, artifact)
 	if err != nil {
 		return observation, err
 	}
@@ -295,11 +327,11 @@ func (server *Server) installSSH(ctx context.Context, invite BootstrapInvite, ba
 	if err != nil {
 		return observation, err
 	}
-	if _, err = server.SSH.Run(ctx, value.SSHTarget, script); err != nil {
+	if _, err = server.EnrollmentSSH.Run(ctx, *value.SSHConnection, script); err != nil {
 		return observation, err
 	}
 	observation.State = "unknown"
-	after, err := server.inspectSSHTarget(ctx, value.SSHTarget, bases, artifact)
+	after, err := server.inspectSSHTarget(ctx, *value.SSHConnection, bases, artifact)
 	if err != nil {
 		return observation, err
 	}

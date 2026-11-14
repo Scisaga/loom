@@ -34,10 +34,12 @@ func (server *Server) enrollmentOptions(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	endpoints := []EndpointGeneration{}
-	sshTargets := []string{}
-	if server.SSH != nil {
-		if values, err := server.SSH.Targets(); err == nil {
-			sshTargets = values
+	sshIdentity := map[string]any{"available": false, "error_code": "ssh_executor_unavailable"}
+	if server.EnrollmentSSH != nil {
+		if key, err := server.EnrollmentSSH.Identity(); err == nil {
+			sshIdentity = map[string]any{"available": true, "public_key": key.PublicKey, "fingerprint": key.Fingerprint}
+		} else {
+			sshIdentity["error_code"] = sshErrorCode(err)
 		}
 	}
 	for _, endpoint := range projection.EndpointGenerations {
@@ -47,7 +49,7 @@ func (server *Server) enrollmentOptions(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"schema": 3, "genesis_digest": server.Runtime.Config.GenesisID, "issuer_control_id": server.Runtime.Config.ControlID, "platforms": []enrollmentPlatformOption{
 		{ID: "android", Responsibilities: []string{"access"}}, {ID: "linux", Responsibilities: []string{"access", "control", "forward", "internet_egress"}}, {ID: "windows", Responsibilities: []string{"access"}},
-	}, "policies": policies, "endpoints": endpoints, "targets": projection.Targets, "ssh_targets": sshTargets, "default_dns_servers": netx.DomesticDNSResolvers()})
+	}, "policies": policies, "endpoints": endpoints, "targets": projection.Targets, "ssh": sshIdentity, "default_dns_servers": netx.DomesticDNSResolvers()})
 }
 
 // Re-displaying an open Invite uses the same persisted signed Material. A
@@ -131,9 +133,9 @@ func (server *Server) inviteReadback(w http.ResponseWriter, r *http.Request) {
 	response := map[string]any{"schema": 3, "transaction": value, "state": state, "material_id": id, "invite": encoded, "expires_at": value.ExpiresAt, "shell_command": command, "qr_available": qrAvailable, "delivery_error": deliveryError}
 	response["member_enrollment"], response["identity_conflicted"] = memberEnrollment, target.Conflicted
 	if value.Medium == "ssh" {
-		response["ssh_execution"] = server.sshObservation(value.ID, value.SSHTarget)
+		response["ssh_execution"] = server.sshObservation(value.ID, value.SSHConnection)
 		_, _, err := server.sshInvite(value.ID)
-		response["ssh_executable"] = err == nil && server.SSH != nil
+		response["ssh_executable"] = err == nil && server.EnrollmentSSH != nil
 	}
 	writeJSON(w, http.StatusOK, response)
 }

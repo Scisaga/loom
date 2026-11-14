@@ -11,18 +11,20 @@ import (
 
 type demoSSHDelivery struct{ run func(string) ([]byte, error) }
 
-func (demoSSHDelivery) Targets() ([]string, error) { return []string{"demo-target"}, nil }
-func (demoSSHDelivery) Resolve(_ context.Context, target string) (SSHTargetReadback, error) {
-	return SSHTargetReadback{Alias: target, ResolvedHost: "demo-target.example", ResolvedPort: 2222}, nil
+func (demoSSHDelivery) Identity() (SSHKeyInfo, error) {
+	return sshKeyInfoForDemo(demoSSHConnection().ClientKey), nil
 }
-func (value demoSSHDelivery) Run(_ context.Context, _ string, script string) ([]byte, error) {
+func (demoSSHDelivery) Probe(context.Context, SSHConnection) (SSHKeyInfo, error) {
+	return sshKeyInfoForDemo(demoSSHConnection().HostKey), nil
+}
+func (value demoSSHDelivery) Run(_ context.Context, _ SSHConnection, script string) ([]byte, error) {
 	return value.run(script)
 }
 
 func TestSSHFinalReadbackFailurePreservesInstalledIdentityAndOriginalRetry(t *testing.T) {
 	server, invite, id, claim, key, _ := enrollmentAuthorityFixture(t, func(v *Invite) {
 		v.Medium = "ssh"
-		v.SSHTarget = "demo-target"
+		v.SSHConnection = demoSSHConnection()
 		v.Responsibilities = []string{"access", "forward"}
 	})
 	bootstrap, err := server.bootstrapInvite(invite.ID)
@@ -32,7 +34,7 @@ func TestSSHFinalReadbackFailurePreservesInstalledIdentityAndOriginalRetry(t *te
 	encoded, _ := EncodeInvite(bootstrap)
 	identity := DeviceIdentityReadback{NetworkID: claim.NetworkID, GenesisDigest: claim.GenesisDigest, DeviceID: invite.DeviceID, TransactionID: invite.ID, InviteMaterialID: id, ClaimRequestID: claim.RequestID, DevicePublicKey: claim.DevicePublicKey, Platform: "linux"}
 	checks, installs := 0, 0
-	server.SSH = demoSSHDelivery{run: func(script string) ([]byte, error) {
+	server.EnrollmentSSH = demoSSHDelivery{run: func(script string) ([]byte, error) {
 		if strings.Contains(script, " --inspect\n") {
 			checks++
 			if checks == 2 {
@@ -82,7 +84,7 @@ func TestSSHFinalReadbackFailurePreservesInstalledIdentityAndOriginalRetry(t *te
 
 func TestSSHResumeRequiresOriginalIdentityBindingAndAuthorization(t *testing.T) {
 	server, invite, id, claim, _, _ := enrollmentAuthorityFixture(t, func(value *Invite) {
-		value.Medium, value.SSHTarget = "ssh", "demo-target"
+		value.Medium, value.SSHConnection = "ssh", demoSSHConnection()
 		value.Responsibilities = []string{"access", "forward"}
 	})
 	bootstrap, err := server.bootstrapInvite(invite.ID)
@@ -145,7 +147,7 @@ func TestSSHResumeRequiresOriginalIdentityBindingAndAuthorization(t *testing.T) 
 func TestSSHAcceptedInvitationRetryDoesNotInspectOrRewrite(t *testing.T) {
 	server, invite, id, _, _, _ := enrollmentAuthorityFixture(t, func(v *Invite) {
 		v.Medium = "ssh"
-		v.SSHTarget = "demo-host"
+		v.SSHConnection = demoSSHConnection()
 		v.Responsibilities = []string{"access", "forward"}
 	})
 	material, err := server.Runtime.Authority.Invite(invite.ID)

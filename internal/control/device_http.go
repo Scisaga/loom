@@ -119,8 +119,8 @@ func (server *Server) HandleOperation(ctx context.Context, operation Operation) 
 			return Submission{}, nil, errors.New("invite payload is invalid")
 		}
 		if errors.Is(priorErr, os.ErrNotExist) {
-			if invite.SSHTarget != "" {
-				inspection, err := server.checkNewSSHTarget(ctx, invite.SSHTarget)
+			if invite.SSHConnection != nil {
+				inspection, err := server.checkNewSSHTarget(ctx, *invite.SSHConnection)
 				if err != nil {
 					return Submission{}, nil, errors.New(sshErrorCode(err))
 				}

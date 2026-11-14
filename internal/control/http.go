@@ -44,6 +44,7 @@ type Server struct {
 	Endpoints       *EndpointRuntime
 	Releases        ReleaseSource
 	SSH             SSHExecutor
+	EnrollmentSSH   EnrollmentSSHExecutor
 	mu              sync.Mutex
 	endpointsMu     sync.RWMutex
 	sshMu           sync.Mutex
@@ -213,6 +214,7 @@ func (server *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/control/devices/{device}/view", server.exportDeviceView)
 	mux.HandleFunc("POST /api/control/members", server.controlChange)
 	mux.HandleFunc("GET /api/control/ui/enrollment-options", server.enrollmentOptions)
+	mux.HandleFunc("POST /api/control/ui/ssh/host-key", server.sshHostKey)
 	mux.HandleFunc("POST /api/control/ui/ssh/check", server.sshPreflight)
 	mux.HandleFunc("POST /api/control/ui/invites/{transaction}/ssh", server.sshExecute)
 	mux.HandleFunc("GET /api/control/ui/invites/{transaction}", server.inviteReadback)

@@ -1372,9 +1372,18 @@ Invite payload 的字段为 `id,genesis_digest,issuer_control_id,device_id,name,
 NodeID、资格仍有效且没有既有绑定/授权冲突。它不是申请新的 control 资格，不能据 control 字样再增员。
 策略 ID 固定而规则内容可随有效后继变化；不在 Invite 中复制第二份策略。端点必须归 issuer 所有并 serving，
 证书有效期覆盖邀请到期。平台不属于 Invite。
-可选 `ssh_target` 是 [SSH 自动交付](enrollment-endpoint-model.md#ssh-目标只读检查与同事务执行)的操作者
-别名，只有 medium=ssh 可携带，语法为 `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`。未指定时省略，不能编码空值；
-它不改变 claim 的授权范围、平台和密钥绑定。已有缺席该字段的认证字节保持缺席，不补写或重新签名。
+可选 `ssh_connection` 是 [SSH 自动交付](enrollment-endpoint-model.md#ssh-目标只读检查与同事务执行)的
+规范连接值，字段恰为 `host,port,user,host_key,client_key`，仅 medium=ssh 可带。host 必须为 netip 规范
+IPv4/IPv6 字面地址，不含 zone 或 IPv4-mapped IPv6；port 为 1～65535 的整数；user 匹配
+`[A-Za-z_][A-Za-z0-9_.-]{0,63}`。两个 key 是可被 SSH 库解析并逐字重编码的原始 OpenSSH 公钥，
+不带选项、注释、证书或换行，正文最长 8192 字节。所有字段必填，未知字段、非规范地址、公钥和空值拒绝。
+host_key 固定经管理员核对的目标主机身份；client_key 固定实际执行 control 的安装登录身份。连接值不改变
+claim 的授权范围、平台、DeviceID 或密钥绑定；其私钥只留 control 本机，不进入该值。
+
+现存可选 `ssh_target` 别名原义及缺席状态保持；其固定语法仍为 `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`，
+只用于原件验签、因果/加入证明及历史回读。当前 writer 拒绝该字段，拒绝与 ssh_connection 同时出现，
+不由旧别名生成运行连接。无连接值的人工 SSH 邀请仍不提供自动执行权限；新 Web 安装必须带完整连接。
+仍使用同一 schema 3，不修改旧签名或重建已绑定身份。开始新写入前须确认全部读取者及目标安装包已支持该值。
 
 BootstrapInvite 唯一形状为 `schema=3,network_id,genesis_digest,control_proof,material`；material 必须是
 上述 `invite.issue` 的完整规范签名事实，两个网络锚与 payload 精确一致。control_proof 是从固定锚到

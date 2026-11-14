@@ -76,6 +76,7 @@ type Invite struct {
 	DNSServers       []string           `json:"dns_servers,omitempty"`
 	Medium           string             `json:"medium"`
 	SSHTarget        string             `json:"ssh_target,omitempty"`
+	SSHConnection    *SSHConnection     `json:"ssh_connection,omitempty"`
 	Endpoint         EndpointGeneration `json:"endpoint"`
 	ExpiresAt        int64              `json:"expires_at"`
 }
@@ -119,6 +120,9 @@ func validatePlatform(value string) bool {
 }
 
 func (invite Invite) Validate() error {
+	if invite.SSHConnection != nil && (invite.Medium != "ssh" || invite.SSHTarget != "" || invite.SSHConnection.Validate() != nil) {
+		return errors.New("SSH connection is invalid or differs from the signed medium")
+	}
 	if invite.SSHTarget != "" && (invite.Medium != "ssh" || ValidateSSHTarget(invite.SSHTarget) != nil) {
 		return errors.New("SSH delivery target is invalid or differs from the signed medium")
 	}

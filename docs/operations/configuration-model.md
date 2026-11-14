@@ -398,13 +398,17 @@ floor 或身份；只重启 control 时，仍运行 client 的 WG 对象继续�
 读取配置、生成 plan 或显示 readiness 都不构成生产发布授权。配置陈旧只会让下一次命令失败，不能改变
 已经运行的 daemon。
 
-私有控制面的 SSH 自动交付可显式传入 `loom control serve -deployment-env <path>`，经同一严格 loader
-读取 `.env` 与唯一 YAML。可选目标来自 deploy_hosts，SSHConfig 解析连接，local_node 在本机执行而不绕行 SSH；
-每次操作重新读取输入并回读 SSH 解析与 management 坐标的差异，不倒写配置。该参数只定位操作者已经选择的
-本机输入，不进入 Invite 或增加 dotenv 键。未配置的 control 不提供 SSH 自动执行。连接使用既有主机密钥、
-非交互认证和密码免交互 sudo；私钥不上传浏览器，provider token 不进入子进程。检查与安装均使用经过验证的
-同一通用公开制品；安装仍受 [SSH 同事务执行](../core/enrollment-endpoint-model.md#ssh-目标只读检查与同事务执行)
-及宿主网络门禁约束。
+私有控制面的 SSH 添加直接消费原 Invite 的规范 `ssh_connection`，不从本机部署清单生成候选。
+control state 根确定性定位 owner-only PKCS8 Ed25519 `ssh-install.key`，由本机正式
+`loom control prepare-ssh-key -state-dir <root>` 显式准备；重试核验并保留原键，GET 不创建或更换键。
+公钥和指纹只由对应私钥推导并投影，私钥不进入 Web、邀请、目标机器或日志；不新增 .env 或 NodeConfig 字段。
+读取与使用均核对保护权限和文件身份，不跟随链接。缺失或损坏明确失败，不使用其他用途的密钥。
+
+`control serve -deployment-env <path>` 继续只为原部署维护及 WG 端口恢复定位严格 .env/YAML/SSHConfig；
+其 deploy_hosts、local_node、本机执行和既有 SSH 凭据不能成为添加新设备的前提或执行旁路。新添加按填写的
+IP/端口/账号及精确主机键进行真实 SSH 认证，不读取 SSH 别名解析，也不修改全局 known_hosts、sshd、路由器、
+NAT、DNS 或防火墙。安装仍复用已验签通用制品、原 Invite/claim 和显式 Mixed，遵守
+[SSH 同事务执行](../core/enrollment-endpoint-model.md#ssh-目标只读检查与同事务执行)与宿主网络门禁。
 
 正式签名与分发命令使用同一个严格 loader：stage 只从 `LocalDeploymentConfig` 取得 signing key 引用，
 publish 只从它取得 publish targets 与 SSH config；不能再同时传 `-key`、`-target` 或 `-ssh-config`

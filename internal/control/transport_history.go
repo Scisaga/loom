@@ -10,6 +10,10 @@ import (
 // allow any writer to issue the retired transport semantics again.
 func validateCurrentTransportPayload(payload MaterialPayload) error {
 	switch value := payload.(type) {
+	case Invite:
+		if value.SSHTarget != "" {
+			return errors.New("new invitations require direct SSH connection values; historical aliases are read-only")
+		}
 	case Genesis:
 		if len(value.NetworkIntent.BusinessProbeTargets) != 0 {
 			return errors.New("new genesis cannot contain a retired probe pool")

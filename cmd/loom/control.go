@@ -51,7 +51,7 @@ func cmdConfig(args []string) error {
 
 func cmdControl(args []string) error {
 	if len(args) == 0 {
-		return errors.New("用法: loom control <init|join|serve|relay|edge|inspect|migrate-reports|prepare-report-index|endpoint-inputs|website|admin|write|member|prepare-key>")
+		return errors.New("用法: loom control <init|join|serve|relay|edge|inspect|migrate-reports|prepare-report-index|endpoint-inputs|website|admin|write|member|prepare-key|prepare-ssh-key>")
 	}
 	switch args[0] {
 	case "admin":
@@ -80,6 +80,8 @@ func cmdControl(args []string) error {
 		return cmdControlWrite(args[1:])
 	case "member":
 		return cmdControlAdminRequest(args[1:], true)
+	case "prepare-ssh-key":
+		return cmdControlPrepareSSHKey(args[1:])
 	case "prepare-key":
 		return cmdControlPrepareKey(args[1:])
 	case "join":
@@ -290,7 +292,7 @@ func cmdControlServe(args []string) (retErr error) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	return (&control.Server{Runtime: runtime, Channel: channel, Config: runtime.Config, AdminSocket: admin, Releases: releases, SSH: ssh}).Serve(ctx)
+	return (&control.Server{Runtime: runtime, Channel: channel, Config: runtime.Config, AdminSocket: admin, Releases: releases, SSH: ssh, EnrollmentSSH: control.NewEnrollmentSSH(*root)}).Serve(ctx)
 }
 func cmdControlRelay(args []string) (retErr error) {
 	fs := flag.NewFlagSet("control relay", flag.ContinueOnError)
@@ -476,4 +478,20 @@ func cmdControlAdminRequest(args []string, member bool) error {
 	}
 	_, err = os.Stdout.Write(responseBody)
 	return err
+}
+
+func cmdControlPrepareSSHKey(args []string) error {
+	fs := flag.NewFlagSet("control prepare-ssh-key", flag.ContinueOnError)
+	root := fs.String("state-dir", "/var/lib/loom-control", "现行 control 权威目录")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("prepare-ssh-key 不接受位置参数")
+	}
+	identity, err := control.PrepareEnrollmentSSHKey(*root)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(identity)
 }

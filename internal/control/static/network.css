@@ -382,8 +382,15 @@ main {max-width:1586px;padding:28px 24px 24px}
 .delivery-modes {display:flex;gap:2px;max-width:320px;padding:3px;background:#edf3f0;border-radius:6px}
 .delivery-modes button {width:50%;border:1px solid transparent;background:transparent;min-height:36px;color:var(--dim)}
 .delivery-modes [aria-pressed=true] {border-color:#dfe6e2;background:#fff;color:var(--ink)}
-.ssh-target-row {display:grid;grid-template-columns:minmax(0,1fr) 164px;gap:16px;align-items:end}
-.ssh-target-row .field {margin-bottom:0}
+.ssh-target-row {display:grid;grid-template-columns:minmax(0,1fr) 90px 130px 164px;gap:16px;align-items:end}
+.ssh-target-row .field {margin-bottom:0;min-width:0}
+.ssh-install-key {margin-top:24px;min-width:0}
+.ssh-install-key .sectionhead {gap:16px;flex-wrap:wrap;margin-bottom:10px}
+.ssh-install-key .sectionhead button {margin-left:auto}
+.ssh-install-key textarea {width:100%;min-height:64px;resize:vertical;overflow-wrap:anywhere;word-break:break-all;font-size:12px;line-height:20px}
+.ssh-install-key small {display:block;margin-top:8px;overflow-wrap:anywhere}
+[data-ssh-check-result] .mono {overflow-wrap:anywhere}
+@media(max-width:700px){.ssh-target-row{grid-template-columns:90px minmax(0,1fr)}.ssh-target-row .field:first-child{grid-column:1/-1}.ssh-target-row button{grid-column:1/-1}}
 .ssh-target-row button {min-height:44px}
 [data-ssh-check-result] {margin:14px 0 30px;font-size:12px;color:var(--dim)}
 [data-device-access]>.sectionhead {margin-bottom:18px}
