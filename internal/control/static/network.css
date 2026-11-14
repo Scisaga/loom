@@ -175,19 +175,27 @@ main {max-width:1586px;padding:28px 24px 24px}
 .node-steps {grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:16px}
 .panel-heading {height:48px;display:flex;align-items:center;justify-content:space-between;padding:0 20px;border-bottom:1px solid var(--line)}
 .node-inventory {padding:0!important;overflow:hidden}
-.node-inventory table {width:100%;table-layout:fixed}
+.node-inventory table {width:100%;min-width:1080px;table-layout:fixed}
 .node-inventory th,.node-inventory td {white-space:normal;padding:10px 18px;vertical-align:middle}
 .node-inventory th {height:40px;font-size:11px;letter-spacing:.09em;font-weight:650;color:var(--dim)}
 .node-inventory td {height:88px;font-size:12px}
-.node-inventory td:first-child,.node-inventory th:first-child {width:15%}
-.node-inventory td:nth-child(2),.node-inventory th:nth-child(2) {width:15%}
-.node-inventory td:nth-child(3),.node-inventory th:nth-child(3) {width:14%}
-.node-inventory td:nth-child(4),.node-inventory th:nth-child(4) {width:15%}
-.node-inventory td:nth-child(5),.node-inventory th:nth-child(5) {width:20%}
-.node-inventory td:nth-child(6),.node-inventory th:nth-child(6) {width:19%}
+.node-inventory td:first-child,.node-inventory th:first-child {width:14%}
+.node-inventory td:nth-child(2),.node-inventory th:nth-child(2) {width:13%}
+.node-inventory td:nth-child(3),.node-inventory th:nth-child(3) {width:19%}
+.node-inventory td:nth-child(4),.node-inventory th:nth-child(4) {width:16%}
+.node-inventory td:nth-child(5),.node-inventory th:nth-child(5) {width:18%}
+.node-inventory td:nth-child(6),.node-inventory th:nth-child(6) {width:18%}
 .node-inventory td:last-child,.node-inventory th:last-child {width:2%;padding-left:0;padding-right:8px}
 .node-inventory td>small,.node-inventory td>a+small {display:block;font-size:11px;color:var(--dim);margin:4px 0 0}
 .node-inventory td>small.ok {color:var(--ok)}
+.device-access-summary {display:grid;gap:3px;min-width:0;line-height:1.5}
+.device-internet-choice {display:flex;gap:7px;align-items:baseline;min-width:0}
+.device-internet-choice>.dim {flex:0 0 auto;font-size:11px}
+.device-internet-policy {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.device-access-context {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim);font-size:11px}
+.device-access-count {color:var(--dim);font-size:11px}
+.device-access-unavailable {color:var(--warn);font-size:11px}
+.device-access-details {justify-self:start;font-size:11px}
 .runtime-dot {display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:9px;background:#b3beb6;vertical-align:middle}
 .runtime-dot.running {background:var(--ok)}
 .runtime-dot.error {background:var(--bad)}
@@ -332,6 +340,19 @@ main {max-width:1586px;padding:28px 24px 24px}
 .device-content table {font-size:13px}
 .device-content td {padding:22px 0;overflow-wrap:anywhere}
 .device-content th {padding:16px 0}
+.device-policy-group {margin-top:28px}
+.device-policy-group-heading {display:flex;justify-content:space-between;align-items:baseline;gap:18px;margin-bottom:12px}
+.device-policy-group-heading h3 {margin:0 0 4px;font-size:15px;font-weight:600}
+.device-policy-group-heading small {display:block;font-size:12px;color:var(--dim)}
+.device-policy-group-heading>span {flex-shrink:0;font-size:12px}
+.device-policy-group table {table-layout:fixed;min-width:510px}
+.device-policy-group th:first-child {width:34%}
+.device-policy-group th:nth-child(2) {width:22%}
+.device-policy-group th:nth-child(3) {width:44%}
+.device-policy-group td {vertical-align:top;padding:16px 18px 16px 0;white-space:normal}
+.device-policy-group td small {display:block;font-size:11px;margin-top:5px;color:var(--dim)}
+.device-service-path .sectionhead>div {min-width:0}
+.device-service-path .sectionhead>div small {display:block;margin-top:4px}
 .device-traffic .wg-traffic-hours {height:180px;align-items:end;border-bottom:1px solid var(--line);padding:0 4px;background:repeating-linear-gradient(to top,transparent 0,transparent 58px,var(--line) 59px,transparent 60px)}
 .device-traffic .wg-traffic-hour {width:100%}
 .device-traffic .wg-traffic-group {height:100%;gap:3px}

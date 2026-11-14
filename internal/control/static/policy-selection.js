@@ -1,5 +1,38 @@
 import {canonical,esc,list,reportIsCurrent} from './model.js';
 
+// Disposable groups of existing authorization references, never new grants.
+export function devicePolicyGroups(projection,device){
+ const policies=new Map(list(projection.policies).map(v=>[v.id,v])),services=new Map(list(projection.services).map(v=>[v.id,v])),groups=new Map;
+ const unavailable=new Set(list(projection.targets).filter(v=>v.deleted||v.conflicted).map(v=>v.target_kind+'\0'+v.target_id));
+ for(const id of [...new Set(list(device.policy_ids))].sort()){
+  const policy=policies.get(id),service=services.get(policy?.service_id),key=service?.id||'';
+  if(!groups.has(key))groups.set(key,{service,items:[]});
+  groups.get(key).items.push({id,policy,available:!!(service&&policy?.action==='allow'&&!unavailable.has('policy\0'+id)&&!unavailable.has('service\0'+service.id))});
+ }
+ const compare=(a,b)=>a<b?-1:a>b?1:0,rank=group=>group.service?.kind==='internet'?0:group.service?.kind==='local_network'?1:2;
+ for(const group of groups.values())group.items.sort((a,b)=>compare(a.policy?.name||a.id,b.policy?.name||b.id)||compare(a.id,b.id));
+ return [...groups.values()].sort((a,b)=>rank(a)-rank(b)||compare(a.service?.name||'',b.service?.name||'')||compare(a.service?.id||'',b.service?.id||''));
+}
+
+export function deviceAccessSummaryHTML(projection,device,now){
+ if(!list(device.roles).includes('access'))return '<span class="dim">No access role</span>';
+ const groups=devicePolicyGroups(projection,device),items=groups.flatMap(v=>v.items),available=items.filter(v=>v.available),serviceCount=groups.filter(v=>v.items.some(item=>item.available)).length,unavailable=items.length-available.length;
+ const report=device.evidence,selected=items.find(v=>v.id===report?.policy_id),service=groups.find(v=>v.items.includes(selected))?.service;
+ let policy,reason='';
+ if(!device.authorized||device.conflicted)reason='Not currently authorized';
+ else if(!report)reason='No device report';
+ else if(report.freshness==='clock_unknown'||Date.parse(report.reported_at)>now+5000)reason='Report time unconfirmed';
+ else if(!reportIsCurrent(report,now))reason='Report expired';
+ else if(!report.view_digest||report.runtime?.applied_view_digest!==report.view_digest)reason='Configuration not applied';
+ else if(!report.policy_id)reason='Not selected';
+ else if(!selected?.available||service?.kind!=='internet')reason='Policy reference unavailable';
+ else policy=selected.policy;
+ const label=device.authorized&&!device.conflicted?'Authorized':['open','bound'].includes(device.enrollment)?'Planned':'Previous';
+ const context=policy?service.name||service.id:reason==='Not selected'?'Awaiting client selection':reason;
+ const choice=policy?`<a class="device-internet-policy" href="/policies?policy=${encodeURIComponent(policy.id)}" data-nav title="${esc(policy.name||policy.id)}">${esc(policy.name||policy.id)}</a>`:`<b>${reason==='Not selected'?'Not selected':'Unknown'}</b>`;
+ return `<div class="device-access-summary" data-device-access-summary="${esc(device.id)}"><div class="device-internet-choice" data-internet-policy="${esc(policy?.id||'')}"><span class="dim">Current Internet</span>${choice}</div><span class="device-access-context" title="${esc(context)}">${esc(context)}</span><span class="device-access-count" data-device-policy-count>${label}: ${serviceCount} ${serviceCount===1?'service':'services'} · ${available.length} ${available.length===1?'policy':'policies'}</span>${unavailable?`<span class="device-access-unavailable">${unavailable} unavailable reference${unavailable===1?'':'s'}</span>`:''}<a class="device-access-details" href="/devices/${encodeURIComponent(device.id)}?section=access" data-nav>View access</a></div>`;
+}
+
 // Per-device business-path observations, never a shared Policy health flag.
 export function policyPathOptions(projection,deviceID,policy,now,reviewedTargets){
  let href='';const unknown=reason=>({state:'unknown',reason,href});
@@ -21,8 +54,9 @@ export function policyPathOptions(projection,deviceID,policy,now,reviewedTargets
  if(report.freshness==='clock_unknown'||Date.parse(report.reported_at)>now+5000)return unknown('Device report time needs checking.');
  if(!reportIsCurrent(report,now))return unknown('Device report has expired.');
  if(report.runtime?.state!=='running'||!report.view_digest||report.runtime.applied_view_digest!==report.view_digest)return unknown('No running, applied configuration report.');
- if(!report.policy_id)return unknown('Waiting for the client to select a Policy.');
- if(report.policy_id!==policy.id)return unknown('This Policy is available but is not selected by this client.');
+ const selectedPolicy=service.kind==='local_network'?report.lan_policy_ids?.[service.id]:report.policy_id;
+ if(!selectedPolicy)return unknown('Waiting for the client to select a Policy.');
+ if(selectedPolicy!==policy.id)return unknown('This Policy is available but is not selected by this client.');
  const mode=current.name||current.id;
  const paths=list(projection.paths).filter(v=>v.device===deviceID&&v.service_id===current.service_id&&v.policy_id===policy.id);
  if(!paths.length)return unknown(mode+': no candidate in the current projection.');

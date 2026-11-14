@@ -12,13 +12,15 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestWebChromeDeviceSectionsAndPolicyTags(t *testing.T) {
 	if os.Getenv("LOOM_WEB_CHROME_TEST") != "1" {
 		t.Skip("set LOOM_WEB_CHROME_TEST=1 for native device interaction acceptance")
 	}
-	server, invite, _, claim, _, _ := enrollmentAuthorityFixture(t)
+	server, invite, _, claim, key, _ := enrollmentAuthorityFixture(t)
+	server.Now = func() time.Time { return time.Now().UTC() }
 	if enrollmentHTTP(t, server, "/enrollment/claim", claim, enrollmentTunnel(invite)).Code != http.StatusOK {
 		t.Fatal("join failed")
 	}
@@ -81,6 +83,55 @@ func TestWebChromeDeviceSectionsAndPolicyTags(t *testing.T) {
 	if err != nil || len(view.View.Policies) != 8 {
 		t.Fatal("select all did not reach the authenticated device view", err)
 	}
+	report, err := SignDeviceReport(DeviceReport{Schema: 3, NetworkID: server.Config.NetworkID, DeviceID: invite.DeviceID,
+		ReportSequence: 1, ViewDigest: view.ViewDigest, NetworkGeneration: "demo-network", ReportedAt: server.now().UnixMilli(),
+		PolicyID: "demo-replacement-policy", Selections: []ReportSelection{}, Observations: []Observation{},
+		Runtime: RuntimeReadback{State: "running", AppliedViewDigest: view.ViewDigest}, Components: []ComponentReadback{}}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response := enrollmentHTTP(t, server, "/device/report", report, tunnelIdentity{Mode: "device", DeviceID: invite.DeviceID}); response.Code != http.StatusOK {
+		t.Fatal("selected Policy report failed", response.Body.String())
+	}
+	chromeDo(t, debug, `location.href='/devices';true`)
+	waitChromeEvaluation(t, debug, `document.querySelector('[data-internet-policy="demo-replacement-policy"]')`)
+	for _, width := range []int{1440, 390} {
+		accessConfigurationChromeViewport(t, debug, width)
+		if chromeDo(t, debug, `(()=>{const summary=document.querySelector('[data-device-access-summary]'),row=summary.closest('tr'),wrap=row.closest('.table-wrap');return summary.querySelectorAll('a').length===2&&summary.textContent.includes('1 service · 8 policies')&&row.getBoundingClientRect().height<140&&summary.scrollWidth<=summary.clientWidth+1&&document.documentElement.scrollWidth<=innerWidth+1&&wrap.scrollWidth>=wrap.clientWidth})()`) != true {
+			t.Fatalf("policy collection expanded or overflowed the device row at %d px", width)
+		}
+		accessConfigurationChromeScreenshot(t, debug, fmt.Sprintf("demo-device-access-summary-%d", width))
+	}
+	chromeDo(t, debug, `document.querySelector('.device-access-details').click();true`)
+	waitChromeEvaluation(t, debug, `document.querySelector('[data-device-panel=access]')?.hidden===false&&document.querySelectorAll('[data-policy-access-row]').length===8`)
+	if chromeDo(t, debug, `document.querySelectorAll('[data-device-policy-service="demo-service"]').length===1&&document.querySelectorAll('[data-device-service-path="demo-service"]').length===1`) != true {
+		t.Fatal("same-Service policies duplicated the Service heading or current paths")
+	}
+	for _, width := range []int{1440, 390} {
+		accessConfigurationChromeViewport(t, debug, width)
+		if chromeDo(t, debug, `document.documentElement.scrollWidth<=innerWidth+1`) != true {
+			t.Fatalf("grouped authorization overflowed the detail page at %d px", width)
+		}
+		accessConfigurationChromeScreenshot(t, debug, fmt.Sprintf("demo-device-access-groups-%d", width))
+	}
+	configured := server.Runtime.Authority.Frontier()
+	report.ReportSequence++
+	report.ReportedAt = server.now().Add(-webReportLifetime + 5*time.Second).UnixMilli()
+	report, err = SignDeviceReport(report, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response := enrollmentHTTP(t, server, "/device/report", report, tunnelIdentity{Mode: "device", DeviceID: invite.DeviceID}); response.Code != http.StatusOK {
+		t.Fatal("expiring selected Policy report failed", response.Body.String())
+	}
+	chromeDo(t, debug, `location.href='/devices';true`)
+	waitChromeEvaluation(t, debug, `document.querySelector('[data-internet-policy="demo-replacement-policy"]')`)
+	waitChromeEvaluation(t, debug, `document.querySelector('[data-device-access-summary]')?.textContent.includes('Report expired')`)
+	if chromeDo(t, debug, `!document.querySelector('[data-internet-policy="demo-replacement-policy"]')&&document.querySelector('[data-device-policy-count]').textContent.includes('1 service · 8 policies')`) != true || !reflect.DeepEqual(configured, server.Runtime.Authority.Frontier()) {
+		t.Fatal("report expiry changed authorization or retained the old current Policy")
+	}
+	accessConfigurationChromeViewport(t, debug, 1440)
+	accessConfigurationChromeScreenshot(t, debug, "demo-device-access-expired")
 }
 
 func TestWebChromeReaddUsesPermanentDeletionAndExactInvitationRetry(t *testing.T) {

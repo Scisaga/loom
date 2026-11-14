@@ -244,6 +244,22 @@ Service 可用性继续从该设备、该 Service 的唯一当前所选 Path 及
 其他成功候选填补，也不把一个服务失败扩散到其他服务或节点运行状态。详情保留逐目标原始测量。
 组件应用摘要只比较本 control 的期望组件坐标与当前签名报告，并要求报告自述已经应用其报告中的 View；它不承诺该设备已应用尚未回读的其他配置。没有期望或合格报告时显示 Unknown，不把缺少输入计作“0 verified”。
 
+Devices 的「Access policies」列只显示当前互联网选择及可选授权摘要，不逐条铺开 PolicyIDs。
+当前选择读取本设备有效报告的 `policy_id`，核对设备当前授权、Policy 所属互联网 Service 和已应用
+View；缺报告、过期、时钟异常、失效引用或未应用配置显示 Unknown 及具体原因，有效报告未选择则
+显示 Not selected。不能从唯一授权、可用候选或历史 `policy_choices` 推测当前选择，也不能将选择
+本身显示为业务可用。摘要计数不同的有效 Service 和可选 allow Policy；失效引用单独提示，待加入
+与已撤权设备分别标明 Planned 与 Previous，不将其当成生效授权。没有 access 职责时明确无访问策略。
+
+摘要的 View access 沿原设备详情 `?section=access` 打开完整清单。清单先按 Internet、Shared LAN
+区分，再按 Service 稳定分组；Service 名称、范围和所属策略数只在组标题显示一次，组内保留 Policy
+原名、规则入口、当前业务和路径观测。失效引用独立呈现，不能猜所属服务。当前路径同样每个
+Service 只显示一次；LAN 不进入互联网当前选择。domain、签名 wire 和 persistent 沿用原值，
+runtime 只消费原授权与报告；分组、计数和摘要均为可删除重建的 UI 单向投影，无新增写入或持久状态。
+正常阅读链为原设备授权和签名报告 → 管理快照/增量 → 紧凑摘要 → 原详情分组 → 原策略和路径入口。
+最小验证覆盖多策略同服务与跨服务/LAN、未选择、失效/撤权/过期报告、实时更新与自然到期、
+详情往返和窄屏；禁止恢复完整授权清单撑高设备行或将可选集合当成同时运行的策略。
+
 domain、签名 wire、persistent 和 daemon 的既有报告/路径字段不变；UI 只改正字段消费和标签。
 运行、链路、Service 与部署各自保留原范围和时间，禁止重新填充整机 availability 或 presence。
 最小验证覆盖新鲜 running、明确 error/stopped、缺失/过期/未来报告、一个服务失败而另一个成功、
