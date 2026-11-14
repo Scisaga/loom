@@ -407,7 +407,8 @@ control state 根确定性定位 owner-only PKCS8 Ed25519 `ssh-install.key`，�
 `control serve -deployment-env <path>` 继续只为原部署维护及 WG 端口恢复定位严格 .env/YAML/SSHConfig；
 其 deploy_hosts、local_node、本机执行和既有 SSH 凭据不能成为添加新设备的前提或执行旁路。新添加按填写的
 IP/端口/账号及精确主机键进行真实 SSH 认证，不读取 SSH 别名解析，也不修改全局 known_hosts、sshd、路由器、
-NAT、DNS 或防火墙。安装仍复用已验签通用制品、原 Invite/claim 和显式 Mixed，遵守
+NAT、DNS 或防火墙。控制端已有本机认证 DNS 输入时，通用制品下载复用成员私有通道的同一 underlay 解析及 HTTPS 名称校验，
+不改变宿主解析器；目标加入前的下载仍消费目标机器的 underlay。安装继续复用已验签通用制品、原 Invite/claim 和显式 Mixed，遵守
 [SSH 同事务执行](../core/enrollment-endpoint-model.md#ssh-目标只读检查与同事务执行)与宿主网络门禁。
 
 正式签名与分发命令使用同一个严格 loader：stage 只从 `LocalDeploymentConfig` 取得 signing key 引用，

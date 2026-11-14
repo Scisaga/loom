@@ -2,8 +2,10 @@ package control
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"sort"
 	"time"
@@ -49,6 +51,35 @@ func (server *Server) verifiedBootstrap(ctx context.Context) ([]string, ReleaseA
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	transport := &http.Transport{Proxy: nil, DisableCompression: true, DisableKeepAlives: true, ResponseHeaderTimeout: 10 * time.Second}
+	// A configured control already has an authenticated underlay DNS path.
+	// Public installer downloads use that same path and normal HTTPS identity,
+	// rather than depending on an unrelated host resolver being available.
+	if server.Channel != nil {
+		for _, device := range server.Runtime.Authority.Snapshot().DeviceAuthorizations {
+			if device.ID != server.Config.NodeID || len(device.DNSServers) == 0 {
+				continue
+			}
+			transport.DialTLSContext = func(ctx context.Context, _, address string) (net.Conn, error) {
+				host, _, err := net.SplitHostPort(address)
+				if err != nil {
+					return nil, err
+				}
+				return server.Channel.dialPrivateEndpoint(ctx, address, func(ctx context.Context, candidate string) (net.Conn, error) {
+					raw, err := server.Channel.dialPrivateTCP(ctx, candidate)
+					if err != nil {
+						return nil, err
+					}
+					connection := tls.Client(raw, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+					if err := connection.HandshakeContext(ctx); err != nil {
+						raw.Close()
+						return nil, err
+					}
+					return connection, nil
+				})
+			}
+			break
+		}
+	}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	verified := []string{}
