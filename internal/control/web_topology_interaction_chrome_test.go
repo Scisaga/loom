@@ -73,13 +73,13 @@ func topologyObservationArrowPixelsChrome(t *testing.T, debug *chromeDevTools) {
 	t.Helper()
 	for _, direction := range []string{"forward", "reverse"} {
 		geometry := chromeDo(t, debug, `(async()=>{
-		 const {topologyHTML}=await import('/assets/topology.js');
+		 const {topologyHTML,bindTopology}=await import('/assets/topology.js');
 		 const nodes=Array.from({length:6},(_,i)=>({ID:'demo-node-'+i,Name:'Demo node '+i,Runtime:'running',Roles:['forward']}));
 		 const reverse='`+direction+`'==='reverse',links=[
 		  {ID:'demo-forward',From:nodes[0].ID,To:nodes[1].ID,FromResourceID:'demo-resource-a',ResourceID:'demo-resource-b',Kind:'tunnel',Transport:'wireguard',State:reverse?'unavailable':'available'},
 		  {ID:'demo-reverse',From:nodes[1].ID,To:nodes[0].ID,FromResourceID:'demo-resource-b',ResourceID:'demo-resource-a',Kind:'tunnel',Transport:'wireguard',State:reverse?'available':'unavailable'}
 		 ];
-		 const app=document.querySelector('#app');app.className='network-page page-topology';app.innerHTML=topologyHTML({Nodes:nodes,Links:links});scrollTo(0,0);
+		 const app=document.querySelector('#app');app.className='network-page page-topology';app.innerHTML=topologyHTML({Nodes:nodes,Links:links});bindTopology(app);scrollTo(0,0);
 		 await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 		 const svg=app.querySelector('svg'),node=svg.querySelector('[data-node="'+nodes[reverse?0:1].ID+'"] .node'),r=node.getBoundingClientRect(),scale=node.getScreenCTM().a,padding=30*scale;
 		 return {cx:r.x+r.width/2,cy:r.y+r.height/2,radius:r.width/2+Number.parseFloat(getComputedStyle(node).strokeWidth)*scale/2,clip:{x:Math.floor(r.x-padding),y:Math.floor(r.y-padding),width:Math.ceil(r.width+padding*2),height:Math.ceil(r.height+padding*2),scale:1}};
@@ -175,7 +175,7 @@ func TestWebChromeTopologyRealPointerPreviewAndPinStayStable(t *testing.T) {
 			close(resumeOverview)
 		}
 	}()
-	debug := openCommandChrome(t, httpServer.URL+"/topology")
+	debug := openCommandChrome(t, httpServer.URL+"/topology?hy2=0")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := debug.call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 1600, "height": 1100, "deviceScaleFactor": 1, "mobile": false}, nil); err != nil {
@@ -372,7 +372,7 @@ func TestWebChromeTopologyConnectionsKeepDirectionAndIndependentHits(t *testing.
 		   const line=edge.querySelector('.tunnel');
 		   if(line&&!edge.classList.contains('has-route')){
 		    const style=getComputedStyle(line),channels=style.stroke.match(/\d+/g).map(Number);
-		    if(style.strokeWidth!=='1px'||Math.min(...channels)<180||Number(style.opacity)>=.85)return {error:'ordinary relay candidate remains visually heavy',scenario:scenario.id};
+		    if(Number.parseFloat(style.strokeWidth)>1||Number(style.opacity)>=.5)return {error:'ordinary relay candidate remains visually heavy',scenario:scenario.id};
 		   }
 		  }
 	  const points=edges.map(edge=>{const path=edge.querySelector('.edge-hit');return path.getPointAtLength(path.getTotalLength()/2).matrixTransform(path.getScreenCTM())});
@@ -397,7 +397,7 @@ func TestWebChromeTopologyConnectionsKeepDirectionAndIndependentHits(t *testing.
 	  const ordinary=edges.filter(edge=>!edge.classList.contains('has-route')),widths=ordinary.map(edge=>getComputedStyle(edge.querySelector('.edge-stroke')).strokeWidth);
 	  svg.querySelector('[data-node="'+from+'"]').dispatchEvent(new PointerEvent('pointerover',{bubbles:true}));
 	  if(ordinary.some((edge,i)=>getComputedStyle(edge.querySelector('.edge-stroke')).strokeWidth!==widths[i]))return {error:'node hover thickened relay candidates',scenario:scenario.id};
-	  const oneDirection=new DOMParser().parseFromString(topologyHTML({Nodes:nodes,Links:links.filter(link=>link.ID!=='demo-link-forward'),SelectedLink:'demo-link-reverse'},[scenario.routes.find(route=>route.LinkIDs.includes('demo-link-reverse'))].filter(Boolean)),'text/html');
+	  const oneDirection=new DOMParser().parseFromString(topologyHTML({Nodes:nodes,Links:links.filter(link=>link.ID!=='demo-link-forward'),SelectedLink:'demo-link-reverse'},[scenario.routes.find(route=>route.LinkIDs.includes('demo-link-reverse'))].filter(Boolean),'network',{width:svg.viewBox.baseVal.width,height:svg.viewBox.baseVal.height}),'text/html');
 	  const oneEdge=[...oneDirection.querySelectorAll('[data-topology-links]')].find(edge=>JSON.parse(edge.dataset.topologyLinks).includes('demo-link-reverse'));
 	  const original=[...edges].find(edge=>JSON.parse(edge.dataset.topologyLinks||'[]').includes('demo-link-reverse'));
 	  if(!oneEdge||JSON.parse(oneEdge.dataset.topologyLinks).length!==1||oneEdge.dataset.key!==original.dataset.key||oneEdge.querySelector('.edge-hit').getAttribute('d')!==original.querySelector('.edge-hit').getAttribute('d')||oneEdge.querySelector('.edge-stroke').dataset.singleDirection!=='true'||oneEdge.querySelector('.edge-stroke').dataset.observationPattern!=='dotted')return {error:'removing one direction moved the shared connection or manufactured reverse data'};

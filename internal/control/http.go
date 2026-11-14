@@ -35,21 +35,25 @@ var staticFiles embed.FS
 const controlHTTPBodyLimit = 8 << 20
 
 type Server struct {
-	measurements  []measurementSnapshot
-	Runtime       *Runtime
-	Channel       *PrivateChannel
-	Config        NodeConfig
-	AdminSocket   string
-	Now           func() time.Time
-	Endpoints     *EndpointRuntime
-	Releases      ReleaseSource
-	SSH           SSHExecutor
-	mu            sync.Mutex
-	endpointsMu   sync.RWMutex
-	sshMu         sync.Mutex
-	sshContext    context.Context
-	sshExecutions map[string]SSHExecution
-	sshWorkers    sync.WaitGroup
+	measurements    []measurementSnapshot
+	Runtime         *Runtime
+	Channel         *PrivateChannel
+	Config          NodeConfig
+	AdminSocket     string
+	Now             func() time.Time
+	Endpoints       *EndpointRuntime
+	Releases        ReleaseSource
+	SSH             SSHExecutor
+	mu              sync.Mutex
+	endpointsMu     sync.RWMutex
+	sshMu           sync.Mutex
+	sshContext      context.Context
+	sshExecutions   map[string]SSHExecution
+	sshWorkers      sync.WaitGroup
+	geographyMu     sync.Mutex
+	geography       map[string]*webGeographyEntry
+	geographySlots  chan struct{}
+	geographyLookup func(context.Context, string) (WebEndpointLocation, error)
 }
 
 func (server *Server) Serve(ctx context.Context) (retErr error) {
@@ -196,6 +200,7 @@ func (server *Server) Handler() http.Handler {
 	mux.Handle("GET /assets/", http.StripPrefix("/assets/", secureFiles(http.FileServer(http.FS(assets)))))
 	mux.HandleFunc("GET /favicon.svg", func(w http.ResponseWriter, r *http.Request) { serveEmbedded(w, r, "favicon.svg", "image/svg+xml") })
 	mux.HandleFunc("GET /api/control/ui/snapshot", server.snapshot)
+	mux.HandleFunc("GET /api/control/ui/geography", server.webGeography)
 	mux.HandleFunc("GET /api/control/ui/path-history", server.pathHistory)
 	mux.HandleFunc("GET /api/control/ui/runtime-history", server.runtimeHistory)
 	mux.HandleFunc("GET /api/control/ui/link-history", server.linkHistory)

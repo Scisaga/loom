@@ -10,9 +10,13 @@ func webRelayLink(t *testing.T, projection Projection, from, to string) NetworkL
 	}
 	for _, link := range links {
 		if link.FromNodeID == from && link.ToNodeID == to {
-			return link
+			for _, resource := range projection.NetworkIntent.Resources {
+				if resource.ID == link.ResourceID && resource.Kind == "wireguard" {
+					return link
+				}
+			}
 		}
 	}
-	t.Fatal("fixture has no eligible derived relay", from, to)
+	t.Fatal("fixture has no eligible derived WG relay", from, to)
 	return NetworkLink{}
 }

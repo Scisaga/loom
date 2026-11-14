@@ -41,6 +41,7 @@ APPROVED_PUBLIC_IPS = {
     "9.9.9.9",       # Quad9 DNS, used by resolver tests.
     "119.29.29.29",  # DNSPod resolver explicitly selected by example SSOT.
     "140.82.112.0",  # Published GitHub service range used in a UI example.
+    "192.88.99.0",   # IANA deprecated 6to4 prefix base; geography rejects this range.
     "223.5.5.5",     # AliDNS public resolver in the reviewed invitation preset.
     "223.6.6.6",     # AliDNS encrypted alternate in the same preset.
 }
@@ -59,7 +60,9 @@ APPROVED_DOMAIN_BASES = {
     "baidu.com",
     "cloudflare.com",
     "docker.com",
+    "d3js.org",  # Pinned D3 distribution copyright and source reference.
     "github.com",
+    "githubusercontent.com",  # Hash-pinned upstream Natural Earth and D3 source assets.
     "go.etcd.io",  # Pinned bbolt module used for the original report collection.
     "golang.org",
     "google.com",
@@ -67,8 +70,11 @@ APPROVED_DOMAIN_BASES = {
     "gstatic.com",
     "gnu.org",  # GPL license text and canonical license reference.
     "ipify.org",
+    "ipwhois.io",  # Documentation for the approved public-ingress location estimates.
+    "jsdelivr.net",  # Pinned same-origin D3 asset's upstream distribution.
     "lukechampine.com",  # Upstream Go module path in the reviewed data-plane source patch.
     "microsoft.com",  # Windows manifest schema namespaces.
+    "naturalearthdata.com",  # Public-domain land geometry source and license.
     "oaistatic.com",
     "openai.com",
     "pkg.go.dev",  # Official Go package API documentation.

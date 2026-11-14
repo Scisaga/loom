@@ -89,17 +89,6 @@ export async function expectedComponentID(value){
   const digest=await crypto.subtle.digest('SHA-256',bytes);
   return 'sha256:'+Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
 }
-export function topologyPositions(nodes){
-  const sorted=[...nodes].sort((a,b)=>a.ID<b.ID?-1:a.ID>b.ID?1:0);
-  const middle=Math.ceil(sorted.length/2),inner=sorted.slice(0,middle),outer=sorted.slice(middle);
-  const positions=new Map();
-  [inner,outer].forEach((group,ring)=>group.forEach((node,index)=>{
-    const angle=-90+(ring?180/group.length:0)+index*360/group.length,radians=angle*Math.PI/180;
-    positions.set(node.ID,{x:480+(ring?310:170)*Math.cos(radians),y:180+(ring?130:75)*Math.sin(radians),angle,ring:ring?'outer':'inner'});
-  }));
-  return positions;
-}
-
 // Canonical command encoding shares the contract's JSON rules. It does not
 // repair authority values: UI fields construct and sort their own draft sets.
 export function canonical(value){

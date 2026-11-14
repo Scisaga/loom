@@ -57,6 +57,7 @@ func TestWebChromeTopologyViewportKeepsFullDetailsAndStableDiagram(t *testing.T)
 		p.NetworkIntent.Resources = append(p.NetworkIntent.Resources, TransportResource{ID: device.ID + "-wg", Kind: "wireguard", OwnerNodeID: device.ID, ListenerID: device.ID + "-wg", DialHost: fmt.Sprintf("192.0.2.%d", i+20), DialPort: 51820, Authentication: ResourceAuthentication{PublicKey: &wgKey, LocalAddresses: &addresses}})
 	}
 	sort.Slice(p.NetworkIntent.Resources, func(i, j int) bool { return p.NetworkIntent.Resources[i].ID < p.NetworkIntent.Resources[j].ID })
+	registerTestWireGuardIdentities(t, &p)
 	links, err := DerivedNetworkLinks(p)
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +104,7 @@ func TestWebChromeTopologyViewportKeepsFullDetailsAndStableDiagram(t *testing.T)
 			at := now.Add(time.Duration(index-2) * time.Minute)
 			observations := []Observation{}
 			for _, link := range links {
-				if link.FromNodeID != device.ID || device.ID == "demo-echo" {
+				if link.FromNodeID != device.ID || device.ID == "demo-echo" || link.ProbeTarget.Action != "wireguard_echo" {
 					continue
 				}
 				spec, err := LinkSpecDigest(view, link.ID)

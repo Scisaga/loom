@@ -1,0 +1,100 @@
+.overview-graph {padding:0;display:block;width:100%;container-type:inline-size}
+.topology-stage #topology {min-height:0;padding:0;width:100%;container-type:inline-size}
+.overview-topology-card,.topology-stage {overflow:hidden}
+.globe-scene {
+  --globe-bg:light-dark(#f6f9f7,#15221e);--globe-ink:light-dark(#233c33,#e5eee8);
+  --globe-muted:light-dark(#6c8075,#a6baad);--globe-line:light-dark(#d7e2da,#314b3c);
+  --globe-green:light-dark(#287e57,#8bc6a2);--globe-error:light-dark(#b05f50,#e49b8d);
+  --globe-gray:light-dark(#8e9b93,#b7c4ba);--globe-land:light-dark(#4d9270,#79ad8c);
+  --globe-sphere:light-dark(#e4ede7,#20392b);--globe-label:light-dark(#f9fbfa,#233a2b);
+  position:relative;width:100%;height:620px;min-width:0;overflow:hidden;cursor:grab;
+  touch-action:pan-y pinch-zoom;background:var(--globe-bg);color:var(--globe-ink);
+  font:14px/1.5 "IBM Plex Sans",system-ui,sans-serif;
+  background-image:linear-gradient(to right,color-mix(in srgb,var(--globe-line) 25%,transparent) 1px,transparent 1px),linear-gradient(to bottom,color-mix(in srgb,var(--globe-line) 25%,transparent) 1px,transparent 1px);
+  background-size:64px 64px;background-position:center;
+}
+.globe-scene.is-dragging {cursor:grabbing}
+.globe-scene canvas,.globe-scene .topology-earth {position:absolute;inset:0;display:block;width:100%;height:100%;min-height:0;overflow:visible;pointer-events:none}
+.globe-corner {position:absolute;z-index:2;max-width:calc(50% - 36px);pointer-events:none;font-size:11px;color:var(--globe-muted)}
+.globe-corner-tl {top:24px;left:24px}
+.globe-corner-tr {top:24px;right:24px;display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap}
+.globe-corner-bl {bottom:24px;left:24px;display:grid;gap:8px}
+.globe-corner-br {bottom:24px;right:24px;display:grid;gap:4px;text-align:right}
+.globe-corner button,.globe-corner select,.globe-corner a {pointer-events:auto}
+.globe-heading {display:flex;align-items:center;gap:17px;min-width:0;color:var(--globe-ink)}
+.globe-wordmark {font-size:25px;font-weight:500;letter-spacing:-1.5px}
+.globe-heading h2 {font-size:16px;font-weight:500;padding-left:17px;border-left:1px solid var(--globe-line);margin:0;line-height:1.5}
+.globe-count {display:block;font-size:11px;margin-top:8px;font-variant-numeric:tabular-nums}
+.globe-camera-tools {display:flex;align-items:center;gap:6px}
+.globe-corner button,.globe-corner select {color:var(--globe-ink);border:1px solid var(--globe-line);background:var(--globe-bg);border-radius:2px;min-height:34px;padding:5px 10px;width:auto;cursor:pointer}
+.globe-corner select {font-family:inherit;font-size:12px;max-width:136px}
+.globe-corner button {font-family:inherit;font-size:17px;min-width:34px}
+.globe-corner button[data-globe-camera=reset] {font-size:12px}
+.globe-corner button:hover {background:var(--globe-sphere);color:var(--globe-ink);border-color:var(--globe-line)}
+.globe-corner a {color:var(--globe-green);width:fit-content}
+.globe-runtime-legend,.globe-line-legend {display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap}
+.globe-runtime-legend > span,.globe-line-legend > span {display:inline-flex;align-items:center;gap:6px}
+.globe-dot {width:6px;height:6px;flex:0 0 6px;border-radius:50%;background:var(--globe-gray)}
+.globe-dot.running {background:var(--globe-green)}
+.globe-dot.error {background:var(--globe-error);border-radius:1px}
+.globe-dot.stopped {background:transparent;border:1px solid var(--globe-gray)}
+.globe-link-key,.globe-route-key {width:18px;height:1px;flex:0 0 18px;background:var(--globe-land);opacity:.6}
+.globe-route-key {background:var(--route);height:2px;opacity:1}
+.globe-view-title {color:var(--globe-ink)}
+.globe-sr {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.globe-scene .topology-earth .topology-node {pointer-events:all}
+.globe-scene .topology-earth .node-hit {r:18px;pointer-events:all}
+.globe-scene .topology-earth .topology-label {pointer-events:none}
+.globe-scene .topology-earth .node-label {font:11px/1.4 var(--font-mono);font-weight:400;fill:var(--globe-ink);stroke:none;paint-order:normal}
+.globe-scene .topology-earth .node-label-bg {fill:var(--globe-label);stroke:var(--globe-line);stroke-width:1;rx:0}
+.globe-scene .topology-earth .node-leader {fill:none;stroke:var(--globe-land);stroke-width:.65;opacity:.42}
+.globe-scene .topology-earth .node {stroke:var(--globe-bg);stroke-width:1.2;fill:var(--globe-green)}
+.globe-scene .topology-earth .node.problem {fill:var(--globe-error)}
+.globe-scene .topology-earth .node.unknown {fill:var(--globe-gray)}
+.globe-scene .topology-earth .node.stopped {fill:var(--globe-bg);stroke:var(--globe-gray)}
+.globe-scene .topology-earth .node-focus {stroke:var(--globe-green);stroke-width:1}
+.globe-scene .topology-earth .topology-node[data-depth=back] > circle {opacity:.45}
+.globe-scene .topology-earth .edge-stroke {stroke:var(--globe-land);stroke-width:.8;opacity:.3}
+.globe-scene .topology-earth .edge-stroke.observation-unknown {opacity:.16}
+.globe-scene .topology-earth .edge-hit {stroke-width:18;pointer-events:stroke}
+.globe-scene .topology-earth .topology-edge[data-depth=back] .edge-stroke {opacity:.1}
+.globe-scene .topology-earth .topology-edge.is-inspected .edge-stroke {stroke:var(--globe-green);stroke-width:1.25;opacity:.8}
+.globe-scene .topology-earth .topology-edge.is-muted {opacity:.22}
+.globe-scene .topology-earth .route {stroke:var(--route);stroke-width:1.7;opacity:.8}
+.globe-scene .topology-earth .node.selected {stroke:var(--route);stroke-width:1.6}
+.globe-scene .topology-earth .route-ring {stroke-width:1;opacity:.35}
+.globe-scene .topology-earth marker {color:var(--route)}
+.globe-scene .topology-earth marker.observation-arrow {color:var(--globe-land)}
+.globe-scene .topology-earth .globe-empty {font-size:12px;fill:var(--globe-muted)}
+.globe-scene .topology-earth .topology-node[data-colocated=true] > .node {opacity:0}
+.globe-scene .topology-earth .globe-colocation {pointer-events:all;cursor:pointer}
+.globe-scene .topology-earth .globe-colocation circle {fill:var(--globe-label);stroke:var(--globe-gray);stroke-width:1}
+.globe-scene .topology-earth .globe-colocation .cluster-hit {fill:transparent;stroke:none;r:18px}
+.globe-scene .topology-earth .globe-colocation text {font:11px system-ui,sans-serif;fill:var(--globe-ink);stroke:none;pointer-events:none}
+@container(max-width:600px) {
+  .globe-scene {height:540px}
+  .globe-corner {max-width:calc(44% - 22px)}
+  .globe-corner-tl {top:16px;left:12px}
+  .globe-corner-tr {top:16px;right:12px;max-width:calc(58% - 12px);flex-direction:column;align-items:flex-end;gap:8px}
+  .globe-corner-bl {bottom:18px;left:12px}
+  .globe-corner-bl {max-width:calc(52% - 18px)}
+  .globe-corner-br {max-width:calc(44% - 16px)}
+  .globe-corner-br {bottom:18px;right:12px}
+  .globe-heading {display:grid;gap:2px}
+  .globe-wordmark {font-size:22px}
+  .globe-heading h2 {font-size:13px;border:0;padding:0}
+  .globe-count {margin-top:6px}
+  .globe-camera-tools {gap:5px}
+  .globe-corner button {padding:4px 8px;min-height:36px}
+  .globe-corner select {min-height:36px}
+  .globe-runtime-legend {gap:6px 10px}
+  .globe-scene .topology-earth .node-hit {r:22px}
+  .globe-scene .topology-earth .globe-colocation .cluster-hit {r:22px}
+}
+@media(pointer:coarse) {
+  .globe-corner button,.globe-corner select {min-height:44px;min-width:44px}
+  .globe-corner select {font-size:16px;max-width:156px}
+  .globe-scene .topology-earth .node-hit {r:22px}
+  .globe-scene .topology-earth .globe-colocation .cluster-hit {r:22px}
+}
+@media(prefers-reduced-motion:reduce) {.globe-scene .topology-earth * {transition:none}}
