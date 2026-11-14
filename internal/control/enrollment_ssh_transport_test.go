@@ -3,7 +3,9 @@ package control
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"io"
 	"net"
@@ -25,7 +27,7 @@ type demoSSHServer struct {
 	commands atomic.Int32
 }
 
-func openDemoSSHServer(t *testing.T, authorized ssh.PublicKey, execute func([]byte) ([]byte, []byte, uint32)) *demoSSHServer {
+func openDemoSSHServer(t *testing.T, authorized ssh.PublicKey, execute func([]byte) ([]byte, []byte, uint32), extraKeys ...ssh.Signer) *demoSSHServer {
 	t.Helper()
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -48,6 +50,9 @@ func openDemoSSHServer(t *testing.T, authorized ssh.PublicKey, execute func([]by
 		return nil, nil
 	}}
 	config.AddHostKey(signer)
+	for _, key := range extraKeys {
+		config.AddHostKey(key)
+	}
 	var mu sync.Mutex
 	connections := map[net.Conn]bool{}
 	var workers sync.WaitGroup
@@ -142,13 +147,21 @@ func TestEnrollmentSSHActualKeysPinningStdinAndOutputBoundary(t *testing.T) {
 	}
 	authorized, _ := parseSSHKey(identity.PublicKey)
 	var input []byte
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherSigner, err := ssh.NewSignerFromKey(other)
+	if err != nil {
+		t.Fatal(err)
+	}
 	remote := openDemoSSHServer(t, authorized, func(body []byte) ([]byte, []byte, uint32) {
 		input = body
 		if string(body) == "demo large output" {
 			return bytes.Repeat([]byte{'a'}, 65<<10), nil, 0
 		}
 		return []byte("demo accepted\n"), nil, 0
-	})
+	}, otherSigner)
 	host, port, _ := net.SplitHostPort(remote.address)
 	number, _ := strconv.Atoi(port)
 	target := SSHConnection{Host: host, Port: number, User: "root", HostKey: sshKeyInfo(remote.key).PublicKey, ClientKey: identity.PublicKey}
@@ -156,12 +169,14 @@ func TestEnrollmentSSHActualKeysPinningStdinAndOutputBoundary(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	observed, err := executor.Probe(ctx, target)
-	if err != nil || observed != sshKeyInfo(remote.key) {
+	if err != nil || observed != sshKeyInfo(otherSigner.PublicKey()) {
 		t.Fatal("host key discovery failed", err)
 	}
 	if remote.auth.Load() != 0 || remote.commands.Load() != 0 {
 		t.Fatal("unconfirmed discovery authenticated or executed")
 	}
+	// Pinning the other valid key must choose that algorithm, rather than fail
+	// merely because this server also offers a preferred ECDSA host key.
 	out, err := executor.Run(ctx, target, "demo original invitation on stdin\n")
 	if err != nil || string(out) != "demo accepted\n" || string(input) != "demo original invitation on stdin\n" {
 		t.Fatal("actual key authentication or stdin delivery failed", err)

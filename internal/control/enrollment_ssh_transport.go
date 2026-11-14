@@ -249,8 +249,22 @@ func (executor *enrollmentSSH) Run(ctx context.Context, target SSHConnection, sc
 	if sshKeyInfo(signer.PublicKey()).PublicKey != target.ClientKey {
 		return nil, &enrollmentSSHFailure{code: "ssh_install_key_changed"}
 	}
+	pinned, _ := parseSSHKey(target.HostKey)
+	algorithms := []string{}
+	for _, algorithm := range ssh.SupportedAlgorithms().HostKeys {
+		kind := algorithm
+		if algorithm == ssh.KeyAlgoRSASHA256 || algorithm == ssh.KeyAlgoRSASHA512 {
+			kind = ssh.KeyAlgoRSA
+		}
+		if kind == pinned.Type() {
+			algorithms = append(algorithms, algorithm)
+		}
+	}
+	if len(algorithms) == 0 {
+		return nil, &enrollmentSSHFailure{code: "host_key_unsupported"}
+	}
 	wrongHost := false
-	client, err := sshDial(ctx, target, &ssh.ClientConfig{User: target.User, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+	client, err := sshDial(ctx, target, &ssh.ClientConfig{User: target.User, HostKeyAlgorithms: algorithms, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 		if sshKeyInfo(key).PublicKey != target.HostKey {
 			wrongHost = true
 			return errors.New("SSH host key differs")
