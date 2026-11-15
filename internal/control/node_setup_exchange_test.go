@@ -139,6 +139,25 @@ func TestNodeSetupUsesRealAuthenticatedDeviceChannelAndOfflineCertificateReturn(
 	if string(a) != string(b) {
 		t.Fatal("reimport created extra authority facts")
 	}
+	// Explicit renewal changes only the current public request cache. The old
+	// returned certificate remains immutable and the WG resource stays current.
+	renewedDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: invite.DeviceID}, DNSNames: []string{setup.Hysteria2ServerName}}, csrKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr.CSRDER = base64.RawURLEncoding.EncodeToString(renewedDER)
+	renewed, err := SignNodeCertificateRequest(NodeCertificateRequest{Schema: 3, NetworkID: request.NetworkID, GenesisDigest: request.GenesisDigest, NodeID: request.NodeID, Requests: []NodeCertificateCSR{csr}}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, body = post(NodeSetupExchange{Schema: 3, WireGuardPort: 40000, Request: &renewed, Installed: []NodeCertificate{}})
+	if status != http.StatusOK {
+		t.Fatalf("renewed public CSR was stranded by the old request cache: %d %s", status, body)
+	}
+	var retained NodeCertificate
+	if err = readNodeMaterial(f.server.Runtime.Authority.root, invite.DeviceID, result.Certificates[0].RequestDigest[7:]+".json", &retained); err != nil || retained != result.Certificates[0] {
+		t.Fatal("renewal replaced its previous immutable certificate", err)
+	}
 	target, _ := p.CurrentTarget("device", invite.DeviceID)
 	if _, _, err = f.server.HandleOperation(ctx, Operation{Schema: 3, RequestID: "demo-node-setup-revoke", Operation: "device.delete", TargetKind: "device", TargetID: invite.DeviceID, Dependencies: target.MaterialIDs, Payload: DeleteTarget{ID: invite.DeviceID}}); err != nil {
 		t.Fatal(err)

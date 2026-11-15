@@ -596,7 +596,7 @@ func Reconcile(ctx context.Context, state, resourcePath, binary string) (changed
 	}
 	response, err := deviceclient.ExchangeNodeSetup(ctx, store, control.NodeSetupExchange{Schema: 3, WireGuardPort: port, Request: request, Installed: installed, ReleaseCatalogs: known})
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("node certificate exchange: %w", err)
 	}
 	if response.ReleaseMaterials != nil {
 		if err = writeValue(filepath.Join(Root(state), "public-releases.json"), response.ReleaseMaterials, false); err != nil {
@@ -609,7 +609,7 @@ func Reconcile(ctx context.Context, state, resourcePath, binary string) (changed
 		sort.Strings(known)
 	}
 	if _, err = deviceclient.Sync(ctx, store); err != nil {
-		return false, err
+		return false, fmt.Errorf("node configuration synchronization: %w", err)
 	}
 	if err = installCertificates(state, request, response.Certificates); err != nil {
 		return false, err

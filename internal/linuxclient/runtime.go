@@ -1104,6 +1104,27 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 		if latest := store.LKG(); latest == nil || latest.ViewDigest != current.ViewDigest {
 			return false, clientadapter.ErrSelectionSuperseded
 		}
+		// A verified TLS replacement at unchanged sockets is an explicit local
+		// certificate application. The native receiver cannot change TLS file
+		// coordinates through permission CAS, so rebuild its generation here.
+		// Invalid materials and socket changes retain the confirmed execution.
+		if !authorizationChanged && err == nil && digestErr == nil && digest != localInputsDigest {
+			previous := appliedResourceInputs(executions)
+			tlsChanged, sameSockets := false, len(previous) == len(inputs)
+			for i := range previous {
+				if i >= len(inputs) {
+					break
+				}
+				old, next := previous[i], inputs[i]
+				sameSockets = sameSockets && old.ResourceID == next.ResourceID && old.Listen == next.Listen && old.ListenPort == next.ListenPort
+				tlsChanged = tlsChanged || old.CertificateFile != next.CertificateFile || old.KeyFile != next.KeyFile
+			}
+			if sameSockets && tlsChanged {
+				if _, verifyErr := prepareResourceExecutions(current.View, options.ResourceInputs, options.Now()); verifyErr == nil {
+					return false, errCertifiedViewChanged
+				}
+			}
+		}
 		if !authorizationChanged && err == nil && digestErr == nil && digest == localInputsDigest && wgListenerConfirmed && permissionCurrent {
 			// A successful past CAS does not prove that a later underlay
 			// rebind still owns its socket. Only WG belongs to this retry path;

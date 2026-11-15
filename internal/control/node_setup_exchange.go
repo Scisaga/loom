@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"log"
 	"net/http"
 	"net/netip"
 	"os"
@@ -126,7 +127,10 @@ func writeNodeMaterial(root, node, name string, value any, immutable bool) error
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return putControlBytes(path, body)
+	if immutable {
+		return putControlBytes(path, body)
+	}
+	return atomicWrite(path, body)
 }
 
 func (server *Server) setupOwner(node string) (Invite, projectedDeviceIdentity, []string, error) {
@@ -193,6 +197,7 @@ func (server *Server) nodeSetupExchange(w http.ResponseWriter, r *http.Request) 
 	}
 	result, err := server.exchangeNodeSetup(r.Context(), identity.DeviceID, input)
 	if err != nil {
+		log.Printf("node installation rejected for authenticated device %s: %v", identity.DeviceID, err)
 		http.Error(w, "node setup could not be verified; original identity retained", http.StatusConflict)
 		return
 	}
