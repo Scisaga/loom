@@ -395,12 +395,18 @@ func (channel *PrivateChannel) peerAddresses() []PrivatePeer {
 	channel.authorityM.RUnlock()
 	if authority != nil {
 		projection := authority.Snapshot()
+		sharedEntries := map[string]bool{}
+		for _, invite := range projection.Invites {
+			if invite.NodeSetup != nil && len(invite.NodeSetup.Mappings("control")) != 0 {
+				sharedEntries[invite.DeviceID] = true
+			}
+		}
 		for _, member := range projection.Config.Members {
-			if member.NodeID == channel.config.Node {
+			if member.NodeID == channel.config.Node || !sharedEntries[member.NodeID] {
 				continue
 			}
 			for _, endpoint := range projection.EndpointGenerations {
-				if endpoint.OwnerControlID != member.ControlID || endpoint.State != "serving" || !containsString(endpoint.Modes, "bootstrap") && !containsString(endpoint.Modes, "device") {
+				if endpoint.ID != SetupObjectID(member.NodeID, "control") || endpoint.OwnerControlID != member.ControlID || endpoint.State != "serving" || !containsString(endpoint.Modes, "bootstrap") && !containsString(endpoint.Modes, "device") {
 					continue
 				}
 				if target, ok := projection.CurrentTarget("endpoint", endpoint.ID); !ok || target.Deleted || target.Conflicted {

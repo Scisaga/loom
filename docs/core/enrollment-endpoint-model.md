@@ -398,7 +398,8 @@ control.loom，其他 TLS 校验名显式来自对应用途。无公网域名不
 Hy2 证书按各自固定用途签署，不以网站根签 IP 或成员身份，不引入在线 CA、DNS provider 或 ACME。
 返回包按原请求摘要绑定证书；相同结果重试复用，异值拒绝。签回后再核当前资格、公钥、名称、用途、
 信任链与有效期，沿原正式写入登记资源/端点，目标消费后以真实 listener、业务和签名报告证明结果。
-当前成员已签名的 serving bootstrap/device 入口同时投影为成员拨号坐标，与本机显式 peers 合并。
+当前成员原 node_setup 所声明的共享 control 入口，以已签名 serving bootstrap/device 代
+投影为成员拨号坐标，与本机显式 peers 合并；普通历史 device-only 入口不推定接收成员 ALPN。
 旧成员由此发现新增 control，继续同步及收集后续多数签名；坐标不替代成员 mTLS，不另存地址权威。
 同名同 socket 续签时，已验证叶由本机受保护 NodeConfig 的既有 TLS 文件引用显式选择；运行时才
 切换到该 prepared 代并验证真实对外 TLS，随后正式推进 serving。没有显式引用或叶验证失败时

@@ -286,8 +286,10 @@ TLS 之后仍须按当前成员表验证目标 control 身份与公钥；输入�
 当前成员承载中继时，外层 TLS 同样验证该中继成员的 CA、ControlID 与当前公钥，内层 TLS 验证最终
 目标成员；公网 IP 只是拨号坐标，不要求它出现在私网叶的 SAN。独立非成员中继仍使用既有名称校验，
 不能因输入了一条 peer 地址就取得成员资格或放宽认证。
-当前成员拥有的已签名 serving bootstrap/device EndpointGeneration 也单向投影为成员拨号候选，
-与显式 peers 合并、稳定排序和去重；不持久化另一份成员地址表。prepared、draining、retired、
+原 Invite.node_setup 声明的 control 共享入口，由当前成员拥有的已签名 serving
+bootstrap/device EndpointGeneration 单向投影为成员拨号候选；普通 device-only 历史入口不推定
+具有成员 ALPN 接收能力。
+这些候选与显式 peers 合并、稳定排序和去重；不持久化另一份成员地址表。prepared、draining、retired、
 删除、冲突、仅网站用途及不再属于当前成员的入口不提供这些候选。共享 TCP edge 按成员 ALPN
 转发后仍须完成当前成员身份的 mTLS 校验；地址可达本身不证明成员可用。这样新增 control 后，
 既有成员无需修改静态配置即可同步及收集后续多数签名。
