@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"sort"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -365,12 +366,61 @@ func (channel *PrivateChannel) ListenAddresses() []string {
 }
 
 func (channel *PrivateChannel) endpoints(node string) []string {
-	for _, peer := range channel.config.Peers {
+	for _, peer := range channel.peerAddresses() {
 		if peer.Node == node {
 			return append([]string(nil), peer.Addresses...)
 		}
 	}
 	return nil
+}
+
+// Signed serving device endpoints also provide dialing coordinates for their
+// current member owner. They confer no identity: member mTLS still validates
+// both the current ControlID and signing key after every connection attempt.
+func (channel *PrivateChannel) peerAddresses() []PrivatePeer {
+	addresses := map[string]map[string]bool{}
+	add := func(node, address string) {
+		if addresses[node] == nil {
+			addresses[node] = map[string]bool{}
+		}
+		addresses[node][address] = true
+	}
+	for _, peer := range channel.config.Peers {
+		for _, address := range peer.Addresses {
+			add(peer.Node, address)
+		}
+	}
+	channel.authorityM.RLock()
+	authority := channel.authority
+	channel.authorityM.RUnlock()
+	if authority != nil {
+		projection := authority.Snapshot()
+		for _, member := range projection.Config.Members {
+			if member.NodeID == channel.config.Node {
+				continue
+			}
+			for _, endpoint := range projection.EndpointGenerations {
+				if endpoint.OwnerControlID != member.ControlID || endpoint.State != "serving" || !containsString(endpoint.Modes, "bootstrap") && !containsString(endpoint.Modes, "device") {
+					continue
+				}
+				if target, ok := projection.CurrentTarget("endpoint", endpoint.ID); !ok || target.Deleted || target.Conflicted {
+					continue
+				}
+				add(member.NodeID, net.JoinHostPort(endpoint.Host, strconv.Itoa(endpoint.Port)))
+			}
+		}
+	}
+	result := []PrivatePeer{}
+	for node, values := range addresses {
+		peer := PrivatePeer{Node: node, Addresses: []string{}}
+		for address := range values {
+			peer.Addresses = append(peer.Addresses, address)
+		}
+		sort.Strings(peer.Addresses)
+		result = append(result, peer)
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Node < result[j].Node })
+	return result
 }
 
 func (channel *PrivateChannel) peerClient(node string) (*http.Client, error) {
@@ -592,7 +642,7 @@ func (channel *PrivateChannel) dialMemberTLSWithPreference(ctx context.Context, 
 	for _, endpoint := range channel.endpoints(target) {
 		routes = append(routes, route{endpoint: endpoint})
 	}
-	for _, peer := range channel.config.Peers {
+	for _, peer := range channel.peerAddresses() {
 		if peer.Node != target && preference != memberDirectOnly {
 			for _, endpoint := range peer.Addresses {
 				routes = append(routes, route{endpoint: endpoint, relayNode: peer.Node})
