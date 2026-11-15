@@ -386,18 +386,33 @@ func endpointSNI(serverName string) string {
 }
 
 // This is a disposable TLS projection. It has no authority or lifecycle of its
-// own. Preserve an existing serving certificate when names share a socket.
+// own. Preserve an existing serving certificate when names share a socket,
+// until the owner's protected TLS inputs explicitly select a validated leaf.
 func (runtime *EndpointRuntime) tlsBindings(candidates []endpointCandidate, previous map[string]*endpointTLSBinding) map[string]*endpointTLSBinding {
 	selected := map[string]endpointCandidate{}
+	explicit := map[string]bool{}
+	node, nodeErr := LoadNodeConfig(runtime.authority.root)
 	for _, candidate := range candidates {
 		name := endpointSNI(candidate.generation.ServerName)
 		prior, found := selected[name]
 		old := previous[name]
+		chosen := false
+		if nodeErr == nil {
+			files := node.PeerTLS
+			if containsString(candidate.generation.Modes, "web") {
+				files = node.BrowserTLS
+			}
+			if files != nil {
+				inputs, err := loadEndpointInputs(runtime.authority.root, candidate.generation)
+				chosen = err == nil && inputs.CertificateFile == files.CertificateFile && inputs.KeyFile == files.KeyFile
+			}
+		}
 		isServing := candidate.generation.State == "serving"
 		preserves := isServing && old != nil && old.certificateDigest == candidate.generation.CertificateDigest && old.serverName == candidate.generation.ServerName
 		priorPreserves := found && prior.generation.State == "serving" && old != nil && old.certificateDigest == prior.generation.CertificateDigest && old.serverName == prior.generation.ServerName
-		if !found || isServing && prior.generation.State != "serving" || preserves && !priorPreserves {
+		if !found || chosen && !explicit[name] || chosen == explicit[name] && (isServing && prior.generation.State != "serving" || preserves && !priorPreserves) {
 			selected[name] = candidate
+			explicit[name] = chosen
 		}
 	}
 	bindings := map[string]*endpointTLSBinding{}
@@ -416,8 +431,7 @@ func (runtime *EndpointRuntime) tlsBindings(candidates []endpointCandidate, prev
 			config.NextProtos = append(config.NextProtos, tunnelALPN)
 		}
 		if web {
-			node, err := LoadNodeConfig(runtime.authority.root)
-			if err != nil || node.BrowserTLS == nil {
+			if nodeErr != nil || node.BrowserTLS == nil {
 				continue
 			}
 			roots, err := loadTLSRoots(node.BrowserTLS.TrustFile)

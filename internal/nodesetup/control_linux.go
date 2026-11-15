@@ -49,7 +49,8 @@ func localControl(ctx context.Context, root, path string, value any, out any) er
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("local control operation returned %d", response.StatusCode)
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
+		return fmt.Errorf("local control operation returned %d: %s", response.StatusCode, strings.TrimSpace(string(body)))
 	}
 	if out != nil {
 		return json.NewDecoder(io.LimitReader(response.Body, 8<<20)).Decode(out)

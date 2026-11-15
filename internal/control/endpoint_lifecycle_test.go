@@ -326,6 +326,41 @@ func TestEndpointPreparedCertificateDoesNotDisplaceServing(t *testing.T) {
 	}
 }
 
+func TestExplicitTLSInputSelectsRenewedCertificateOnSameEndpointSocket(t *testing.T) {
+	f := newEndpointFixture(t)
+	root := f.server.Runtime.Authority.root
+	files, _, leaf := testTransportIdentity(t, filepath.Dir(root), "demo-renewed-certificate", 83, testKey(t), f.ca, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
+	next := f.endpoint
+	next.Generation, next.State = 2, "prepared"
+	next.SPKISHA256, next.CertificateDigest = endpointByteDigest(leaf.RawSubjectPublicKeyInfo), endpointByteDigest(leaf.Raw)
+	if err := InstallEndpointInputs(root, next, EndpointLocalInputs{Listen: net.JoinHostPort(next.Host, strconv.Itoa(next.Port)), CertificateFile: files.CertificateFile, KeyFile: files.KeyFile}); err != nil {
+		t.Fatal(err)
+	}
+	target, _ := f.server.Runtime.Authority.Snapshot().CurrentTarget("endpoint", next.ID)
+	prepared := submitAuthority(t, f.server.Runtime, Operation{Schema: 3, RequestID: "demo-explicit-renewal-prepare", Operation: "endpoint.put", TargetKind: "endpoint", TargetID: next.ID, Dependencies: target.MaterialIDs, Payload: next})
+	f.runtime.reconcile()
+	if f.runtime.Ready(next) {
+		t.Fatal("prepared certificate took over without explicit local selection")
+	}
+	config := f.server.Config
+	config.PeerTLS = &files
+	body, err := CanonicalEncode(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = atomicWrite(filepath.Join(root, "node.json"), body); err != nil {
+		t.Fatal(err)
+	}
+	f.runtime.reconcile()
+	if !f.runtime.Ready(next) {
+		t.Fatal("explicit renewed TLS inputs did not produce the exact real TLS leaf")
+	}
+	next.State = "serving"
+	if _, _, err = f.server.HandleOperation(context.Background(), Operation{Schema: 3, RequestID: "demo-explicit-renewal-serve", Operation: "endpoint.put", TargetKind: "endpoint", TargetID: next.ID, Dependencies: []string{prepared.MaterialID}, Payload: next}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestEndpointRejectsProofCompletedAfterDeviceRevocation(t *testing.T) {
 	fixture := newEndpointFixture(t)
 	invite, _, key := fixture.join(t, "challenge")
