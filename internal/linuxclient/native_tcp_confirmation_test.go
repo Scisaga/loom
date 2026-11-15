@@ -394,7 +394,8 @@ func startNativeTCPFixtureNode(t *testing.T, ctx context.Context, p control.Proj
 		log.Close()
 	})
 	if err := waitTransportResources(ctx, view, executions, command.Process.Pid, time.Now, done); err != nil {
-		t.Fatal(id, "did not start its actual transport listeners")
+		body, _ := os.ReadFile(log.Name())
+		t.Fatalf("%s did not start its actual transport listeners: %v; diagnostics: %s", id, err, body)
 	}
 	return view, config
 }

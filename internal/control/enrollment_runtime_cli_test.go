@@ -132,6 +132,12 @@ func TestInvitationCLIConfigurationFollowAndBusinessContinuity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer log.Close()
+	t.Cleanup(func() {
+		if t.Failed() {
+			body, _ := os.ReadFile(log.Name())
+			t.Logf("official runtime diagnostics: %s", body)
+		}
+	})
 	run := exec.CommandContext(ctx, binary, "client", "run", "-state", state, "-capture", "mixed", "-sing-box", native, "-runtime-config", filepath.Join(root, "runtime.json"), "-runtime-state", filepath.Join(root, "observations.json"), "-status", status)
 	run.Stdout, run.Stderr = log, log
 	if err := run.Start(); err != nil {

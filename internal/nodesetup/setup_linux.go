@@ -586,7 +586,7 @@ func Reconcile(ctx context.Context, state, resourcePath, binary string) (changed
 	if err != nil {
 		return false, err
 	}
-	known := []string{}
+	var known []string
 	var publicReleases control.PublicReleaseMaterials
 	if readValue(filepath.Join(Root(state), "public-releases.json"), &publicReleases) == nil {
 		for _, catalog := range publicReleases.Catalogs {

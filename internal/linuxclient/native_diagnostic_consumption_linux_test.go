@@ -45,7 +45,7 @@ func TestOfficialLinuxNativeDiagnosticFailureConsumedByDaemon(t *testing.T) {
 		}
 	}
 	actual, err := os.ReadFile(native)
-	if err != nil || fmt.Sprintf("%x", sha256.Sum256(actual)) != "0ca72e165b2638c7d617b5eb2967001127ccd35187f2713652bace321571274f" {
+	if err != nil || fmt.Sprintf("%x", sha256.Sum256(actual)) != "df32dc004a8a7b951249915246315beae243b8e2371887e8f257e08b5ab0cbdd" {
 		t.Fatal("this acceptance requires the exact reviewed native bytes")
 	}
 	business := isolatedPublicFixtureAddress(t)
