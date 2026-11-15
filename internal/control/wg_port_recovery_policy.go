@@ -254,12 +254,20 @@ func wgPortRecoveryFailure(history []wgPortRecoveryReport, latest DeviceReport, 
 	var since, last int64
 	var count int
 	var generation string
+	var lastSample Observation
+	var lastReport DeviceReport
 	for _, value := range history {
 		report := value.report
 		if previous != 0 && report.ReportSequence != previous+1 {
 			since, last, count, generation = 0, 0, 0, ""
 		}
 		previous = report.ReportSequence
+		if !value.valid || generation != "" && generation != report.NetworkGeneration {
+			since, last, count, generation = 0, 0, 0, ""
+			if !value.valid {
+				continue
+			}
+		}
 		var sample *Observation
 		for i := range report.Observations {
 			if matchesNativeLinkObservation(report.Observations[i], link, spec) {
@@ -267,8 +275,13 @@ func wgPortRecoveryFailure(history []wgPortRecoveryReport, latest DeviceReport, 
 				break
 			}
 		}
+		// Independent probes finish in different reports. Absence adds no
+		// measurement and cannot renew the last sample's original validity.
+		if sample == nil {
+			continue
+		}
 		_, reportUntil := webReportTime(report, time.UnixMilli(report.ReportedAt))
-		if !value.valid || sample == nil || sample.Result != "unavailable" || sample.ObservedAt < now.Add(-wgPortRecoveryWindow).UnixMilli() ||
+		if sample.Result != "unavailable" || sample.ObservedAt < now.Add(-wgPortRecoveryWindow).UnixMilli() ||
 			webObservationUntil(report, *sample, reportUntil, time.UnixMilli(report.ReportedAt)) == 0 {
 			since, last, count, generation = 0, 0, 0, ""
 			continue
@@ -284,12 +297,11 @@ func wgPortRecoveryFailure(history []wgPortRecoveryReport, latest DeviceReport, 
 			last = sample.ObservedAt
 			count++
 		}
-		if report.ReportSequence == latest.ReportSequence {
-			_, until := webReportTime(report, now)
-			if count >= 3 && last-since >= (30*time.Second).Milliseconds() && webObservationUntil(report, *sample, until, now) != 0 {
-				return since
-			}
-		}
+		lastSample, lastReport = *sample, report
+	}
+	_, until := webReportTime(lastReport, now)
+	if previous == latest.ReportSequence && generation == latest.NetworkGeneration && count >= 3 && last-since >= (30*time.Second).Milliseconds() && webObservationUntil(lastReport, lastSample, until, now) != 0 {
+		return since
 	}
 	return 0
 }

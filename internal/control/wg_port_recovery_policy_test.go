@@ -153,6 +153,30 @@ func TestWGPortRecoveryUsesOriginalSustainedFailureWithoutChangingAuthority(t *t
 	}
 }
 
+func TestWGPortRecoveryRetainsActualFailuresAcrossUnrelatedReports(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		f := newWGRecoveryFixture(t)
+		history := &f.histories[0]
+		history.Reports = nil
+		history.Highest = 6
+		for i, seconds := range []int{46, 36, 26, 16, 6, 0} {
+			at := f.now.Add(-time.Duration(seconds) * time.Second)
+			samples := []Observation{}
+			if i%2 == 0 {
+				samples = append(samples, f.sample(t, f.link, at, "unavailable"))
+			}
+			history.Reports = append(history.Reports, f.report(t, history.DeviceID, U64(i+1), at, samples))
+		}
+		if expired {
+			f.now = f.now.Add(25 * time.Second)
+		}
+		got, err := WGPortRecovery(f.p, f.histories, []WGPortRecoveryResource{f.input}, f.now)
+		if err != nil || (len(got) == 1) == expired {
+			t.Fatal("unrelated report reset a real failure or extended its original validity", expired, err, got)
+		}
+	}
+}
+
 func TestWGPortRecoveryRejectsInsufficientOrUnqualifiedFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -164,7 +188,7 @@ func TestWGPortRecoveryRejectsInsufficientOrUnqualifiedFailure(t *testing.T) {
 		{"success breaks streak", func(t *testing.T, f *wgRecoveryFixture) {
 			f.change(t, 0, 1, func(r *DeviceReport) { r.Observations[0].Result = "available" })
 		}},
-		{"absent sample breaks streak", func(t *testing.T, f *wgRecoveryFixture) {
+		{"absent sample cannot supply a third failure", func(t *testing.T, f *wgRecoveryFixture) {
 			f.change(t, 0, 1, func(r *DeviceReport) { r.Observations = []Observation{} })
 		}},
 		{"wrong spec breaks streak", func(t *testing.T, f *wgRecoveryFixture) {
