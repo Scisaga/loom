@@ -1380,6 +1380,56 @@ IPv4/IPv6 字面地址，不含 zone 或 IPv4-mapped IPv6；port 为 1～65535 �
 host_key 固定经管理员核对的目标主机身份；client_key 固定实际执行 control 的安装登录身份。连接值不改变
 claim 的授权范围、平台、DeviceID 或密钥绑定；其私钥只留 control 本机，不进入该值。
 
+同一 Invite 可带 `node_setup`，定义于[按职责安装节点与离线批量签回](enrollment-endpoint-model.md#按职责安装节点与离线批量签回)。
+它只表达 SSH/sh 服务器职责的初次公共安装意图；纯 access 与 qr 不带。字段恰为
+`ingress,hysteria2_server_name?,control_server_name?,website`。ingress 使用既有
+`purpose,protocol,public_host,public_ports,host_address,host_ports`；按协议、公开主机、起始公开端口、
+用途排序，同协议/主机的公开区间不能重叠。purpose 仅 wireguard/hysteria2/control；后两者各至多一条
+单端口映射，分别匹配 UDP/TCP；WG 允许多段 UDP 区间。两端区间等长、端口为 1～65535，host_address
+为规范无 zone、非 mapped、非 multicast 的本机 IP，可明确使用 wildcard 作为监听地址。TLS 校验名
+当且仅当对应映射存在；website 仅可在 control 映射存在时为 true。字段、排序与拒绝规则由同一 schema 3
+codec 规范往返；不包含私钥、口令或文件引用。
+缺席字段的已认证 Invite 原字节、签名与内容 ID 保持。安装交付、CSR、公开证书和回读没有新的业务权威。
+所有会验证新 Invite 或成员证明的读取者就绪后才启用新字段写入，不升级 schema 或增加旧运行 fallback。
+
+设备认证通道的 `POST /device/node-setup` 使用
+`schema=3,wireguard_port,request?:NodeCertificateRequest,installed:[]NodeCertificate,release_catalogs?:[]Digest`，响应为
+`schema=3,wireguard_port,certificates:[]NodeCertificate,admin_trust?:[]CA_DER,release_materials?:PublicReleaseMaterials`。这复用原设备私有通道，
+不是公开 Enrollment 或新的权限入口；原报告与 DeviceView 的签名字节不变。只有当前仍有职责的原身份
+能提交，初次安装交付由原签发者执行，其他有效 control 的普通管理写入不受限制。资源事实只在缺席时
+沿正式 resource.put 创建；删除、冲突或合法后继不能被原意图覆盖。当前 WG 公网端口从资源事实回读。
+
+入口的 serving 条件同时要求 owner 本机加载精确叶及真实对外 TLS 探测。NAT 不支持回环时，owner 可通过
+既有成员 TLS 调用 `POST /internal/endpoint-probe`，请求为 `schema=3,endpoint:EndpointGeneration`；
+接收者只探测已同步的该请求成员自己的精确入口，比较时仅允许 prepared/serving 的转换差别，拒绝任意
+地址或改名、换证。响应为 `schema=3,endpoint_id,generation,certificate_digest,verified=true`，只供本次
+操作使用，不持久化探测回执，不因此制造运行可用性或业务成功。
+
+新 control 必须能按既有 ExpectedComponent 投影配置并交付通用制品，不能因为没有整份部署目录而失去这项能力。
+PublicReleaseMaterials 仅携带平台签名原件：`current_catalog,catalogs`；catalogs 按原 catalog 摘要排序，项为
+`catalog_body,catalog_signature,manifests`，每份 manifest 为 `body,signature`，顺序恰与原 catalog.entries 一致。
+正文保持原规范 JSON 字符串，签名使用规范 base64url；不增加发布权威。目标使用安装时独立固定的平台公钥重新
+验签及派生投影，材料缓存可删除重建。已回报拥有的 catalog 不重复传输；完整公开制品仅在下载时通过
+`POST /device/node-setup/release` 按 `schema=3,catalog_digest,artifact_digest` 请求，核对当前 control 资格，
+完整接收并验摘要后才交付。没有邀请能力、设备凭据或私钥被放上公开网站，也不复制整个发布目录。
+
+NodeCertificateRequest 固定 `schema,network_id,genesis_digest,node_id,public_key,requests,signature`；
+每节点至多三个请求，按用途 hysteria2/member/website 排序，项为
+`purpose,object_id,generation,server_name,csr_der`，object_id 由节点及用途确定。member 使用原设备
+Ed25519 公钥和节点 CN，Hy2 和网站使用对应私钥；网站为 P-256、SAN 仅 control.loom、generation
+为实际入口代，其余 generation 为 0。请求签名域为 `loom-node-certificate-request-v3\0`。
+成员表与普通职责是批准输入，不从 CSR 自报推导：有效 control 以当前 ControlProof、职责及所选公开
+CA 签署 ApprovedNodeCertificateRequest，签名域为 `loom-approved-node-certificate-request-v3\0`。
+公开批准不携带 Invite 原签名、capability、RuntimeKey、私钥或本机路径。
+
+NodeCertificateBatch 为 `schema,network_id,genesis_digest,requests`，按节点 ID 排序且唯一。
+NodeCertificateResult 为相同网络锚与 `certificates`；项为
+`node_id,purpose,request_digest,certificate_der,issuer_der`，按节点 ID/用途排序且唯一，request_digest
+为原规范 NodeCertificateCSR 的 SHA-256。DER 使用规范无填充 base64url。返回叶必须逐项匹配原 CSR
+公钥、名称、用途及当前有效期；member 恰为 serverAuth/clientAuth，其他恰为 serverAuth。网站沿原
+.loom 根约束及精确叶验证。离线消费者使用独立网络锚和受保护 issuer 文件引用，不能自行信任请求所称
+网络或换掉已选 CA；重复输出复用原字节，异值须另行提出新的签发请求。
+
 现存可选 `ssh_target` 别名原义及缺席状态保持；其固定语法仍为 `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`，
 只用于原件验签、因果/加入证明及历史回读。当前 writer 拒绝该字段，拒绝与 ssh_connection 同时出现，
 不由旧别名生成运行连接。无连接值的人工 SSH 邀请仍不提供自动执行权限；新 Web 安装必须带完整连接。

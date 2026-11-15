@@ -1,6 +1,7 @@
 package control
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
@@ -23,7 +24,7 @@ func localWebsiteRequest(root string, node NodeConfig, projection Projection, id
 	if _, err := activeLocalMember(node, projection.Config); err != nil {
 		return WebsiteRequest{}, err
 	}
-	return readWebsiteRequest(websiteRequestDirectory(root, id, generation), localWebsiteExpectation(node, projection, id, generation))
+	return readWebsiteRequest(websiteRequestDirectory(root, id, generation), localWebsiteExpectation(node, projection, id, generation), projection.Config)
 }
 
 func localWebsiteRequests(root string, node NodeConfig, projection Projection) ([]WebsiteRequestSummary, error) {
@@ -99,9 +100,16 @@ func installWebsiteCertificate(root string, node NodeConfig, projection Projecti
 		return empty, err
 	}
 	rootDER, _ := base64.RawURLEncoding.DecodeString(trust.CertificateDER)
-	leaf, err := VerifyWebsiteCertificate(request, localWebsiteExpectation(node, projection, input.EndpointID, input.Generation), leafDER, rootDER, now)
+	csr, err := VerifyWebsiteRequestCurrent(request, localWebsiteExpectation(node, projection, input.EndpointID, input.Generation), projection.Config)
 	if err != nil {
 		return empty, err
+	}
+	leaf, err := verifyWebsiteLeaf(leafDER, rootDER, now)
+	if err != nil {
+		return empty, err
+	}
+	if !bytes.Equal(csr.RawSubjectPublicKeyInfo, leaf.RawSubjectPublicKeyInfo) {
+		return empty, errors.New("website leaf does not match the retained CSR")
 	}
 	endpoint.SPKISHA256 = endpointByteDigest(leaf.RawSubjectPublicKeyInfo)
 	endpoint.CertificateDigest = endpointByteDigest(leaf.Raw)

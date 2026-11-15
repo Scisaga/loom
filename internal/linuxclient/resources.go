@@ -26,13 +26,15 @@ import (
 	"github.com/sagernet/quic-go"
 	"github.com/sagernet/quic-go/http3"
 	"loom/internal/control"
+	"loom/internal/localconfig"
 )
 
 // ResourceInputs only locates this node's execution material. An unused entry
 // cannot create a listener or restore any permission absent from the View.
 type ResourceInputs struct {
-	Schema    int                     `json:"schema"`
-	Listeners []ResourceListenerInput `json:"listeners"`
+	Schema    int                          `json:"schema"`
+	Listeners []ResourceListenerInput      `json:"listeners"`
+	Ingress   []localconfig.IngressMapping `json:"ingress,omitempty"`
 }
 
 type ResourceListenerInput struct {
@@ -44,6 +46,20 @@ type ResourceListenerInput struct {
 }
 
 func (inputs ResourceInputs) Validate() error {
+	if inputs.Ingress != nil {
+		setup := control.NodeSetup{Ingress: inputs.Ingress}
+		for _, value := range inputs.Ingress {
+			if value.Purpose == "hysteria2" {
+				setup.Hysteria2ServerName = value.PublicHost
+			}
+			if value.Purpose == "control" {
+				setup.ControlServerName = value.PublicHost
+			}
+		}
+		if err := setup.Validate(); err != nil {
+			return err
+		}
+	}
 	if inputs.Schema != 3 || inputs.Listeners == nil {
 		return errors.New("resource execution inputs are incomplete")
 	}

@@ -37,7 +37,7 @@ func TestChromeSSHTargetEditsRequireNewInspectionAndPreserveExistingIdentity(t *
 		if r.URL.Path == "/api/control/ui/ssh/check" {
 			body, err := boundedBody(w, r)
 			var request sshCheckRequest
-			if err != nil || DecodeCanonical(body, &request, ContractDecodeLimits{MaxBytes: 20 << 10, MaxDepth: 4, MaxItems: 32}) != nil {
+			if err != nil || DecodeCanonical(body, &request, ContractDecodeLimits{MaxBytes: 64 << 10, MaxDepth: 8, MaxItems: 1024}) != nil {
 				http.Error(w, "invalid check", 400)
 				return
 			}
@@ -59,7 +59,12 @@ func TestChromeSSHTargetEditsRequireNewInspectionAndPreserveExistingIdentity(t *
 				inspection.Identity.DeviceID = ""
 				inspection.Identity.InviteMaterialID = ""
 			}
-			writeJSON(w, 200, SSHInspection{Target: request.Target, Installation: inspection})
+			result := SSHInspection{Target: request.Target, Installation: inspection}
+			if request.NodeSetup != nil {
+				check := CheckNodeSetupPorts(*request.NodeSetup, nil, nil)
+				result.NodeSetup = &check
+			}
+			writeJSON(w, 200, result)
 			return
 		}
 		if r.URL.Path == "/api/control/operations" {
@@ -71,7 +76,7 @@ func TestChromeSSHTargetEditsRequireNewInspectionAndPreserveExistingIdentity(t *
 	defer releaseLate()
 	debug := openCommandChrome(t, httpServer.URL+"/devices?new=1")
 	waitChromeEvaluation(t, debug, `!!document.querySelector('#enrollment-form [data-ssh-target]')`)
-	chromeDo(t, debug, `(()=>{const f=document.querySelector('#enrollment-form');f.elements.name.value='Demo SSH device';f.querySelector('[value=forward]').click();f.elements.ssh_host.value='192.0.2.10';f.elements.ssh_host.dispatchEvent(new Event('input',{bubbles:true}));f.querySelector('[data-ssh-check]').click();return true})()`)
+	chromeDo(t, debug, `(()=>{const f=document.querySelector('#enrollment-form');f.elements.name.value='Demo SSH device';f.elements.setup_host.value='demo-node.example';f.elements.setup_wg_ranges.value='40000-40019';f.querySelector('[value=forward]').click();f.elements.ssh_host.value='192.0.2.10';f.elements.ssh_host.dispatchEvent(new Event('input',{bubbles:true}));f.querySelector('[data-ssh-check]').click();return true})()`)
 	waitChromeEvaluation(t, debug, `!!document.querySelector('[data-ssh-trust]')`)
 	if checks.Load() != 0 {
 		t.Fatal("host key discovery authenticated before confirmation")

@@ -27,6 +27,8 @@ const usage = `loom —— 私有控制与客户端
   loom release <package-android|stage|publish|import|verify>
                                       schema 3 签名制品、全目标分发与回读
   loom config check [-env .env]        本机部署 YAML 引用与输入校验
+  loom certificates <init-root|prepare-inputs|sign-batch|verify-batch>
+                                      独立离线根准备、批量签回及公开结果核验
   loom version [-short|-json]         当前可执行文件坐标
   loom selfcheck [-q]                 二进制架构与构建自检
   loom keygen -o <目录>                显式生成新的平台签名密钥对
@@ -64,6 +66,8 @@ func runCommand(command string, args []string) error {
 	switch command {
 	case "control":
 		return cmdControl(args)
+	case "certificates":
+		return cmdCertificates(args)
 	case "client":
 		return cmdClient(args)
 	case "release":

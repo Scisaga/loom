@@ -42,9 +42,18 @@ type InstallationReadback struct {
 	AcceptedGeneration *U64                    `json:"accepted_generation,omitempty"`
 	CanInstall         bool                    `json:"can_install"`
 	ErrorCode          string                  `json:"error_code,omitempty"`
+	OccupiedUDPPorts   []int                   `json:"occupied_udp_ports,omitempty"`
+	OccupiedTCPPorts   []int                   `json:"occupied_tcp_ports,omitempty"`
 }
 
 func (value InstallationReadback) Validate() error {
+	for _, ports := range [][]int{value.OccupiedUDPPorts, value.OccupiedTCPPorts} {
+		for i, port := range ports {
+			if port < 1 || port > 65535 || i > 0 && ports[i-1] >= port {
+				return errors.New("installation port readback must be uniquely sorted")
+			}
+		}
+	}
 	if value.Platform != "linux" || value.Architecture != "amd64" && value.Architecture != "arm64" ||
 		value.Identity != nil && value.Identity.Validate() != nil ||
 		value.AcceptedGeneration != nil && *value.AcceptedGeneration == 0 ||

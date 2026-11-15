@@ -34,6 +34,10 @@ func (server *Server) enrollmentOptions(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	endpoints := []EndpointGeneration{}
+	webPort := 443
+	if entries, err := WebsiteEndpoints(projection); err == nil && len(entries) != 0 {
+		webPort = entries[0].Port
+	}
 	sshIdentity := map[string]any{"available": false, "error_code": "ssh_executor_unavailable"}
 	if server.EnrollmentSSH != nil {
 		if key, err := server.EnrollmentSSH.Identity(); err == nil {
@@ -49,7 +53,7 @@ func (server *Server) enrollmentOptions(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"schema": 3, "genesis_digest": server.Runtime.Config.GenesisID, "issuer_control_id": server.Runtime.Config.ControlID, "platforms": []enrollmentPlatformOption{
 		{ID: "android", Responsibilities: []string{"access"}}, {ID: "linux", Responsibilities: []string{"access", "control", "forward", "internet_egress"}}, {ID: "windows", Responsibilities: []string{"access"}},
-	}, "policies": policies, "endpoints": endpoints, "targets": projection.Targets, "ssh": sshIdentity, "default_dns_servers": netx.DomesticDNSResolvers()})
+	}, "policies": policies, "endpoints": endpoints, "targets": projection.Targets, "ssh": sshIdentity, "default_web_port": webPort, "default_dns_servers": netx.DomesticDNSResolvers()})
 }
 
 // Re-displaying an open Invite uses the same persisted signed Material. A
@@ -73,6 +77,31 @@ func (server *Server) inviteValue(r *http.Request) (Invite, string, error) {
 	}
 	encoded, err := EncodeInvite(bootstrap)
 	return invite, encoded, err
+}
+
+// A bound sh transaction resumes only its original identity. Its capability
+// cannot create a second claim, and initial invitation expiry is no longer a
+// reason to strand a node waiting for offline certificate return.
+func (server *Server) shellContinuation(transaction string) (string, error) {
+	bootstrap, err := server.bootstrapInvite(transaction)
+	if err != nil {
+		return "", err
+	}
+	invite := bootstrap.Material.Payload.(Invite)
+	state, err := server.Runtime.Authority.EnrollmentState(transaction)
+	if err != nil || invite.Medium != "sh" || invite.NodeSetup == nil || invite.IssuerControlID != server.Config.ControlID || state != "bound" && state != "completed" {
+		return "", errors.New("original shell installation is not resumable")
+	}
+	p := server.Runtime.Authority.Snapshot()
+	if target, ok := p.CurrentTarget("invite", transaction); !ok || target.Deleted || target.Conflicted {
+		return "", errors.New("original shell invitation is not current")
+	}
+	if state == "completed" {
+		if _, _, _, err = server.setupOwner(invite.DeviceID); err != nil {
+			return "", err
+		}
+	}
+	return EncodeInvite(bootstrap)
 }
 func (server *Server) inviteReadback(w http.ResponseWriter, r *http.Request) {
 	transactionID := r.PathValue("transaction")
@@ -106,6 +135,12 @@ func (server *Server) inviteReadback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	continued := false
+	if encoded == "" && value.Medium == "sh" {
+		if original, resumeErr := server.shellContinuation(transactionID); resumeErr == nil {
+			encoded, continued = original, true
+		}
+	}
 	id, _ := MaterialID(material)
 	command, deliveryError := "", ""
 	qrAvailable := false
@@ -123,7 +158,11 @@ func (server *Server) inviteReadback(w http.ResponseWriter, r *http.Request) {
 		}
 		// A download check may overlap completion, revocation or expiry. Do not
 		// hand out a stale command after that real transaction has closed.
-		if _, current, checkErr := server.inviteValue(r); checkErr != nil || current != encoded {
+		_, current, checkErr := server.inviteValue(r)
+		if continued {
+			current, checkErr = server.shellContinuation(transactionID)
+		}
+		if checkErr != nil || current != encoded {
 			encoded, command, deliveryError = "", "", ""
 			if latest, checkErr := server.Runtime.Authority.EnrollmentState(transactionID); checkErr == nil {
 				state = latest
@@ -131,7 +170,58 @@ func (server *Server) inviteReadback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	response := map[string]any{"schema": 3, "transaction": value, "state": state, "material_id": id, "invite": encoded, "expires_at": value.ExpiresAt, "shell_command": command, "qr_available": qrAvailable, "delivery_error": deliveryError}
+	if continued {
+		response["shell_continuation"] = true
+	}
 	response["member_enrollment"], response["identity_conflicted"] = memberEnrollment, target.Conflicted
+	if value.NodeSetup != nil {
+		var request NodeCertificateRequest
+		available := readNodeMaterial(server.Runtime.Authority.root, value.DeviceID, "request.json", &request) == nil && server.validateSetupRequest(value.DeviceID, request) == nil
+		services := map[string]string{}
+		resourceIDs := map[string]string{}
+		certificates := map[string]string{}
+		p := server.Runtime.Authority.Snapshot()
+		for _, mapping := range value.NodeSetup.Ingress {
+			services[mapping.Purpose] = "not_registered"
+		}
+		if value.NodeSetup.Website {
+			services["website"] = "not_registered"
+		}
+		for _, resource := range p.NetworkIntent.Resources {
+			if resource.OwnerNodeID == value.DeviceID && (resource.Kind == "wireguard" || resource.Kind == "hysteria2") {
+				services[resource.Kind] = "registered"
+				resourceIDs[resource.Kind] = resource.ID
+			}
+		}
+		for _, endpoint := range p.EndpointGenerations {
+			if endpoint.OwnerControlID == value.DeviceID {
+				purpose := "control"
+				if endpoint.WebsiteTrustID != "" {
+					purpose = "website"
+				}
+				services[purpose] = endpoint.State
+			}
+		}
+		if len(value.NodeSetup.Mappings("hysteria2")) != 0 {
+			certificates["hysteria2"] = "awaiting_request"
+		}
+		if len(value.NodeSetup.Mappings("control")) != 0 {
+			certificates["member"] = "awaiting_request"
+		}
+		if value.NodeSetup.Website {
+			certificates["website"] = "awaiting_request"
+		}
+		if available {
+			for _, csr := range request.Requests {
+				certificates[csr.Purpose] = "awaiting_signing"
+				var signed NodeCertificate
+				if readNodeMaterial(server.Runtime.Authority.root, value.DeviceID, NodeCSRHash(csr)[7:]+".json", &signed) == nil && VerifyNodeCertificate(signed, request, csr, server.now()) == nil {
+					certificates[csr.Purpose] = "signed"
+				}
+			}
+		}
+		response["node_setup"] = map[string]any{"requests_available": available, "services": services, "resource_ids": resourceIDs, "certificates": certificates}
+	}
 	if value.Medium == "ssh" {
 		response["ssh_execution"] = server.sshObservation(value.ID, value.SSHConnection)
 		_, _, err := server.sshInvite(value.ID)

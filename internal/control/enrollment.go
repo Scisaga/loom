@@ -77,6 +77,7 @@ type Invite struct {
 	Medium           string             `json:"medium"`
 	SSHTarget        string             `json:"ssh_target,omitempty"`
 	SSHConnection    *SSHConnection     `json:"ssh_connection,omitempty"`
+	NodeSetup        *NodeSetup         `json:"node_setup,omitempty"`
 	Endpoint         EndpointGeneration `json:"endpoint"`
 	ExpiresAt        int64              `json:"expires_at"`
 }
@@ -120,6 +121,9 @@ func validatePlatform(value string) bool {
 }
 
 func (invite Invite) Validate() error {
+	if invite.NodeSetup != nil && (invite.Medium == "qr" || invite.NodeSetup.ValidateRoles(invite.Responsibilities) != nil) {
+		return errors.New("node setup does not match the invitation responsibilities")
+	}
 	if invite.SSHConnection != nil && (invite.Medium != "ssh" || invite.SSHTarget != "" || invite.SSHConnection.Validate() != nil) {
 		return errors.New("SSH connection is invalid or differs from the signed medium")
 	}

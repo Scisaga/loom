@@ -32,7 +32,7 @@ func ownedWebsiteDirectory(path string) error {
 	return nil
 }
 
-func readWebsiteRequest(directory string, expected WebsiteRequestExpectation) (WebsiteRequest, error) {
+func readWebsiteRequest(directory string, expected WebsiteRequestExpectation, current ...ControlConfig) (WebsiteRequest, error) {
 	var request WebsiteRequest
 	if err := ownedWebsiteDirectory(directory); err != nil {
 		return request, err
@@ -54,7 +54,12 @@ func readWebsiteRequest(directory string, expected WebsiteRequestExpectation) (W
 	if err := DecodeCanonical(body, &request, ContractDecodeLimits{MaxBytes: 8 << 20, MaxDepth: 128, MaxItems: 1 << 20}); err != nil {
 		return request, err
 	}
-	csr, err := VerifyWebsiteRequest(request, expected)
+	var csr *x509.CertificateRequest
+	if len(current) == 1 {
+		csr, err = VerifyWebsiteRequestCurrent(request, expected, current[0])
+	} else {
+		csr, err = VerifyWebsiteRequest(request, expected)
+	}
 	if err != nil {
 		return request, err
 	}
@@ -88,7 +93,7 @@ func verifyLocalWebsiteRequest(root string, projection Projection, endpoint Endp
 	}
 	expected := WebsiteRequestExpectation{node.NetworkID, node.GenesisID, projection.ControlConfigID,
 		node.ControlID, node.NodeID, endpoint.ID, endpoint.Generation}
-	request, err := readWebsiteRequest(directory, expected)
+	request, err := readWebsiteRequest(directory, expected, projection.Config)
 	if err != nil {
 		return err
 	}
@@ -96,7 +101,7 @@ func verifyLocalWebsiteRequest(root string, projection Projection, endpoint Endp
 	if err != nil {
 		return err
 	}
-	csr, err := VerifyWebsiteRequest(request, expected)
+	csr, err := VerifyWebsiteRequestCurrent(request, expected, projection.Config)
 	if err != nil {
 		return err
 	}
@@ -149,7 +154,7 @@ func PrepareWebsiteRequest(root, endpointID string, generation U64) (WebsiteRequ
 		return empty, err
 	}
 	if _, err := os.Lstat(directory); err == nil {
-		return readWebsiteRequest(directory, expected)
+		return readWebsiteRequest(directory, expected, authority.projection.Config)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return empty, err
 	}
@@ -223,4 +228,21 @@ func PrepareWebsiteRequest(root, endpointID string, generation U64) (WebsiteRequ
 		return empty, err
 	}
 	return readWebsiteRequest(directory, expected)
+}
+
+// WebsiteKeyReference is used only by the local installer after the original
+// request and current membership have been verified. It never enters Web wire.
+func WebsiteKeyReference(root, id string, generation U64) (string, error) {
+	node, err := LoadNodeConfig(root)
+	if err != nil {
+		return "", err
+	}
+	authority, err := OpenAuthority(root)
+	if err != nil {
+		return "", err
+	}
+	if _, err = localWebsiteRequest(root, node, authority.Snapshot(), id, generation); err != nil {
+		return "", err
+	}
+	return filepath.Join(websiteRequestDirectory(root, id, generation), "key.pem"), nil
 }

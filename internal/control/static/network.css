@@ -1013,6 +1013,19 @@ button .request-spinner {width:15px;height:15px;margin-right:8px;border-color:rg
 .topology-direction-button[aria-pressed=true] {font-weight:700;text-decoration:underline;text-underline-offset:4px}
 .topology-direction-button:focus-visible {outline:2px solid var(--route);outline-offset:4px}
 .topology-direction .badge {padding:2px 10px}
+.node-setup-fields {margin:28px 0 36px}
+.node-setup-fields fieldset {border:0;border-top:1px solid var(--line);padding:22px 0 0;margin:24px 0}
+.node-setup-fields legend {font-size:16px;font-weight:600;padding:0 12px 0 0}
+.node-setup-fields small,.node-certificate-delivery small {display:block;color:var(--dim);line-height:1.6;margin:7px 0}
+.node-setup-grid {display:grid;grid-template-columns:minmax(150px,1fr) minmax(0,2fr);gap:18px}
+.node-setup-fields .choice {margin:12px 0}
+.node-setup-mapping {padding-top:14px;border-top:1px solid var(--line)}
+.node-setup-mapping summary {cursor:pointer;margin-bottom:16px}
+.node-certificate-delivery {border-top:1px solid var(--line);padding-top:20px;margin-top:24px}
+.node-certificate-delivery form {margin:16px 0;display:grid;gap:12px}
+.node-certificate-delivery form label {display:grid;gap:8px}
+.node-certificate-delivery input[type=file] {max-width:100%}
+@media(max-width:600px) {.node-setup-grid {grid-template-columns:1fr;gap:0}}
 .topology-direction .direction-metrics {grid-template-columns:1fr 1fr;margin:12px 0 8px}
 .topology-direction .direction-metrics b {font-size:24px}
 .topology-direction [data-link-sample-time] {font-size:12px;line-height:1.5}

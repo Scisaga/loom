@@ -139,6 +139,13 @@ Hy2 资源由节点的受保护本机证书、私钥与连接凭据引用执行�
 
 Linux WG 与 Hy2 执行以 `loom client run -resource-inputs <file>` 定位同一份 owner-only 规范
 schema 3 本机输入：`{"schema":3,"listeners":[...]}`，listeners 按 resource_id 排序。
+按职责安装的新节点可带 `ingress`，复用上文完整映射值及验证边界，保存 WG 可用范围和 Hy2/control
+实际映射；该值是本机执行输入，不是另一份节点职责或资源权威。未带字段的既存规范字节保持。
+原 Invite 的 node_setup 只提供初次输入；重试核对当前本机输入及签名后继，不用初始值覆盖现行配置。
+新节点经已固定的直接 SSH 管理身份读取映射并消费原 WG 恢复算法，不要求写入部署 YAML 或别名清单。
+控制服务的静态 unit 在验签安装中准备，证书签回后才启动；运行中的客户端保留原文件系统只读沙箱。
+新 control 的发布读取使用本机安装时固定的平台公钥、认证通道交付的公开签名原件和可删除缓存；完整
+公开制品按需验签名摘要下载，不新增发布者、业务状态或部署节点清单。
 WG 项恰为 `resource_id,listen_port`，本机 UDP 端口为 1～65535 的整数；不得含 listen 或 TLS 引用。
 Hy2 项仍为 `resource_id,listen,certificate_file,key_file`，listen 为规范 IP:port，TLS 文件引用为规范绝对路径；
 不得含 WG 的 listen_port。类型与 owner 只从认证 View 取得，本机不另存 kind、角色或授权。

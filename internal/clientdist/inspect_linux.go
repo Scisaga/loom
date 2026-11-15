@@ -17,6 +17,15 @@ import (
 // a failed first install even when neither current nor the normal CLI exists.
 func InspectInstallation(ctx context.Context, options InstallOptions) (control.InstallationReadback, error) {
 	value := control.InstallationReadback{Platform: "linux", Architecture: runtime.GOARCH}
+	var occupancyErr error
+	value.OccupiedUDPPorts, occupancyErr = occupiedPorts("udp")
+	if occupancyErr != nil {
+		return value, occupancyErr
+	}
+	value.OccupiedTCPPorts, occupancyErr = occupiedPorts("tcp")
+	if occupancyErr != nil {
+		return value, occupancyErr
+	}
 	if !options.Inspect || options.validate() != nil {
 		return value, errors.New("invalid read-only installation inputs")
 	}

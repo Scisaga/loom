@@ -2,6 +2,7 @@ package control
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
 	"os"
@@ -49,6 +50,24 @@ func TestWebsiteRequestIdentityRetryAndOfflineVerification(t *testing.T) {
 	afterBody, _ := os.ReadFile(filepath.Join(directory, "request.json"))
 	if !bytes.Equal(key, afterKey) || !bytes.Equal(body, afterBody) {
 		t.Fatal("retry changed original request or leaf key")
+	}
+	// The signing round may outlive an unrelated admission. Current membership
+	// qualifies the same original key; it does not rewrite the old signed CSR.
+	current := before.Config
+	extra := base64.RawURLEncoding.EncodeToString(testKey(t).Public().(ed25519.PublicKey))
+	current.Members = append(append([]Member{}, current.Members...), Member{ControlID: "demo-extra", NodeID: "demo-extra", PublicKey: extra})
+	latest := expected
+	latest.ControlConfigID, err = ConfigID(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = VerifyWebsiteRequestCurrent(request, latest, current); err != nil {
+		t.Fatal("unrelated member invalidated the retained CSR", err)
+	}
+	current.Members = current.Members[1:]
+	latest.ControlConfigID, _ = ConfigID(current)
+	if _, err = VerifyWebsiteRequestCurrent(request, latest, current); err == nil {
+		t.Fatal("removed member kept website signing permission")
 	}
 	reopened, err := OpenAuthority(root)
 	if err != nil || !reflect.DeepEqual(before, reopened.Snapshot()) {

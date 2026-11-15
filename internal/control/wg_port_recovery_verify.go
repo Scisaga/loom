@@ -279,7 +279,7 @@ func (server *Server) wgPortRecoveryCurrent(ctx context.Context, p Projection, r
 	if !wgPortRecoveryListener(latest[resource.OwnerNodeID], resource) {
 		return false, nil
 	}
-	if executor, ok := server.SSH.(WGPortRecoveryExecutor); ok {
+	if executor := server.wgRecoveryExecutor(); executor != nil {
 		nodes, _, err := executor.WGPortMappings()
 		if err != nil {
 			return false, err

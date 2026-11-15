@@ -293,3 +293,62 @@ runtime 重启会从同一 schema 3 身份、逐键已见前沿、不可回退 l
 
 已认证的新 View 先按同一原子保存规则接受，再应用运行配置；应用失败不恢复旧授权。
 旧运行部分必须能证明仍符合当前已接受的 View，否则停止相关流量并保留修复配置的认证入口。
+
+## 按职责安装与离线证书批次
+
+在 Add device 选择职责后填写“控制服务入口”和“业务传输入口”。纯 access 仍使用二维码；服务器职责
+使用 SSH 或 sh，二者消费同一个签名 node_setup 意图。SSH 登录地址与业务可达地址分别核对，不能把
+SSH 连接参数当成 NAT 映射。高级映射只填写操作者已经提供的外部/本机对应关系。
+
+WG 输入可用 UDP 范围，允许 `40000-40019,40100`；初次选择可用的最小公开端口，本机对应端口必须
+可绑定，并避开 Hy2。其余端口保留在受保护 resource-inputs.json 的 ingress 中，由原 WG 恢复算法
+消费。Hy2 默认 UDP 443，可修改；control 的 TCP 网站端口使用网络现值，无现值时为 443。TCP 与
+UDP 可以同号。control.loom 固定，不要求每个节点拥有公网域名。只有 WG 的节点不需要 TLS 签回。
+
+SSH 先核对主机指纹、control 公钥登录、权限、既有设备身份和端口，再签发一次原邀请。sh 使用页面
+给出的完整安装块。安装在目标生成并保留设备身份；control 加入仍等待现有成员正式多数证书。随后
+目标准备全部 CSR，结束 SSH 任务并保持认证连接；等待离线签署不占用长 SSH 会话。
+
+原事务页下载公开请求包。包中只有 CSR、节点绑定和成员批准，不能携带邀请能力、RuntimeKey 或私钥。
+离线环境使用独立核对的网络 ID、genesis 摘要，以及各用途的 CA 文件引用，不能从请求包自选信任锚。
+首次没有合格网站根时，在离线介质准备专用根；以下均为示例路径：
+
+```bash
+loom certificates init-root -purpose website -directory /media/demo-offline/website
+loom certificates prepare-inputs \
+  -network-id demo-network \
+  -genesis-digest sha256:1111111111111111111111111111111111111111111111111111111111111111 \
+  -member-ca /media/demo-offline/member/root.crt \
+  -member-key /media/demo-offline/member/root.key \
+  -hysteria2-ca /media/demo-offline/transport/root.crt \
+  -hysteria2-key /media/demo-offline/transport/root.key \
+  -website-ca /media/demo-offline/website/root.crt \
+  -website-key /media/demo-offline/website/root.key \
+  -o /media/demo-offline/issuers.json
+loom certificates sign-batch \
+  -requests /media/demo-offline/requests.json \
+  -issuers /media/demo-offline/issuers.json \
+  -o /media/demo-offline/certificates.json
+loom certificates verify-batch \
+  -requests /media/demo-offline/requests.json \
+  -issuers /media/demo-offline/issuers.json \
+  -o /media/demo-offline/certificates.json
+```
+
+member 与 Hy2 可按网络已选信任根引用同一个签发者，也可分别引用。网站根必须满足既有 .loom 名称
+约束。签发密钥留在离线介质，只返回 certificates.json；在原事务页导入后，目标自动核对当前资格、
+CSR 公钥、名称、用途、信任链和有效期，再登记资源、启用服务并签报。网站根公开证书会通过正式事实
+导入，管理员从 Administration 导出并在浏览器完成一次信任安装；保留既有管理员证书和 SSH 调试入口。
+
+多节点请求可以先运行 `loom certificates merge-requests -o /media/demo-offline/requests.json
+/media/demo-offline/demo-a.json /media/demo-offline/demo-b.json`，再一次签回。相同结果重复导入复用原件；
+同一 CSR 的异值结果拒绝。重启、断线或邀请初始期限结束后，已绑定节点仍使用原身份继续；撤权或冲突停止。
+
+后续续签在目标运行 `sudo loom client node-setup renew`，也可用 `-purpose member`、`-purpose hysteria2`
+或 `-purpose website` 选择用途。命令准备新 CSR 后仍从原事务导出和签回；已有待签请求时不重建。
+成员身份密钥保留，旧公开证书按 CSR 摘要保持不可变，新输入与控制入口代只沿正式路径前向切换。
+替换了安装器所管理的 TLS 输入后，自动续签会拒绝覆盖，由当前合法配置的操作者继续管理。
+
+页面分别回读加入、待签证书、入口发布、当前签名运行报告和实测链路；serving、监听端口或进程启动
+都不能代替实际 WG/Hy2 业务和 control.loom 管理认证。节点仍使用原安装更新机制，新 control 通过
+原设备认证通道取得平台签名公开原件并独立验签，不复制整个部署目录，不引入在线 CA、ACME 或 DNS provider。

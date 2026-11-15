@@ -74,6 +74,23 @@ func TestControlMemberRunsFromTLSClaimAndOriginalFacts(t *testing.T) {
 	peer, _, _ := testTransportIdentity(t, parent, invite.DeviceID, 90, key, f.ca, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth})
 	browser, _, _ := testTransportIdentity(t, parent, "demo-member-browser", 91, testKey(t), f.ca, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
 	config := NodeConfig{Schema: 3, NetworkID: a.Config.NetworkID, ControlID: invite.DeviceID, NodeID: invite.DeviceID, GenesisID: a.Config.GenesisID, SigningKeyFile: peer.KeyFile, PeerTLS: &peer, BrowserTLS: &browser}
+	// A proved member must prepare all public CSRs before its one offline
+	// signing round. Unavailable TLS cannot require a second admission identity.
+	pendingConfig := config
+	pendingConfig.PeerTLS = nil
+	pendingConfig.BrowserTLS = nil
+	pendingRoot := filepath.Join(parent, "pending-authority")
+	if _, err = InitializeMemberAuthority(pendingRoot, pendingConfig, view.ControlProof, originals); err != nil {
+		t.Fatal("certified identity could not initialize before TLS signing", err)
+	}
+	request, err := PrepareWebsiteRequest(pendingRoot, SetupObjectID(invite.DeviceID, "website"), 1)
+	if err != nil || request.NodeID != invite.DeviceID {
+		t.Fatal("member could not prepare its original website CSR before TLS", err)
+	}
+	requestAgain, err := PrepareWebsiteRequest(pendingRoot, request.EndpointID, request.Generation)
+	if err != nil || requestAgain.CSRDER != request.CSRDER {
+		t.Fatal("pending TLS retry changed the original website key", err)
+	}
 	root := filepath.Join(parent, "authority")
 	if _, err = InitializeMemberAuthority(root, config, view.ControlProof, nil); err == nil {
 		t.Fatal("new member initialized without original claim facts")

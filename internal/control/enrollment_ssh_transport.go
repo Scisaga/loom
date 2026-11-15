@@ -236,7 +236,7 @@ func (out *sshBoundedOutput) Write(body []byte) (int, error) {
 	return out.body.Write(body)
 }
 
-const enrollmentSSHShell = `if [ "$(id -u)" -eq 0 ]; then exec sh -s; else exec sudo -n sh -s; fi`
+const enrollmentSSHShell = `if [ "$(id -u)" -eq 0 ]; then exec sh -s; else exec sudo -n sh -c 'SSH_CONNECTION=$1; export SSH_CONNECTION; exec sh -s' loom-install "${SSH_CONNECTION-}"; fi`
 
 func (executor *enrollmentSSH) Run(ctx context.Context, target SSHConnection, script string) ([]byte, error) {
 	if err := target.Validate(); err != nil {

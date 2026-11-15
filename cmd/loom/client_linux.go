@@ -18,6 +18,7 @@ import (
 	"loom/internal/control"
 	"loom/internal/deviceclient"
 	"loom/internal/linuxclient"
+	"loom/internal/nodesetup"
 )
 
 const (
@@ -74,6 +75,46 @@ func cmdClientRun(args []string) error {
 	reload := make(chan os.Signal, 1)
 	signal.Notify(reload, syscall.SIGHUP)
 	defer signal.Stop(reload)
+	store, err := deviceclient.Load(*state)
+	if err != nil {
+		return err
+	}
+	if store.LKG() != nil && store.Invite().Material.Payload.(control.Invite).NodeSetup != nil {
+		*resources = nodesetup.InputPath(*state, *resources)
+		binary, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		if _, err = nodesetup.Reconcile(ctx, *state, *resources, binary); err != nil {
+			fmt.Fprintf(os.Stderr, "Node setup is pending: %v\n", err)
+		}
+		setupDone := make(chan struct{})
+		defer func() { stop(); <-setupDone }()
+		go func() {
+			defer close(setupDone)
+			timer := time.NewTicker(15 * time.Second)
+			defer timer.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-timer.C:
+					attempt, cancel := context.WithTimeout(ctx, 45*time.Second)
+					changed, err := nodesetup.Reconcile(attempt, *state, *resources, binary)
+					cancel()
+					if err != nil {
+						fmt.Fprintf(os.Stderr, "Node setup remains unverified: %v\n", err)
+					}
+					if changed {
+						select {
+						case reload <- syscall.SIGHUP:
+						default:
+						}
+					}
+				}
+			}
+		}()
+	}
 	return linuxclient.Run(ctx, linuxclient.Options{DeviceState: *state, LocalState: *local, Status: *status,
 		Config: *config, SingBox: *singBox, Capture: *capture, ResourceInputs: *resources, WireGuardPrivateKey: *wgKey, Reload: reload, TraceProbes: *traceProbes, Log: os.Stderr})
 }
@@ -97,6 +138,52 @@ func cmdClientPreflight(args []string) error {
 	}
 	fmt.Println("Linux certified LKG and sing-box preflight passed")
 	return nil
+}
+
+func cmdClientNodeSetup(args []string) error {
+	if len(args) > 0 && args[0] == "renew" {
+		fs := flag.NewFlagSet("client node-setup renew", flag.ContinueOnError)
+		state := fs.String("state", defaultDeviceState, "已加入的设备身份")
+		resources := fs.String("resource-inputs", "", "当前受保护本机输入")
+		purpose := fs.String("purpose", "", "可选用途：member、hysteria2 或 website；默认全部")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New("renew does not accept positional arguments")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		purposes := []string{}
+		if *purpose != "" {
+			purposes = append(purposes, *purpose)
+		}
+		if err := nodesetup.Renew(ctx, *state, *resources, purposes); err != nil {
+			return err
+		}
+		binary, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		if _, err = nodesetup.Reconcile(ctx, *state, *resources, binary); err != nil {
+			return err
+		}
+		fmt.Println("Public certificate requests prepared; export and return the offline batch through the original transaction.")
+		return nil
+	}
+	if len(args) != 1 || args[0] != "inspect" {
+		return errors.New("用法: loom client node-setup <inspect|renew>")
+	}
+	value, err := nodesetup.Inspect(defaultDeviceState, "")
+	if err != nil {
+		return err
+	}
+	body, err := control.CanonicalEncode(value)
+	if err != nil {
+		return err
+	}
+	_, err = os.Stdout.Write(append(body, '\n'))
+	return err
 }
 
 func cmdClientCleanup(args []string) error {

@@ -107,6 +107,16 @@ func loadEndpointInputs(root string, endpoint EndpointGeneration) (EndpointLocal
 	err = DecodeCanonical(body, &inputs, ContractDecodeLimits{MaxBytes: 1 << 20, MaxDepth: 8, MaxItems: 32})
 	return inputs, err
 }
+
+// ReadEndpointInputs locates an existing owner's protected execution inputs.
+// It does not create an endpoint or attest its reachability.
+func ReadEndpointInputs(root string, endpoint EndpointGeneration) (EndpointLocalInputs, error) {
+	config, err := LoadNodeConfig(root)
+	if err != nil || config.ControlID != endpoint.OwnerControlID {
+		return EndpointLocalInputs{}, errors.New("endpoint input owner differs")
+	}
+	return loadEndpointInputs(root, endpoint)
+}
 func endpointByteDigest(value []byte) string {
 	sum := sha256.Sum256(value)
 	return "sha256:" + hex.EncodeToString(sum[:])
@@ -763,15 +773,19 @@ func tunnelProofBytes(hello TunnelHello, challenge tunnelChallenge) ([]byte, err
 	return append([]byte(tunnelProofDomain), body...), nil
 }
 func (runtime *EndpointRuntime) Ready(endpoint EndpointGeneration) bool {
-	runtime.mu.RLock()
-	ready := runtime.ready[endpointKey(endpoint.ID, endpoint.Generation)]
-	runtime.mu.RUnlock()
-	if !ready {
+	if !runtime.locallyReady(endpoint) {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	return ProbeEndpoint(ctx, endpoint) == nil
+}
+
+func (runtime *EndpointRuntime) locallyReady(endpoint EndpointGeneration) bool {
+	runtime.mu.RLock()
+	ready := runtime.ready[endpointKey(endpoint.ID, endpoint.Generation)]
+	runtime.mu.RUnlock()
+	return ready
 }
 func (runtime *EndpointRuntime) ExpiresAt(endpoint EndpointGeneration) (time.Time, error) {
 	inputs, err := loadEndpointInputs(runtime.authority.root, endpoint)

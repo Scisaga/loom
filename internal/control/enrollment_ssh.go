@@ -29,6 +29,7 @@ type SSHTargetReadback struct {
 type SSHInspection struct {
 	Target       SSHConnection        `json:"target"`
 	Installation InstallationReadback `json:"installation"`
+	NodeSetup    *NodeSetupCheck      `json:"node_setup,omitempty"`
 }
 
 // SSHExecution is disposable process observation, keyed by the existing Invite.
@@ -44,9 +45,13 @@ type SSHExecution struct {
 type sshCheckRequest struct {
 	Target           SSHConnection `json:"target"`
 	Responsibilities []string      `json:"responsibilities"`
+	NodeSetup        *NodeSetup    `json:"node_setup,omitempty"`
 }
 
 func (request sshCheckRequest) Validate() error {
+	if request.NodeSetup != nil && request.NodeSetup.ValidateRoles(request.Responsibilities) != nil {
+		return errors.New("node setup does not match the selected responsibilities")
+	}
 	if request.Target.Validate() != nil || len(request.Responsibilities) == 0 || validateResponsibilities(request.Responsibilities, true) != nil || len(request.Responsibilities) == 1 && request.Responsibilities[0] == "access" {
 		return errors.New("SSH requires a verified connection and server responsibilities")
 	}
@@ -68,7 +73,7 @@ func (server *Server) inspectSSHTarget(ctx context.Context, target SSHConnection
 		return result, err
 	}
 	// The inspector emits exactly one canonical value and a final newline.
-	if len(body) == 0 || body[len(body)-1] != '\n' || DecodeCanonical(bytes.TrimSuffix(body, []byte{'\n'}), &result.Installation, ContractDecodeLimits{MaxBytes: 64 << 10, MaxDepth: 8, MaxItems: 128}) != nil {
+	if len(body) == 0 || body[len(body)-1] != '\n' || DecodeCanonical(bytes.TrimSuffix(body, []byte{'\n'}), &result.Installation, ContractDecodeLimits{MaxBytes: 256 << 10, MaxDepth: 8, MaxItems: 32768}) != nil {
 		return result, errors.New("target_inspection_invalid")
 	}
 	return result, nil
@@ -102,7 +107,7 @@ func (server *Server) sshPreflight(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := boundedBody(w, r)
 	var request sshCheckRequest
-	if err != nil || DecodeCanonical(body, &request, ContractDecodeLimits{MaxBytes: 20 << 10, MaxDepth: 4, MaxItems: 32}) != nil {
+	if err != nil || DecodeCanonical(body, &request, ContractDecodeLimits{MaxBytes: 64 << 10, MaxDepth: 8, MaxItems: 1024}) != nil {
 		http.Error(w, "invalid SSH target check", http.StatusBadRequest)
 		return
 	}
@@ -110,6 +115,10 @@ func (server *Server) sshPreflight(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, sshErrorCode(err), http.StatusUnprocessableEntity)
 		return
+	}
+	if request.NodeSetup != nil {
+		check := CheckNodeSetupPorts(*request.NodeSetup, result.Installation.OccupiedUDPPorts, result.Installation.OccupiedTCPPorts)
+		result.NodeSetup = &check
 	}
 	writeJSON(w, http.StatusOK, result)
 }
@@ -257,7 +266,7 @@ func (server *Server) startSSHInstallation(transaction string) (SSHExecution, er
 	if server.EnrollmentSSH == nil || server.sshContext == nil || server.sshContext.Err() != nil {
 		return SSHExecution{}, errors.New("ssh_executor_unavailable")
 	}
-	if previous, ok := server.sshExecutions[transaction]; ok && (previous.State == "running" || previous.State == "succeeded") {
+	if previous, ok := server.sshExecutions[transaction]; ok && previous.State == "running" {
 		return previous, nil
 	}
 	for _, current := range server.sshExecutions {

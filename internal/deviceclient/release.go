@@ -49,15 +49,35 @@ func DownloadReleaseTo(ctx context.Context, store IdentityStore, request control
 }
 
 func downloadReleaseTo(ctx context.Context, store IdentityStore, request control.DeviceReleaseDownload, size int64, workspace string, destination io.Writer, headerTimeout, idleTimeout time.Duration) (resultErr error) {
-	if destination == nil || request.Validate() != nil || size <= 0 || size > 256<<20 || !validStatePath(workspace) {
+	if request.Validate() != nil {
+		return errors.New("release download bounds are invalid")
+	}
+	return downloadDeviceMaterialTo(ctx, store, request, "/device/release/download", request.ArtifactDigest, request.ViewDigest, "", size, workspace, destination, headerTimeout, idleTimeout)
+}
+
+func downloadDeviceMaterialTo(ctx context.Context, store IdentityStore, request any, route, artifactDigest, viewDigest, issuer string, size int64, workspace string, destination io.Writer, headerTimeout, idleTimeout time.Duration) (resultErr error) {
+	if destination == nil || control.ValidateDigest(artifactDigest) != nil || size <= 0 || size > 256<<20 || !validStatePath(workspace) {
 		return errors.New("release download bounds are invalid")
 	}
 	if headerTimeout <= 0 || idleTimeout <= 0 {
 		return errors.New("release download I/O deadlines are invalid")
 	}
 	lkg := store.LKG()
-	if lkg == nil || lkg.ViewDigest != request.ViewDigest {
+	if lkg == nil || lkg.ViewDigest != viewDigest {
 		return errors.New("release download is not bound to accepted configuration")
+	}
+	endpoints := servingDeviceEndpoints(lkg)
+	if issuer != "" {
+		filtered := []control.EndpointGeneration{}
+		for _, endpoint := range endpoints {
+			if endpoint.OwnerControlID == issuer {
+				filtered = append(filtered, endpoint)
+			}
+		}
+		endpoints = filtered
+	}
+	if len(endpoints) == 0 {
+		return errors.New("no serving material source")
 	}
 	// The updater supplies its existing protected disk workspace. OS temporary
 	// roots may be tmpfs and must not turn the bounded file into resident memory.
@@ -83,7 +103,7 @@ func downloadReleaseTo(ctx context.Context, store IdentityStore, request control
 	// live slow bodies must not prevent later accepted endpoints being tried.
 	var candidateTimeout time.Duration
 	if deadline, ok := ctx.Deadline(); ok {
-		waves := (len(servingDeviceEndpoints(lkg)) + 1) / 2
+		waves := (len(endpoints) + 1) / 2
 		if waves > 0 {
 			candidateTimeout = time.Until(deadline) / time.Duration(waves)
 			if candidateTimeout <= 0 {
@@ -91,7 +111,7 @@ func downloadReleaseTo(ctx context.Context, store IdentityStore, request control
 			}
 		}
 	}
-	staged, err := requestDevice(ctx, store, lkg, 2, candidateTimeout, func(attempt context.Context, connection net.Conn) (_ *os.File, candidateErr error) {
+	staged, err := requestDeviceEndpoints(withCertifiedDNS(ctx, lkg.View.DNSServers), endpoints, lkg.View.DeviceID, store.PrivateKey(), 2, candidateTimeout, control.DialEndpoint, func(attempt context.Context, connection net.Conn) (_ *os.File, candidateErr error) {
 		candidate, err := os.CreateTemp(workspace, "download-")
 		if err != nil {
 			return nil, err
@@ -102,7 +122,7 @@ func downloadReleaseTo(ctx context.Context, store IdentityStore, request control
 				candidateErr = errors.Join(candidateErr, candidate.Close(), os.Remove(candidate.Name()))
 			}
 		}()
-		httpRequest, err := http.NewRequestWithContext(attempt, http.MethodPost, "http://loom.private/device/release/download", bytes.NewReader(body))
+		httpRequest, err := http.NewRequestWithContext(attempt, http.MethodPost, "http://loom.private"+route, bytes.NewReader(body))
 		if err != nil {
 			return nil, err
 		}
@@ -126,10 +146,10 @@ func downloadReleaseTo(ctx context.Context, store IdentityStore, request control
 		if err := copyReleaseBody(attempt, response, size, io.MultiWriter(candidate, hash)); err != nil {
 			return nil, err
 		}
-		if "sha256:"+hex.EncodeToString(hash.Sum(nil)) != request.ArtifactDigest {
+		if "sha256:"+hex.EncodeToString(hash.Sum(nil)) != artifactDigest {
 			return nil, errors.New("release body differs from signed digest")
 		}
-		if current := store.LKG(); current == nil || current.ViewDigest != request.ViewDigest {
+		if current := store.LKG(); current == nil || current.ViewDigest != viewDigest {
 			return nil, errors.New("device View changed during release download")
 		}
 		completedMu.Lock()

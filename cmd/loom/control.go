@@ -13,6 +13,7 @@ import (
 	"loom/internal/clientrelease"
 	"loom/internal/control"
 	"loom/internal/deployhost"
+	"loom/internal/deviceclient"
 	"loom/internal/localconfig"
 	"net"
 	"net/http"
@@ -233,6 +234,7 @@ func cmdControlServe(args []string) (retErr error) {
 	socket := fs.String("admin-socket", "", "本机管理 Unix socket；默认由 state-dir 派生")
 	releaseRoot := fs.String("release-root", "", "独立签名 release store 的本机只读目录")
 	releaseKey := fs.String("release-pubkey", "", "带外安装的发布验签公钥；不从 catalog 取得")
+	nodeState := fs.String("device-state", "", "按职责安装 control 的既有设备身份；复用认证通道读取公开签名制品")
 	deploymentEnv := fs.String("deployment-env", "", "可选 SSH 执行器的既有 .env 引用；严格加载同一部署 YAML")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -249,8 +251,8 @@ func cmdControlServe(args []string) (retErr error) {
 			return err
 		}
 	}
-	if (*releaseRoot == "") != (*releaseKey == "") {
-		return errors.New("release-root 与 release-pubkey 必须同时指定")
+	if *releaseRoot != "" && *releaseKey == "" || *releaseKey != "" && *releaseRoot == "" && *nodeState == "" || *nodeState != "" && (*releaseKey == "" || *releaseRoot != "") {
+		return errors.New("release trust requires exactly one explicit store or joined-node source")
 	}
 	if *releaseRoot != "" {
 		key, err := control.ReadReleasePublicKey(*releaseKey)
@@ -286,6 +288,21 @@ func cmdControlServe(args []string) (retErr error) {
 		defer func() { retErr = errors.Join(retErr, channel.Close()) }()
 	}
 	defer func() { retErr = errors.Join(retErr, runtime.Close()) }()
+	if *nodeState != "" {
+		store, e := deviceclient.Load(*nodeState)
+		member, memberErr := runtime.Config.Member()
+		if e != nil || memberErr != nil || store.LKG() == nil || store.LKG().NetworkID != runtime.Config.NetworkID || store.LKG().GenesisDigest != runtime.Config.GenesisID || store.LKG().View.DeviceID != runtime.Config.NodeID || store.PublicKey() != member.PublicKey {
+			return errors.New("control public release source differs from its joined identity")
+		}
+		key, e := control.ReadReleasePublicKey(*releaseKey)
+		if e != nil {
+			return e
+		}
+		releases, e = clientrelease.NewNodeSource(*nodeState, key)
+		if e != nil {
+			return e
+		}
+	}
 	admin := *socket
 	if admin == "" {
 		admin = filepath.Join(*root, "admin.sock")

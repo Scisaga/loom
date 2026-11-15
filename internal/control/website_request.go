@@ -111,3 +111,25 @@ func VerifyWebsiteRequest(request WebsiteRequest, expected WebsiteRequestExpecta
 	}
 	return request.csr()
 }
+
+// VerifyWebsiteRequestCurrent retains the original signed handoff while
+// checking that the same key still belongs to the independently current table.
+// An unrelated member change does not invalidate a retained leaf key or CSR.
+func VerifyWebsiteRequestCurrent(request WebsiteRequest, expected WebsiteRequestExpectation, current ControlConfig) (*x509.CertificateRequest, error) {
+	currentID, err := ConfigID(current)
+	if err != nil || currentID != expected.ControlConfigID {
+		return nil, errors.New("independent current member configuration differs")
+	}
+	previous, err := VerifyControlProof(request.ControlProof, expected.NetworkID, expected.GenesisDigest)
+	if err != nil {
+		return nil, err
+	}
+	old, ok := proofMember(previous, expected.ControlID)
+	next, active := proofMember(current, expected.ControlID)
+	if !ok || !active || old.NodeID != next.NodeID || old.PublicKey != next.PublicKey {
+		return nil, errors.New("website CSR member was removed or its identity changed")
+	}
+	oldID, _ := ConfigID(previous)
+	expected.ControlConfigID = oldID
+	return VerifyWebsiteRequest(request, expected)
+}

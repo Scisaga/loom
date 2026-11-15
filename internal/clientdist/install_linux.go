@@ -21,6 +21,7 @@ import (
 	"loom/internal/control"
 	"loom/internal/deviceclient"
 	"loom/internal/linuxclient"
+	"loom/internal/nodesetup"
 )
 
 const installRoot = "/usr/local/lib/loom-client"
@@ -531,6 +532,22 @@ func install(ctx context.Context, options InstallOptions, captured *VerifiedDire
 	if lkg == nil {
 		return errors.New("enrollment has not completed; activation withheld")
 	}
+	if store.Invite().Material.Payload.(control.Invite).NodeSetup != nil {
+		options.ResourceInputs = nodesetup.InputPath(options.State, options.ResourceInputs)
+		// Prepare identity, CSRs and local inputs here. Service activation belongs
+		// to the installed client after its exact current pointer is active.
+		if _, err = nodesetup.Reconcile(ctx, options.State, options.ResourceInputs, ""); err != nil {
+			return errors.New("node setup inputs are not ready; original joined identity retained")
+		}
+		store, err = deviceclient.Load(options.State)
+		if err != nil {
+			return err
+		}
+		lkg = store.LKG()
+		if err = nodesetup.PrepareServiceUnits(ctx, options.State, options.ResourceInputs); err != nil {
+			return err
+		}
+	}
 	unit, err = ServiceUnit(release, options.State, options.ResourceInputs, options.Capture, needsManagementTUN(lkg.View))
 	if err != nil {
 		return err
@@ -613,6 +630,9 @@ func install(ctx context.Context, options InstallOptions, captured *VerifiedDire
 	if err = installUpdateUnits(ctx, options, updateUnits); err != nil {
 		return err
 	}
+	if err = nodesetup.ApplyServiceProgram(ctx, options.State, options.ResourceInputs); err != nil {
+		return err
+	}
 	succeeded = true
 	if current != nil && currentPath != release {
 		if err = removeReplacedPrograms(currentPath, *current); err != nil {
@@ -627,6 +647,11 @@ func install(ctx context.Context, options InstallOptions, captured *VerifiedDire
 }
 
 func preflightInstallation(ctx context.Context, options InstallOptions, release string) error {
+	if store, err := deviceclient.Load(options.State); err == nil && store.Invite().Material.Payload.(control.Invite).NodeSetup != nil {
+		options.ResourceInputs = nodesetup.InputPath(options.State, options.ResourceInputs)
+	} else if err != nil {
+		return err
+	}
 	if options.AcceptCurrent != "" {
 		// The immutable original program predates the corrected preflight. Its
 		// actual runtime already consumes resolved endpoints; use this trusted
@@ -821,6 +846,9 @@ func installationInputs(ctx context.Context, options InstallOptions, release, cu
 	management := false
 	if store, err := deviceclient.Load(options.State); err == nil && store.LKG() != nil {
 		management = needsManagementTUN(store.LKG().View)
+		if store.Invite().Material.Payload.(control.Invite).NodeSetup != nil {
+			options.ResourceInputs = nodesetup.InputPath(options.State, options.ResourceInputs)
+		}
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, err
 	}

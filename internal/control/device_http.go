@@ -92,7 +92,7 @@ func (server *Server) HandleOperation(ctx context.Context, operation Operation) 
 			}
 		}
 		endpoint := server.endpointRuntime()
-		if value.State == "serving" && (endpoint == nil || !endpoint.Ready(value)) {
+		if value.State == "serving" && !server.endpointServingReady(ctx, value) {
 			return Submission{}, nil, errors.New("endpoint serving requires verified advertised TLS readiness")
 		}
 		if value.State == "draining" && value.DrainUntil <= server.now().UnixMilli() {
@@ -129,6 +129,12 @@ func (server *Server) HandleOperation(ctx context.Context, operation Operation) 
 				}
 				if !inspection.Installation.CanInstall {
 					return Submission{}, nil, errors.New("existing_installation_unverified")
+				}
+				if invite.NodeSetup != nil {
+					check := CheckNodeSetupPorts(*invite.NodeSetup, inspection.Installation.OccupiedUDPPorts, inspection.Installation.OccupiedTCPPorts)
+					if len(check.Conflicts) != 0 {
+						return Submission{}, nil, errors.New("node_setup_ports_unavailable")
+					}
 				}
 			}
 			endpoint := server.endpointRuntime()
@@ -595,6 +601,8 @@ func (server *Server) DeviceHandler() http.Handler {
 	mux.HandleFunc("POST /enrollment/claim", server.claim)
 	mux.HandleFunc("POST /enrollment/resume", server.resume)
 	mux.HandleFunc("POST /device/config", server.deviceConfig)
+	mux.HandleFunc("POST /device/node-setup", server.nodeSetupExchange)
+	mux.HandleFunc("POST /device/node-setup/release", server.nodeSetupReleaseDownload)
 	mux.HandleFunc("POST /device/report", server.deviceReport)
 	mux.HandleFunc("POST /device/link-observations", server.deviceLinkObservations)
 	mux.HandleFunc("POST /device/release", server.deviceRelease)

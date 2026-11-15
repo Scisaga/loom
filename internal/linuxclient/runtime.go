@@ -1062,6 +1062,25 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 		if current == nil {
 			return false, errCertifiedViewChanged
 		}
+		// Website DNS and its underlay route are resolved together at generation
+		// start. A newly signed website must rebuild those inputs before receiver
+		// CAS; reusing the prior empty website input strands a mixed node after
+		// its first certificate return.
+		coordinates := func(view control.DeviceView) []string {
+			values := map[string]bool{}
+			for _, endpoint := range view.WebEndpoints {
+				values[net.JoinHostPort(endpoint.Host, strconv.Itoa(endpoint.Port))] = true
+			}
+			result := make([]string, 0, len(values))
+			for value := range values {
+				result = append(result, value)
+			}
+			sort.Strings(result)
+			return result
+		}
+		if !reflect.DeepEqual(coordinates(lkg.View), coordinates(current.View)) {
+			return false, errCertifiedViewChanged
+		}
 		authorizationChanged := !sameExecution(current)
 		if authorizationChanged {
 			permissionCurrent, resourcesReady = false, false

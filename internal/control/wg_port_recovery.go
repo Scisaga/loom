@@ -29,7 +29,7 @@ type WGPortRecoveryExecutor interface {
 }
 
 func (server *Server) startWGPortRecovery(parent context.Context) func() {
-	if _, ok := server.SSH.(WGPortRecoveryExecutor); !ok {
+	if server.wgRecoveryExecutor() == nil {
 		return func() {}
 	}
 	ctx, cancel := context.WithCancel(parent)
@@ -56,8 +56,8 @@ func (server *Server) startWGPortRecovery(parent context.Context) func() {
 }
 
 func (server *Server) reconcileWGPorts(ctx context.Context) error {
-	executor, ok := server.SSH.(WGPortRecoveryExecutor)
-	if !ok {
+	executor := server.wgRecoveryExecutor()
+	if executor == nil {
 		return nil
 	}
 	nodes, local, err := executor.WGPortMappings()

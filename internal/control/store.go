@@ -166,12 +166,8 @@ func InitializeMemberAuthority(root string, config NodeConfig, proof ControlProo
 	if len(proof.Successors) == 0 {
 		return nil, errors.New("member join requires its original majority certificate")
 	}
-	if _, err := peerTLSConfig(config); err != nil {
-		return nil, err
-	}
-	if _, err := browserTLSConfig(config); err != nil {
-		return nil, err
-	}
+	// Membership is already established by the original majority certificate.
+	// TLS material is prepared afterward and gates only its network listeners.
 	return initializeAuthority(root, config, proof, materials)
 }
 
