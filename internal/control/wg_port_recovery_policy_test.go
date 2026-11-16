@@ -177,6 +177,31 @@ func TestWGPortRecoveryRetainsActualFailuresAcrossUnrelatedReports(t *testing.T)
 	}
 }
 
+func TestWGRecoveryComparisonKeepsOriginalSampleAndRejectsChangedContext(t *testing.T) {
+	for _, condition := range []string{"unrelated", "expired", "generation", "view", "stopped"} {
+		f := newWGRecoveryFixture(t)
+		reports := append([]DeviceReport{}, f.histories[0].Reports...)
+		latest := f.report(t, "demo-entry", 4, f.now, []Observation{})
+		switch condition {
+		case "generation":
+			latest.NetworkGeneration = "demo-new-generation"
+		case "view":
+			latest.ViewDigest = ReleaseDigest([]byte("demo-other-view"))
+			latest.Runtime.AppliedViewDigest = latest.ViewDigest
+		case "stopped":
+			latest.Runtime = RuntimeReadback{State: "stopped"}
+		case "expired":
+			f.now = f.now.Add(30 * time.Second)
+		}
+		latest = f.sign(t, latest)
+		reports = append(reports, latest)
+		got := wgPortRecoveryObservedSample(f.p, reports, latest, f.link, f.now)
+		if (got == "unavailable") != (condition == "unrelated") {
+			t.Fatal("comparison lost an original or restored another context", condition, got)
+		}
+	}
+}
+
 func TestWGPortRecoveryRejectsInsufficientOrUnqualifiedFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

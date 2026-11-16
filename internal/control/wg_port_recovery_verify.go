@@ -95,7 +95,7 @@ func (server *Server) wgPortRecoveryBaseline(ctx context.Context, p Projection, 
 					latest = report
 				}
 			}
-			result := wgPortRecoveryHistoricalSample(before, latest, link, at)
+			result := wgPortRecoveryObservedSample(before, history.Reports, latest, link, at)
 			if result == "available" {
 				required[link.ID] = true
 			} else if result == "unavailable" && link.ResourceID == resource.ID {
@@ -130,6 +130,45 @@ func wgPortRecoveryHistoricalSample(p Projection, report DeviceReport, link Netw
 		}
 	}
 	return ""
+}
+
+// Fold the same original reports at a single cut. Unrelated probes do not
+// erase a still-valid sample or extend either its lifetime or its old context.
+func wgPortRecoveryObservedSample(p Projection, reports []DeviceReport, latest DeviceReport, link NetworkLink, now time.Time) string {
+	identity, exists := identityFor(p, link.FromNodeID)
+	if !exists || latest.DeviceID != link.FromNodeID || latest.NetworkID != p.NetworkID || latest.Verify(identity.DevicePublicKey) != nil || latest.Runtime.State != "running" || latest.Runtime.AppliedViewDigest != latest.ViewDigest {
+		return ""
+	}
+	ordered := append([]DeviceReport{}, reports...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].ReportSequence < ordered[j].ReportSequence })
+	var previous U64
+	var observed DeviceReport
+	for _, report := range ordered {
+		if report.ReportSequence > latest.ReportSequence || report.ReportedAt > latest.ReportedAt {
+			continue
+		}
+		if report.ReportSequence == previous {
+			continue // callers reject conflicting original positions
+		}
+		if previous != 0 && report.ReportSequence != previous+1 {
+			observed = DeviceReport{}
+		}
+		previous = report.ReportSequence
+		if report.DeviceID != latest.DeviceID || report.NetworkID != p.NetworkID || report.Verify(identity.DevicePublicKey) != nil || report.ViewDigest != latest.ViewDigest || report.NetworkGeneration != latest.NetworkGeneration || report.Runtime.State != "running" || report.Runtime.AppliedViewDigest != report.ViewDigest {
+			observed = DeviceReport{}
+			continue
+		}
+		for _, sample := range report.Observations {
+			if sample.Level == "link" && sample.LinkID == link.ID {
+				observed = report
+				break
+			}
+		}
+	}
+	if previous != latest.ReportSequence {
+		return ""
+	}
+	return wgPortRecoveryHistoricalSample(p, observed, link, now)
 }
 
 // Completion is derived from the first verification window's original native
@@ -217,10 +256,12 @@ func wgPortRecoveryHistoricalComplete(p Projection, resource TransportResource, 
 		return events[i].DeviceID < events[j].DeviceID
 	})
 	latest := map[string]DeviceReport{}
+	originals := map[string][]DeviceReport{}
 	for index := 0; index < len(events); {
 		cut := time.UnixMilli(events[index].ReportedAt)
 		for index < len(events) && events[index].ReportedAt == cut.UnixMilli() {
 			report := events[index]
+			originals[report.DeviceID] = append(originals[report.DeviceID], report)
 			if previous, exists := latest[report.DeviceID]; !exists || report.ReportSequence > previous.ReportSequence {
 				latest[report.DeviceID] = report
 			}
@@ -241,7 +282,7 @@ func wgPortRecoveryHistoricalComplete(p Projection, resource TransportResource, 
 			continue
 		}
 		for _, link := range comparison {
-			if wgPortRecoveryHistoricalSample(p, latest[link.FromNodeID], link, cut) != "available" {
+			if wgPortRecoveryObservedSample(p, originals[link.FromNodeID], latest[link.FromNodeID], link, cut) != "available" {
 				ready = false
 				break
 			}
@@ -297,9 +338,20 @@ func (server *Server) wgPortRecoveryCurrent(ctx context.Context, p Projection, r
 		return false, err
 	}
 	remaining := len(required)
+	histories, err := server.wgPortRecoveryReports(ctx, p, now)
+	if err != nil {
+		return false, err
+	}
+	originals := map[string][]DeviceReport{}
+	for _, history := range histories {
+		if history.Forked {
+			continue
+		}
+		originals[history.DeviceID] = history.Reports
+	}
 	for _, link := range links {
 		if _, exists := required[link.ID]; exists {
-			if wgPortRecoveryHistoricalSample(p, latest[link.FromNodeID], link, now) != "available" {
+			if wgPortRecoveryObservedSample(p, originals[link.FromNodeID], latest[link.FromNodeID], link, now) != "available" {
 				return false, nil
 			}
 			remaining--
