@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"loom/internal/control"
+	"loom/internal/linuxclient"
+	"loom/internal/localconfig"
 )
 
 func TestRetainedCSRIsStableAndMissingPrivateKeyCannotRegenerate(t *testing.T) {
@@ -176,5 +178,32 @@ func TestPrivateInputsRejectSymlinksAndBroadPermissions(t *testing.T) {
 	}
 	if _, err = readPrivate(link); err == nil {
 		t.Fatal("private input symlink accepted")
+	}
+}
+
+func TestLocalOnlyResourceInputsPersistCanonicalEmptyIngress(t *testing.T) {
+	directory := t.TempDir()
+	if err := os.Chmod(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, "resource-inputs.json")
+	inputs := linuxclient.ResourceInputs{Schema: 3, Listeners: []linuxclient.ResourceListenerInput{}, Ingress: []localconfig.IngressMapping{}}
+	if err := writeResourceInputs(path, inputs); err != nil {
+		t.Fatal("local-only setup cannot persist its initial inputs", err)
+	}
+	if inputs.Ingress == nil {
+		t.Fatal("persistence changed the caller's explicit empty setup")
+	}
+	var decoded linuxclient.ResourceInputs
+	if err := readValue(path, &decoded); err != nil || decoded.Validate() != nil || len(decoded.Ingress) != 0 {
+		t.Fatal("local-only setup cannot resume from canonical protected inputs", err)
+	}
+	before, _ := readPrivate(path)
+	if err := writeResourceInputs(path, decoded); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := readPrivate(path)
+	if !bytes.Equal(before, after) {
+		t.Fatal("retry changed the canonical empty mapping")
 	}
 }

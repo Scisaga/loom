@@ -412,6 +412,15 @@ func udpOccupancy() ([]int, error) {
 	return result, nil
 }
 
+// Empty ingress has one canonical local encoding: the optional field is absent.
+// The caller retains its explicit empty domain value for initial setup/retries.
+func writeResourceInputs(path string, inputs linuxclient.ResourceInputs) error {
+	if len(inputs.Ingress) == 0 {
+		inputs.Ingress = nil
+	}
+	return writeValue(path, inputs, false)
+}
+
 func prepareInputs(state, path string, setup control.NodeSetup) (linuxclient.ResourceInputs, int, error) {
 	inputs := linuxclient.ResourceInputs{Schema: 3, Listeners: []linuxclient.ResourceListenerInput{}, Ingress: setup.Ingress}
 	if err := readValue(path, &inputs); err == nil {
@@ -462,7 +471,7 @@ func prepareInputs(state, path string, setup control.NodeSetup) (linuxclient.Res
 		inputs.Listeners = append(inputs.Listeners, linuxclient.ResourceListenerInput{ResourceID: id, ListenPort: mapping.HostPorts.First + port - mapping.PublicPorts.First})
 	}
 	sort.Slice(inputs.Listeners, func(i, j int) bool { return inputs.Listeners[i].ResourceID < inputs.Listeners[j].ResourceID })
-	return inputs, port, writeValue(path, inputs, false)
+	return inputs, port, writeResourceInputs(path, inputs)
 }
 
 func certificateDirectory(state, purpose string) string { return filepath.Join(Root(state), purpose) }
@@ -655,7 +664,7 @@ func Reconcile(ctx context.Context, state, resourcePath, binary string) (changed
 		}
 	}
 	sort.Slice(inputs.Listeners, func(i, j int) bool { return inputs.Listeners[i].ResourceID < inputs.Listeners[j].ResourceID })
-	if err = writeValue(path, inputs, false); err != nil {
+	if err = writeResourceInputs(path, inputs); err != nil {
 		return false, err
 	}
 	if len(installed) != 0 {

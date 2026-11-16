@@ -537,7 +537,7 @@ func install(ctx context.Context, options InstallOptions, captured *VerifiedDire
 		// Prepare identity, CSRs and local inputs here. Service activation belongs
 		// to the installed client after its exact current pointer is active.
 		if _, err = nodesetup.Reconcile(ctx, options.State, options.ResourceInputs, ""); err != nil {
-			return errors.New("node setup inputs are not ready; original joined identity retained")
+			return fmt.Errorf("node setup inputs are not ready; original joined identity retained: %w", err)
 		}
 		store, err = deviceclient.Load(options.State)
 		if err != nil {
