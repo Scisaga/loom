@@ -107,7 +107,13 @@ def main():
  if endpoint.get('tag')!='wg-shared':raise ValueError('shared native resource differs')
  port=endpoint.get('listen_port')
  if port!=MAPPED[1] or endpoint.get('listen_address') is not None:raise ValueError('native local listener differs')
- public=run(['wg','pubkey'],(endpoint['private_key']+'\n').encode()).decode().strip()
+ private=base64.b64decode(endpoint['private_key'],validate=True)
+ if len(private)!=32:raise ValueError('native key input differs')
+ # The verified installer already requires OpenSSL. Derive X25519 through
+ # its dedicated stdin consumer, without an extra wireguard-tools dependency.
+ public_der=run(['openssl','pkey','-inform','DER','-pubout','-outform','DER'],bytes.fromhex('302e020100300506032b656e04220420')+private)
+ if len(public_der)!=44 or not public_der.startswith(bytes.fromhex('302a300506032b656e032100')):raise ValueError('native public key encoding differs')
+ public=base64.b64encode(public_der[12:]).decode()
  if base64.b64decode(public,validate=True)!=base64.urlsafe_b64decode(EXPECTED['authentication']['public_key']+'='):raise ValueError('native key differs')
  client_args=[os.fsdecode(v) for v in (Path('/proc')/service['MainPID']/'cmdline').read_bytes().split(b'\x00') if v]
  if client_args.count('-runtime-config')>1:raise ValueError('ambiguous runtime input')
