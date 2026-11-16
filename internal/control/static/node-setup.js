@@ -4,12 +4,20 @@ const port=(name,label,value)=>field(name,label,value,'type="number" min="1" max
 
 export function nodeSetupFields(options){
  const web=options.default_web_port||443;
- return `<section class="node-setup-fields" data-node-setup hidden>
- ${field('setup_host','Reachable address · IP or domain','','placeholder="demo-node.example" autocomplete="off" required')}
- <small>Confirm how other nodes reach this machine. SSH and service addresses may differ.</small>
- <fieldset data-control-setup><legend>Control service entry</legend><div class="node-setup-grid">${port('setup_control_port','HTTPS / TLS · TCP port',web)}${field('setup_control_name','TLS name (optional)','','placeholder="Same as reachable address"')}</div><label class="choice"><input type="checkbox" name="setup_website" checked> Provide the control.loom management website</label><small>Website name: <b>control.loom</b>. Requests are grouped for offline certificate signing.</small></fieldset>
- <fieldset data-transport-setup><legend>Business transport entries</legend><label class="choice"><input type="checkbox" name="setup_wg" checked> WireGuard</label>${field('setup_wg_ranges','Available WG UDP ports','','placeholder="40000-40019, 40100-40109" required')}<small>One shared WG listener uses an available port from these ranges.</small><label class="choice"><input type="checkbox" name="setup_hy2" checked> Hy2</label><div class="node-setup-grid">${port('setup_hy2_port','Hy2 · UDP port',443)}${field('setup_hy2_name','TLS name (optional)','','placeholder="Same as reachable address"')}</div></fieldset>
- <details class="node-setup-mapping"><summary>Local address and port mappings</summary><label class="choice"><input type="checkbox" name="setup_mapped"> Use different local ports</label>${field('setup_local_host','Local listen address','0.0.0.0','required')}<div data-local-mappings hidden>${field('setup_wg_local_ranges','Mapped local WG UDP ranges','','placeholder="50000-50019, 50100-50109" required')}<div class="node-setup-grid">${port('setup_hy2_local_port','Local Hy2 UDP port',443)}${port('setup_control_local_port','Local control TCP port',web)}</div><small>Only enter mappings already provided for this machine.</small></div></details>
+ return `<section class="enrollment-section node-setup-fields" data-node-setup aria-labelledby="node-setup-heading" hidden>
+ <div class="enrollment-section-heading"><h2 id="node-setup-heading">Service entries</h2><p>Configure how other nodes reach this device.</p></div>
+ <div data-setup-address>${field('setup_host','Reachable IP or domain','','placeholder="demo-node.example" autocomplete="off" required')}<small class="node-setup-hint">Shared by the services below. Configure SSH access separately under Installation.</small></div>
+ <fieldset class="node-entry-group" data-control-setup><legend>Control service</legend><p class="node-entry-description">Coordinate devices and provide network management.</p>
+ <div class="node-control-entry">${port('setup_control_port','HTTPS / TLS port · TCP',web)}<label class="node-website-choice"><input type="checkbox" name="setup_website" checked><span><b>Management website</b><small>Include in the offline certificate batch.</small></span><span class="node-entry-name">control.loom</span></label></div></fieldset>
+ <fieldset class="node-entry-group" data-transport-setup><legend>Business transports</legend><p class="node-entry-description">Enable either transport, or use both independently.</p>
+ <div class="node-transport-options">
+ <section class="node-transport-option"><label class="node-transport-toggle"><input type="checkbox" name="setup_wg" checked><span><b>WireGuard</b><small>One shared listener with reserve ports.</small></span><span class="node-entry-protocol">UDP</span></label><div class="node-transport-fields" data-wg-fields>${field('setup_wg_ranges','Available UDP ports','','placeholder="40000-40019, 40100-40109" required')}<small>Use a single port or multiple ranges. One available port is selected.</small></div></section>
+ <section class="node-transport-option"><label class="node-transport-toggle"><input type="checkbox" name="setup_hy2" checked><span><b>Hy2</b><small>Independent TLS transport.</small></span><span class="node-entry-protocol">UDP</span></label><div class="node-transport-fields" data-hy2-fields>${port('setup_hy2_port','UDP port',443)}<small>Defaults to 443. WireGuard skips this port.</small></div></section>
+ </div><small class="node-transport-empty" data-transport-empty hidden></small></fieldset>
+ <details class="node-setup-mapping"><summary><span>Advanced settings</span><small>TLS names and local mappings</small></summary><div class="node-advanced-content">
+ <fieldset class="node-advanced-group" data-tls-names><legend>TLS names</legend><small>Use the reachable address unless a certificate requires a different name.</small><div class="node-setup-grid"><div data-control-tls>${field('setup_control_name','Control TLS name (optional)','','placeholder="Same as reachable address"')}</div><div data-hy2-tls>${field('setup_hy2_name','Hy2 TLS name (optional)','','placeholder="Same as reachable address"')}</div></div></fieldset>
+ <fieldset class="node-advanced-group"><legend>Local mappings</legend><small>Enter only mappings already provided for this machine.</small>${field('setup_local_host','Local listen address','0.0.0.0','required')}<label class="node-mapping-toggle"><input type="checkbox" name="setup_mapped"> Use different local ports</label><div data-local-mappings hidden><div data-wg-local>${field('setup_wg_local_ranges','Local WireGuard UDP ports','','placeholder="50000-50019, 50100-50109" required')}</div><div class="node-setup-grid"><div data-hy2-local>${port('setup_hy2_local_port','Local Hy2 UDP port',443)}</div><div data-control-local>${port('setup_control_local_port','Local control TCP port',web)}</div></div></div></fieldset>
+ </div></details>
  </section>`;
 }
 
@@ -19,9 +27,8 @@ export function updateNodeSetup(form){
  root.hidden=!enabled;root.querySelector('[data-control-setup]').hidden=!control;root.querySelector('[data-transport-setup]').hidden=!transport;
  const checked=name=>form.elements.namedItem(name)?.checked,wg=transport&&checked('setup_wg'),hy2=transport&&checked('setup_hy2'),mapped=enabled&&checked('setup_mapped');
  const addressed=control||wg||hy2;
- root.querySelector('[name=setup_host]').closest('.field').hidden=!addressed;
- root.querySelector('.node-setup-mapping').hidden=!addressed;
- root.querySelector('[data-local-mappings]').hidden=!mapped;
+ for(const [selector,visible] of [['[data-setup-address]',addressed],['.node-setup-mapping',addressed],['[data-wg-fields]',wg],['[data-hy2-fields]',hy2],['[data-tls-names]',control||hy2],['[data-control-tls]',control],['[data-hy2-tls]',hy2],['[data-local-mappings]',mapped],['[data-wg-local]',wg],['[data-hy2-local]',hy2],['[data-control-local]',control]])root.querySelector(selector).hidden=!visible;
+ const empty=root.querySelector('[data-transport-empty]');empty.hidden=wg||hy2;empty.textContent=roles.includes('internet_egress')?'No incoming transport enabled. This device can still provide local internet egress.':'No incoming transport enabled.';
  for(const input of root.querySelectorAll('input')){
   const name=input.name;
   let active=enabled;

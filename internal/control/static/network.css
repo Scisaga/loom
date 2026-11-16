@@ -1013,19 +1013,74 @@ button .request-spinner {width:15px;height:15px;margin-right:8px;border-color:rg
 .topology-direction-button[aria-pressed=true] {font-weight:700;text-decoration:underline;text-underline-offset:4px}
 .topology-direction-button:focus-visible {outline:2px solid var(--route);outline-offset:4px}
 .topology-direction .badge {padding:2px 10px}
-.node-setup-fields {margin:28px 0 36px}
-.node-setup-fields fieldset {border:0;border-top:1px solid var(--line);padding:22px 0 0;margin:24px 0}
-.node-setup-fields legend {font-size:16px;font-weight:600;padding:0 12px 0 0}
-.node-setup-fields small,.node-certificate-delivery small {display:block;color:var(--dim);line-height:1.6;margin:7px 0}
-.node-setup-grid {display:grid;grid-template-columns:minmax(150px,1fr) minmax(0,2fr);gap:18px}
-.node-setup-fields .choice {margin:12px 0}
-.node-setup-mapping {padding-top:14px;border-top:1px solid var(--line)}
-.node-setup-mapping summary {cursor:pointer;margin-bottom:16px}
+.enrollment-section {border-top:1px solid var(--line);padding:28px 0;margin:0}
+.enrollment-identity {border-top:0;padding-top:0}
+.enrollment-section-heading {margin-bottom:22px}
+.enrollment-section-heading h2,.enrollment-section>.sectionhead h2 {font-size:18px;font-weight:650;margin:0 0 5px;line-height:1.4}
+.enrollment-section-heading p {margin:0;color:var(--dim);font-size:13px}
+.page-enrollment .enrollment-section .field {margin-bottom:20px;gap:8px}
+#enrollment-form .device-roles {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0}
+#enrollment-form .device-roles legend {margin-bottom:12px}
+#enrollment-form .device-roles .enrollment-role {display:flex;align-items:flex-start;gap:9px;padding:13px 11px;border:1px solid var(--line);border-radius:7px;background:#fff;cursor:pointer}
+#enrollment-form .enrollment-role:has(input:checked) {background:#eef7f1;border-color:#b8d7c4}
+#enrollment-form .enrollment-role:focus-within {outline:2px solid var(--green);outline-offset:2px}
+#enrollment-form .enrollment-role input {margin-top:4px;flex-shrink:0}
+#enrollment-form .enrollment-role span {min-width:0}
+#enrollment-form .enrollment-role b {display:block;font-size:13px;font-weight:600}
+#enrollment-form .enrollment-role small {display:block;font-size:11px;line-height:1.5;color:var(--dim);margin-top:4px}
+.node-setup-fields small,.node-certificate-delivery small {display:block;color:var(--dim);line-height:1.6}
+.node-setup-hint {margin:-10px 0 24px;font-size:12px}
+.node-setup-fields .node-entry-group {border:0;margin:26px 0;padding:0}
+.node-entry-group>legend {padding:0;font-size:15px;font-weight:600}
+.node-entry-description {font-size:12px;color:var(--dim);margin:6px 0 16px}
+.node-control-entry {display:grid;grid-template-columns:minmax(150px,.7fr) minmax(0,1.3fr);gap:16px;align-items:end}
+.page-enrollment .node-control-entry .field,.page-enrollment .node-transport-fields .field {margin:0}
+.node-website-choice {display:flex;align-items:center;gap:10px;padding:12px 14px;border:1px solid var(--line);border-radius:7px;cursor:pointer;min-height:74px;background:#fff}
+.node-website-choice input {flex-shrink:0;margin:0}
+.node-website-choice b,.node-transport-toggle b {font-size:14px;font-weight:600}
+.node-website-choice small {font-size:11px;margin-top:3px}
+.node-entry-name {margin-left:auto;color:#20855d;font-size:12px;white-space:nowrap}
+.node-transport-options {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.node-transport-option {border:1px solid var(--line);border-radius:7px;background:#fff;min-width:0}
+.node-transport-option:has(.node-transport-toggle input:checked) {border-color:#bad7c8}
+.node-transport-toggle {display:flex;align-items:flex-start;gap:10px;padding:16px;cursor:pointer}
+.node-transport-toggle input {margin:4px 0 0;flex-shrink:0}
+.node-transport-toggle small {font-size:12px;margin-top:4px}
+.node-entry-protocol {margin-left:auto;font-size:11px;color:var(--dim);padding-top:3px}
+.node-transport-fields {border-top:1px solid var(--line);margin:0 16px 16px;padding-top:14px}
+.node-transport-fields>small {font-size:11px;margin-top:10px}
+.node-transport-empty {font-size:12px;margin-top:12px}
+.node-setup-mapping {border-top:1px solid var(--line);padding-top:18px;margin-top:24px}
+.node-setup-mapping summary {display:flex;align-items:center;gap:8px;cursor:pointer;list-style:none;font-size:13px}
+.node-setup-mapping summary::-webkit-details-marker {display:none}
+.node-setup-mapping summary::before {content:"";width:6px;height:6px;flex-shrink:0;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);margin-right:5px}
+.node-setup-mapping[open] summary::before {transform:rotate(45deg)}
+.node-setup-mapping summary small {margin-left:auto;font-size:12px;text-align:right}
+.node-advanced-content {padding:20px;margin-top:16px;border-radius:7px;background:#f1f6f3}
+.node-advanced-group {border:0;padding:0;margin:0}
+.node-advanced-group>legend {font-size:14px;font-weight:600;padding:0}
+.node-advanced-group>small {font-size:12px;margin:7px 0 16px}
+.node-advanced-group+.node-advanced-group {margin-top:24px;padding-top:20px;border-top:1px solid #d9e4dc}
+.node-setup-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.node-mapping-toggle {display:flex;align-items:center;gap:9px;font-size:13px;margin:4px 0 20px;cursor:pointer}
+.node-mapping-toggle input {margin:0}
+.page-enrollment .enrollment-installation .ssh-target-row .field {margin-bottom:0}
+.enrollment-installation [data-ssh-check-result] {margin-bottom:0}
+.page-enrollment .invitation-settings {margin-top:8px;padding:20px 0}
+@media(max-width:600px) {
+ #enrollment-form .device-roles {grid-template-columns:repeat(2,minmax(0,1fr))}
+ .node-control-entry,.node-transport-options,.node-setup-grid {grid-template-columns:minmax(0,1fr)}
+ .node-advanced-content {padding:16px}
+ .node-setup-mapping summary {align-items:flex-start}
+ .node-setup-mapping summary::before {margin-top:6px}
+ .node-setup-mapping summary small {max-width:45%}
+ .node-website-choice {flex-wrap:wrap}
+ .node-website-choice>span:first-of-type {flex:1}
+}
 .node-certificate-delivery {border-top:1px solid var(--line);padding-top:20px;margin-top:24px}
 .node-certificate-delivery form {margin:16px 0;display:grid;gap:12px}
 .node-certificate-delivery form label {display:grid;gap:8px}
 .node-certificate-delivery input[type=file] {max-width:100%}
-@media(max-width:600px) {.node-setup-grid {grid-template-columns:1fr;gap:0}}
 .topology-direction .direction-metrics {grid-template-columns:1fr 1fr;margin:12px 0 8px}
 .topology-direction .direction-metrics b {font-size:24px}
 .topology-direction [data-link-sample-time] {font-size:12px;line-height:1.5}
