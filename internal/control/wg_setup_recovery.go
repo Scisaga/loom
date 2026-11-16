@@ -141,7 +141,7 @@ func (e *setupWGRecovery) WGPortMappings() ([]localconfig.NodeNetwork, string, e
 				}
 			}
 			sort.Strings(addresses)
-			nodes = append(nodes, localconfig.NodeNetwork{ID: selected.node, ManagementHost: selected.connection.Host, ManagementPort: selected.connection.Port, HostAddresses: addresses, Ingress: value.Ingress})
+			nodes = append(nodes, localconfig.NodeNetwork{ID: selected.node, ManagementHost: selected.connection.Host, ManagementPort: selected.connection.Port, HostAddresses: addresses, Ingress: setupWGRecoveryIngress(value.Ingress)})
 		}()
 	}
 	group.Wait()
@@ -160,6 +160,40 @@ func (e *setupWGRecovery) WGPortMappings() ([]localconfig.NodeNetwork, string, e
 	e.nodes = nodes
 	e.mu.Unlock()
 	return nodes, e.server.Config.NodeID, nil
+}
+
+// Only the declared WG ranges supply recovery candidates. A Hy2 local port
+// remains reserved while its certificate is pending and no socket exists yet.
+func setupWGRecoveryIngress(ingress []localconfig.IngressMapping) []localconfig.IngressMapping {
+	result := []localconfig.IngressMapping{}
+	for _, mapping := range ingress {
+		if mapping.Purpose != "wireguard" {
+			continue
+		}
+		reserved := 0
+		for _, other := range ingress {
+			if other.Purpose == "hysteria2" && other.HostPorts.First >= mapping.HostPorts.First && other.HostPorts.First <= mapping.HostPorts.Last {
+				reserved = other.HostPorts.First
+			}
+		}
+		if reserved == 0 {
+			result = append(result, mapping)
+			continue
+		}
+		if reserved > mapping.HostPorts.First {
+			before := mapping
+			before.HostPorts.Last = reserved - 1
+			before.PublicPorts.Last = mapping.PublicPorts.First + reserved - mapping.HostPorts.First - 1
+			result = append(result, before)
+		}
+		if reserved < mapping.HostPorts.Last {
+			after := mapping
+			after.HostPorts.First = reserved + 1
+			after.PublicPorts.First = mapping.PublicPorts.First + reserved - mapping.HostPorts.First + 1
+			result = append(result, after)
+		}
+	}
+	return result
 }
 func (e *setupWGRecovery) mapping(node string, resource TransportResource) (netip.AddrPort, error) {
 	e.mu.Lock()

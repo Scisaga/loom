@@ -30,6 +30,7 @@ import (
 	"loom/internal/control"
 	"loom/internal/deviceclient"
 	"loom/internal/linuxclient"
+	"loom/internal/localconfig"
 )
 
 func InputPath(state, requested string) string {
@@ -54,6 +55,9 @@ func Inspect(state, resourcePath string) (control.NodeSetupLocalInputs, error) {
 	var inputs linuxclient.ResourceInputs
 	if err = readValue(InputPath(state, resourcePath), &inputs); err != nil {
 		return result, err
+	}
+	if inputs.Ingress == nil {
+		inputs.Ingress = []localconfig.IngressMapping{}
 	}
 	result = control.NodeSetupLocalInputs{Schema: 3, NetworkID: view.NetworkID, NodeID: view.View.DeviceID, DevicePublicKey: view.View.DevicePublicKey, Ingress: inputs.Ingress}
 	return result, result.Validate()
@@ -412,7 +416,9 @@ func prepareInputs(state, path string, setup control.NodeSetup) (linuxclient.Res
 	inputs := linuxclient.ResourceInputs{Schema: 3, Listeners: []linuxclient.ResourceListenerInput{}, Ingress: setup.Ingress}
 	if err := readValue(path, &inputs); err == nil {
 		if inputs.Ingress == nil {
-			return inputs, 0, errors.New("existing resource inputs require an explicit forward mapping")
+			// An omitted optional ingress is the canonical empty local mapping.
+			// Never restore the original invitation over current protected input.
+			inputs.Ingress = []localconfig.IngressMapping{}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return inputs, 0, err

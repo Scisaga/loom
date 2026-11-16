@@ -54,7 +54,7 @@ func renewalKey(state string, store *deviceclient.Store, csr control.NodeCertifi
 // Renew prepares fresh public CSRs explicitly. A missing returned certificate
 // means this purpose is already waiting and must retain its original request.
 // No grant, endpoint generation or private key is inferred from a timer.
-func Renew(ctx context.Context, state, resourcePath string, purposes []string) error {
+func Renew(ctx context.Context, state, resourcePath string) error {
 	store, err := deviceclient.Load(state)
 	if err != nil {
 		return err
@@ -69,13 +69,6 @@ func Renew(ctx context.Context, state, resourcePath string, purposes []string) e
 	setup := *invite.NodeSetup
 	if err = setup.ValidateRoles(store.LKG().View.Responsibilities); err != nil {
 		return err
-	}
-	selected := map[string]bool{}
-	for _, purpose := range purposes {
-		if purpose != "member" && purpose != "hysteria2" && purpose != "website" {
-			return errors.New("unknown certificate purpose")
-		}
-		selected[purpose] = true
 	}
 	lock, err := os.OpenFile(filepath.Join(Root(state), ".lock"), os.O_RDWR|os.O_CREATE, 0600)
 	if err != nil {
@@ -93,21 +86,7 @@ func Renew(ctx context.Context, state, resourcePath string, purposes []string) e
 	if request == nil {
 		return errors.New("node has no TLS certificate purpose")
 	}
-	filter := len(purposes) != 0
-	for purpose := range selected {
-		found := false
-		for _, csr := range request.Requests {
-			found = found || csr.Purpose == purpose
-		}
-		if !found {
-			return errors.New("selected certificate purpose is absent from this node")
-		}
-	}
 	for _, csr := range request.Requests {
-		if filter && !selected[csr.Purpose] {
-			continue
-		}
-		delete(selected, csr.Purpose)
 		var certificate control.NodeCertificate
 		directory := filepath.Join(certificateDirectory(state, csr.Purpose), "certificates", control.NodeCSRHash(csr)[7:])
 		if err = readValue(filepath.Join(directory, "result.json"), &certificate); errors.Is(err, os.ErrNotExist) {
@@ -204,9 +183,6 @@ func Renew(ctx context.Context, state, resourcePath string, purposes []string) e
 		if err = writeValue(filepath.Join(certificateDirectory(state, csr.Purpose), "request.json"), next, false); err != nil {
 			return err
 		}
-	}
-	if len(selected) != 0 {
-		return errors.New("selected certificate purpose is absent from this node")
 	}
 	return nil
 }

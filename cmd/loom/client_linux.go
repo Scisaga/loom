@@ -145,7 +145,6 @@ func cmdClientNodeSetup(args []string) error {
 		fs := flag.NewFlagSet("client node-setup renew", flag.ContinueOnError)
 		state := fs.String("state", defaultDeviceState, "已加入的设备身份")
 		resources := fs.String("resource-inputs", "", "当前受保护本机输入")
-		purpose := fs.String("purpose", "", "可选用途：member、hysteria2 或 website；默认全部")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -154,11 +153,7 @@ func cmdClientNodeSetup(args []string) error {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
-		purposes := []string{}
-		if *purpose != "" {
-			purposes = append(purposes, *purpose)
-		}
-		if err := nodesetup.Renew(ctx, *state, *resources, purposes); err != nil {
+		if err := nodesetup.Renew(ctx, *state, *resources); err != nil {
 			return err
 		}
 		binary, err := os.Executable()

@@ -344,8 +344,8 @@ CSR 公钥、名称、用途、信任链和有效期，再登记资源、启用�
 /media/demo-offline/demo-a.json /media/demo-offline/demo-b.json`，再一次签回。相同结果重复导入复用原件；
 同一 CSR 的异值结果拒绝。重启、断线或邀请初始期限结束后，已绑定节点仍使用原身份继续；撤权或冲突停止。
 
-后续续签在目标运行 `sudo loom client node-setup renew`，也可用 `-purpose member`、`-purpose hysteria2`
-或 `-purpose website` 选择用途。命令准备新 CSR 后仍从原事务导出和签回；已有待签请求时不重建。
+后续续签在目标运行 `sudo loom client node-setup renew`，一次准备本节点各用途的新 CSR，
+仍从原事务导出和批量签回；已有待签请求时不重建。
 成员身份密钥保留，旧公开证书按 CSR 摘要保持不可变，新输入与控制入口代只沿正式路径前向切换。
 替换了安装器所管理的 TLS 输入后，自动续签会拒绝覆盖，由当前合法配置的操作者继续管理。
 
