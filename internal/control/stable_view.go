@@ -159,6 +159,14 @@ func validateStableView(view DeviceView) error {
 			}
 			wgOwners[owner.ID] = true
 		}
+		for _, entry := range resource.PeerPorts() {
+			source, found := nodes[entry.SourceNodeID]
+			if view.Platform != "linux" || !found || !containsString(source.Responsibilities, "forward") ||
+				resource.Kind == "wireguard" && source.WireGuardPublicKey == "" ||
+				(view.DeviceID != owner.ID && view.DeviceID != source.ID) {
+				return errors.New("alternate UDP port is outside the current managed relay View")
+			}
+		}
 		resources[resource.ID] = resource
 	}
 	if view.WireGuardPrivateKey != "" {

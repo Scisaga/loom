@@ -38,6 +38,10 @@ func (request *AndroidDeviceRequest) Run() ([]byte, error) {
 // NewAndroidConfigurationRequest fetches the signed envelope only. Accepting it
 // against the latest protected record preserves concurrent report reservations.
 func NewAndroidConfigurationRequest(body []byte, waitForChange bool, round int64) (*AndroidDeviceRequest, error) {
+	return NewAndroidConfigurationRequestWithRanges(body, waitForChange, round, "")
+}
+
+func NewAndroidConfigurationRequestWithRanges(body []byte, waitForChange bool, round int64, rangeDirectory string) (*AndroidDeviceRequest, error) {
 	if round < 0 {
 		return nil, errors.New("configuration request round must be nonnegative")
 	}
@@ -52,12 +56,20 @@ func NewAndroidConfigurationRequest(body []byte, waitForChange bool, round int64
 	return &AndroidDeviceRequest{ctx: ctx, cancel: cancel, run: func(ctx context.Context) ([]byte, error) {
 		var envelope control.DeviceViewEnvelope
 		var err error
+		store := &androidIdentity{state: state, rangeFiles: deviceclient.InternetRangeFiles(rangeDirectory)}
 		if waitForChange {
-			envelope, err = deviceclient.AwaitConfiguration(ctx, &androidIdentity{state: state}, uint64(round))
+			envelope, err = deviceclient.AwaitConfiguration(ctx, store, uint64(round))
 		} else {
-			envelope, err = deviceclient.Fetch(ctx, &androidIdentity{state: state})
+			envelope, err = deviceclient.Fetch(ctx, store)
 		}
 		if err != nil {
+			if errors.Is(err, deviceclient.ErrInternetRangeContentUnavailable) {
+				if _, changed, acceptErr := deviceclient.AcceptSupersedingRangeAuthority(state, envelope); acceptErr != nil {
+					return nil, acceptErr
+				} else if changed {
+					return androidConfigurationChange(*state.LKG, envelope)
+				}
+			}
 			return nil, err
 		}
 		return androidConfigurationChange(*state.LKG, envelope)
@@ -75,13 +87,17 @@ func androidConfigurationChange(previous, envelope control.DeviceViewEnvelope) (
 }
 
 func NewAndroidEnrollmentRequest(body []byte) (*AndroidDeviceRequest, error) {
+	return NewAndroidEnrollmentRequestWithRanges(body, "")
+}
+
+func NewAndroidEnrollmentRequestWithRanges(body []byte, rangeDirectory string) (*AndroidDeviceRequest, error) {
 	state, err := decodeState(body)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(androidNetworkContext(), 30*time.Second)
 	return &AndroidDeviceRequest{ctx: ctx, cancel: cancel, run: func(ctx context.Context) ([]byte, error) {
-		store := &androidIdentity{state: state}
+		store := &androidIdentity{state: state, rangeFiles: deviceclient.InternetRangeFiles(rangeDirectory)}
 		var callErr error
 		if state.LKG == nil {
 			_, callErr = deviceclient.Claim(ctx, store)

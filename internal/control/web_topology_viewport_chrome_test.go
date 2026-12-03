@@ -26,6 +26,12 @@ func TestWebChromeTopologyViewportKeepsFullDetailsAndStableDiagram(t *testing.T)
 		t.Skip("set LOOM_WEB_CHROME_TEST=1 for topology viewport acceptance")
 	}
 	p := relayProjectionFixture(t)
+	for i := range p.NetworkIntent.Resources {
+		resource := &p.NetworkIntent.Resources[i]
+		if resource.ID == "demo-exit-wg" {
+			resource.WireGuardPeerPorts = &[]TransportPeerPort{{SourceNodeID: "demo-entry", Port: 51821}}
+		}
+	}
 	// Existing controls share two of these devices, rather than adding two
 	// unrelated member-only nodes to the six-device layout fixture.
 	for i := range p.Config.Members {
@@ -173,6 +179,13 @@ func TestWebChromeTopologyViewportKeepsFullDetailsAndStableDiagram(t *testing.T)
 		chromeDo(t, debug, `(async()=>{scrollTo(0,0);await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));return true})()`)
 	}
 	waitChromeEvaluation(t, debug, `document.querySelectorAll('#topology [data-node]').length===6&&document.querySelector('.topology-edge-card tbody tr')`)
+	if result := chromeDo(t, debug, `(()=>{
+	 const udp=id=>document.querySelector('.topology-edge-card a[data-topology-direction="'+id+'"]').closest('th').querySelector('[title="Destination UDP port"]')?.textContent;
+	 return udp('`+forward.ID+`')==='UDP 51821'&&udp('`+reverse.ID+`')==='UDP 51820'&&
+	  !!document.querySelector('.topology-edge-card tr[data-transport="hysteria2"] [title="Destination UDP port"]');
+	})()`); result != true {
+		t.Fatal("connections list did not display the configured destination UDP ports per transport and direction")
+	}
 	setViewport(1600)
 	select {
 	case <-historyRequested:
@@ -186,6 +199,12 @@ func TestWebChromeTopologyViewportKeepsFullDetailsAndStableDiagram(t *testing.T)
 	}
 	topologyMouseChrome(t, debug, "mouseMoved", point, 0)
 	waitChromeEvaluation(t, debug, `document.querySelectorAll('.topology-direction').length===2`)
+	if result := chromeDo(t, debug, `(()=>{
+	 const udp=id=>document.querySelector('.topology-direction[data-link-direction="'+id+'"] [title="Destination UDP port"]')?.textContent;
+	 return udp('`+forward.ID+`')==='UDP 51821'&&udp('`+reverse.ID+`')==='UDP 51820';
+	})()`); result != true {
+		t.Fatal("connection details did not display the configured ports for both directions")
+	}
 	checkStable := func(stage string) {
 		t.Helper()
 		result := chromeDo(t, debug, `(async()=>{await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));return {stable:JSON.stringify(demoLayoutGeometry())===JSON.stringify(demoBeforeDetails),before:demoBeforeDetails,after:demoLayoutGeometry()}})()`).(map[string]any)
@@ -200,7 +219,7 @@ func TestWebChromeTopologyViewportKeepsFullDetailsAndStableDiagram(t *testing.T)
 	checkStable("asynchronous history completion")
 	topologyMouseChrome(t, debug, "mousePressed", point, 0)
 	topologyMouseChrome(t, debug, "mouseReleased", point, 0)
-	waitChromeEvaluation(t, debug, `new URLSearchParams(location.search).has('link')`)
+	waitChromeEvaluation(t, debug, `new URLSearchParams(location.search).has('pair')`)
 	checkStable("pinning a connection")
 	button := chromeDo(t, debug, `(()=>{const r=document.querySelector('button[data-topology-direction="`+reverse.ID+`"]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`).(map[string]any)
 	topologyMouseChrome(t, debug, "mouseMoved", button, 0)
@@ -217,7 +236,7 @@ func TestWebChromeTopologyViewportKeepsFullDetailsAndStableDiagram(t *testing.T)
 	 for(const direction of directions){if(direction.querySelectorAll('.link-hour').length!==24||!direction.querySelector('[data-link-rtt]')?.textContent.includes('ms')||!direction.querySelector('[data-link-spread]')?.textContent.includes('ms')||!direction.querySelector('[data-link-sample-time]')?.textContent.toLowerCase().includes('sampled')||!direction.textContent.includes('not uptime'))errors.push('a direction lost its original metrics or history');}
 	 if(side.querySelectorAll('.wg-traffic-group').length!==24||side.querySelectorAll('[data-traffic-rate]').length!==2||!side.textContent.includes('count this peer pair once')||!side.textContent.includes('Sent bytes do not confirm delivery'))errors.push('shared counters or their scope are incomplete');
 	 for(const element of [side,...side.querySelectorAll('section,.wg-traffic,.link-hours,.wg-traffic-hours,.wg-packet-scope')]){const r=element.getBoundingClientRect(),style=getComputedStyle(element);if(r.top<b.top-1||r.bottom>b.bottom+1||r.left<b.left-1||r.right>b.right+1)errors.push('detail content escapes its panel: '+element.className);if(element.clientHeight>0&&element.scrollHeight>element.clientHeight+2&&['auto','scroll','hidden','clip'].includes(style.overflowY))errors.push('detail is internally scrolled or clipped: '+element.className);}
-	 const svg=document.querySelector('#topology svg'),s=svg.getBoundingClientRect();for(const text of svg.querySelectorAll('[data-node] text')){const r=text.getBoundingClientRect();if(r.left<s.left-1||r.right>s.right+1||r.top<s.top-1||r.bottom>s.bottom+1)errors.push('node label escapes the reshaped diagram: '+text.textContent);}
+	 const svg=document.querySelector('#topology svg'),s=svg.getBoundingClientRect();for(const text of svg.querySelectorAll('.topology-label:not([hidden]) text')){const r=text.getBoundingClientRect();if(r.left<s.left-1||r.right>s.right+1||r.top<s.top-1||r.bottom>s.bottom+1)errors.push('node label escapes the reshaped diagram: '+text.textContent);}
 	 if(side.querySelector('.topology-observation-summary')||!document.querySelector('.topology-heading .topology-observation-summary')?.textContent.includes('unknown'))errors.push('network summary is still in connection detail');
 	 return {errors,stage:a.toJSON(),details:b.toJSON(),list:l.toJSON(),ratio};
 	})()`).(map[string]any)
@@ -228,7 +247,12 @@ func TestWebChromeTopologyViewportKeepsFullDetailsAndStableDiagram(t *testing.T)
 	// A real authorized direction with no signed observation keeps Unknown;
 	// compact presentation cannot borrow the opposite sender's successful RTT.
 	chromeDo(t, debug, `history.pushState({},'','/topology?link=`+unknown.ID+`');dispatchEvent(new PopStateEvent('popstate'));true`)
-	waitChromeEvaluation(t, debug, `document.querySelector('[data-link-direction="`+unknown.ID+`"] [data-link-rtt]')?.textContent==='Unknown'&&document.querySelectorAll('.topology-direction .link-hour').length===48`)
+	waitChromeEvaluation(t, debug, `(()=>{
+	 const direction=document.querySelector('[data-link-direction="`+unknown.ID+`"]');
+	 return direction?.querySelector('[data-link-rtt]')?.textContent==='Unknown'&&
+	  direction.querySelector('[title="Destination UDP port"]')?.textContent==='UDP 51820'&&
+	  document.querySelectorAll('.topology-direction .link-hour').length===48;
+	})()`)
 	checkStable("inspecting a connection with one unknown direction")
 	setViewport(390)
 	result = chromeDo(t, debug, `(()=>{
@@ -236,6 +260,9 @@ func TestWebChromeTopologyViewportKeepsFullDetailsAndStableDiagram(t *testing.T)
 	 if(r.top<stage.bottom||r.width>innerWidth||r.left<0||r.right>innerWidth)errors.push('narrow screen did not become a readable single column');
 	 for(const element of [side,...side.querySelectorAll('.topology-direction,.topology-traffic-card,.wg-traffic,.wg-traffic-hours')]){const b=element.getBoundingClientRect();if(b.left<r.left-1||b.right>r.right+1||element.scrollWidth>element.clientWidth+2&&element.clientWidth>0)errors.push('detail requires horizontal scrolling: '+element.className);if(element.clientHeight>0&&element.scrollHeight>element.clientHeight+2&&['auto','scroll','hidden','clip'].includes(getComputedStyle(element).overflowY))errors.push('narrow detail is internally scrolled or clipped: '+element.className);}
 	 if(side.querySelectorAll('.topology-direction').length!==2||side.querySelectorAll('.link-hour').length!==48||side.querySelectorAll('[data-traffic-endpoint]').length!==48)errors.push('narrow detail omitted data');
+	 const list=document.querySelector('.topology-edge-card .table-wrap'),strips=[...list.querySelectorAll('.link-hours')];
+	 if(list.getBoundingClientRect().right>innerWidth||list.scrollWidth<=list.clientWidth)errors.push('connection table does not scroll within its panel');
+	 if(!strips.length||strips.some(strip=>strip.lastElementChild.getBoundingClientRect().right>strip.closest('td').getBoundingClientRect().right))errors.push('hourly samples escape their connection column');
 	 return {errors,diagram:stage.toJSON(),details:r.toJSON()};
 	})()`).(map[string]any)
 	if len(result["errors"].([]any)) != 0 {

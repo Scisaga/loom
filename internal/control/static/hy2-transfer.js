@@ -2,7 +2,7 @@ import {esc,list,reportIsCurrent} from './model.js';
 
 function originalTransfer(sample){
  const value=sample?.hy2_transfer;
- if(sample?.level!=='resource'||sample.action!=='hysteria2_tls'||sample.result!=='available'||!value||!Number.isSafeInteger(value.duration_ns)||value.duration_ns<=0)return null;
+ if(sample?.level!=='resource'||sample.action!=='hysteria2_echo'||sample.result!=='available'||!value||!Number.isSafeInteger(value.duration_ns)||value.duration_ns<=0)return null;
  try{
   const bytes=[value.tx_bytes,value.rx_bytes].map(raw=>typeof raw==='string'&&/^[1-9][0-9]*$/.test(raw)?BigInt(raw):0n);
   if(bytes.some(raw=>raw<=0n||raw>18446744073709551615n))return null;
@@ -33,7 +33,7 @@ export function hy2FirstHopRows(projection,now){
    resources.set(path.first_resource_id,path.chain[0]);
   }
   for(const [resource,owner]of [...resources].sort(([a],[b])=>a<b?-1:a>b?1:0)){
-   const samples=list(device.evidence?.measurements).filter(sample=>sample.level==='resource'&&sample.action==='hysteria2_tls'&&sample.resource_id===resource);
+   const samples=list(device.evidence?.measurements).filter(sample=>sample.level==='resource'&&sample.action==='hysteria2_echo'&&sample.resource_id===resource);
    const sample=samples.length===1?samples[0]:null;
    const bounded=reportIsCurrent(device.evidence,now)?sample:sample?{...sample,current_until:0}:null;
    const current=bounded?.current_until>now;

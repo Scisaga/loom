@@ -10,14 +10,15 @@ import (
 // These public values are disposable views of current originals. They neither
 // hold secret payloads nor give an object another lifecycle or write authority.
 type WebConfigurationSource struct {
-	MaterialID string          `json:"material_id"`
-	ControlID  string          `json:"control_id"`
-	KeyID      string          `json:"key_id"`
-	Sequence   U64             `json:"sequence"`
-	Operation  string          `json:"operation"`
-	Status     string          `json:"status"`
-	Reason     string          `json:"reason,omitempty"`
-	Value      MaterialPayload `json:"value,omitempty"`
+	RangeDigest string          `json:"range_digest,omitempty"`
+	MaterialID  string          `json:"material_id"`
+	ControlID   string          `json:"control_id"`
+	KeyID       string          `json:"key_id"`
+	Sequence    U64             `json:"sequence"`
+	Operation   string          `json:"operation"`
+	Status      string          `json:"status"`
+	Reason      string          `json:"reason,omitempty"`
+	Value       MaterialPayload `json:"value,omitempty"`
 }
 
 type WebConfigurationReference struct {
@@ -40,14 +41,15 @@ type WebConfigurationRow struct {
 }
 
 type WebConfiguration struct {
-	Schema          int                   `json:"schema"`
-	ControlConfigID string                `json:"control_config_id"`
-	LocalControlID  string                `json:"local_control_id"`
-	ObservedAt      string                `json:"observed_at"`
-	Targets         []TargetState         `json:"targets"`
-	Policies        []NetworkPolicy       `json:"policies"`
-	Rows            []WebConfigurationRow `json:"rows"`
-	ReferencesLocal bool                  `json:"references_local"`
+	RangeFrontier   *InternetRangeFrontier `json:"range_frontier,omitempty"`
+	Schema          int                    `json:"schema"`
+	ControlConfigID string                 `json:"control_config_id"`
+	LocalControlID  string                 `json:"local_control_id"`
+	ObservedAt      string                 `json:"observed_at"`
+	Targets         []TargetState          `json:"targets"`
+	Policies        []NetworkPolicy        `json:"policies"`
+	Rows            []WebConfigurationRow  `json:"rows"`
+	ReferencesLocal bool                   `json:"references_local"`
 }
 
 func publicConfigurationValue(payload MaterialPayload) MaterialPayload {
@@ -104,12 +106,13 @@ func (a *Authority) configurationReview(controlID string, now time.Time) (WebCon
 	genesis := a.genesis
 	materials := append([]Material{}, a.materials...)
 	certificates := append([]ControlCertificate{}, a.certificates...)
+	rangeMetadata := a.internetRanges.metadata
 	a.mu.RUnlock()
 	genesisID, err := MaterialID(genesis)
 	if err != nil {
 		return WebConfiguration{}, err
 	}
-	result := WebConfiguration{Schema: 3, ControlConfigID: projection.ControlConfigID, LocalControlID: controlID, ObservedAt: now.UTC().Format(time.RFC3339Nano), Targets: projection.Targets, Policies: projection.NetworkIntent.Policies, Rows: []WebConfigurationRow{}, ReferencesLocal: true}
+	result := WebConfiguration{Schema: 3, ControlConfigID: projection.ControlConfigID, LocalControlID: controlID, ObservedAt: now.UTC().Format(time.RFC3339Nano), Targets: projection.Targets, Policies: projection.NetworkIntent.Policies, Rows: []WebConfigurationRow{}, ReferencesLocal: true, RangeFrontier: projection.InternetRangeFrontier}
 	byID := map[string]Material{}
 	for _, material := range materials {
 		id, err := MaterialID(material)
@@ -117,6 +120,9 @@ func (a *Authority) configurationReview(controlID string, now time.Time) (WebCon
 			return WebConfiguration{}, err
 		}
 		byID[id] = material
+	}
+	for id, metadata := range rangeMetadata {
+		byID[id] = metadata.fact
 	}
 	rejected := map[string]string{}
 	for _, value := range projection.InvalidMaterials {
@@ -162,6 +168,7 @@ func (a *Authority) configurationReview(controlID string, now time.Time) (WebCon
 			}
 			source := WebConfigurationSource{MaterialID: id, Status: "unavailable"}
 			if found {
+				source.RangeDigest = rangeMetadata[id].proposalDigest
 				source.ControlID, source.KeyID, source.Sequence, source.Operation, source.Status = material.IssuerControlID, material.IssuerKeyID, material.Sequence, material.Operation, "verified"
 				source.Value = publicConfigurationValue(effectiveMaterial(material).Payload)
 				if id == genesisID {

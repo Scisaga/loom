@@ -79,6 +79,12 @@ type reportRanges struct {
 	NetworkID string               `json:"network_id"`
 	Ranges    []reportRangeSummary `json:"ranges"`
 	Heads     []reportRangeSummary `json:"heads"`
+	Pruned    []reportPruneBound   `json:"pruned,omitempty"`
+}
+
+type reportPruneBound struct {
+	DeviceID string `json:"device_id"`
+	Through  U64    `json:"through"`
 }
 
 func (v reportRanges) Validate() error {
@@ -89,6 +95,18 @@ func (v reportRanges) Validate() error {
 		head := v.Heads[i]
 		if item.Validate() != nil || item.Height != 64 || head.Validate() != nil || head.Height != reportLeafHeight || item.DeviceID != head.DeviceID || i > 0 && v.Ranges[i-1].DeviceID >= item.DeviceID {
 			return errors.New("invalid or unsorted report tree roots/heads")
+		}
+	}
+	if v.Pruned != nil && len(v.Pruned) == 0 {
+		return errors.New("empty report pruning list must be omitted")
+	}
+	for i, bound := range v.Pruned {
+		if ValidateID(bound.DeviceID) != nil || bound.Through == 0 || bound.Through%reportRangeSize != 0 || i > 0 && v.Pruned[i-1].DeviceID >= bound.DeviceID {
+			return errors.New("invalid or unsorted report pruning boundary")
+		}
+		position := sort.Search(len(v.Heads), func(i int) bool { return v.Heads[i].DeviceID >= bound.DeviceID })
+		if position == len(v.Heads) || v.Heads[position].DeviceID != bound.DeviceID || bound.Through >= v.Heads[position].FirstSequence {
+			return errors.New("report pruning boundary reaches or lacks a highest leaf")
 		}
 	}
 	return nil
@@ -299,6 +317,16 @@ func (runtime *Runtime) reconcileReports(ctx context.Context, member Member) err
 	if remote.NetworkID != projection.NetworkID {
 		return errors.New("peer report tree belongs to another network")
 	}
+	local, err := runtime.Reports.reportRanges(ctx, projection)
+	if err != nil {
+		return err
+	}
+	pruned := map[string]U64{}
+	for _, ranges := range []reportRanges{local, remote} {
+		for _, bound := range ranges.Pruned {
+			pruned[bound.DeviceID] = max(pruned[bound.DeviceID], bound.Through)
+		}
+	}
 	localExpand := reportRangeExpander(func(ctx context.Context, scopes []reportScope) (reportIDs, error) {
 		return runtime.Reports.expandReportTree(ctx, projection, scopes)
 	})
@@ -319,7 +347,7 @@ func (runtime *Runtime) reconcileReports(ctx context.Context, member Member) err
 	// until incoming originals are durable: proving that an old local tree is
 	// merely a subset must not block receiving the peer's latest report.
 	sendBudget, receiveBudget := &reportDifferenceBudget{}, &reportDifferenceBudget{}
-	push, err := missingReportIDs(ctx, projection, heads, reportTransferCount/2, localExpand, remoteExpand, sendBudget)
+	push, err := missingReportIDs(ctx, projection, heads, reportTransferCount/2, localExpand, remoteExpand, sendBudget, pruned)
 	if err != nil {
 		return err
 	}
@@ -342,7 +370,7 @@ func (runtime *Runtime) reconcileReports(ctx context.Context, member Member) err
 			pending = append(pending, root)
 		}
 	}
-	pull, err := missingReportIDs(ctx, projection, pending, reportTransferCount-len(push), remoteExpand, localExpand, receiveBudget)
+	pull, err := missingReportIDs(ctx, projection, pending, reportTransferCount-len(push), remoteExpand, localExpand, receiveBudget, pruned)
 	if err != nil {
 		return err
 	}
@@ -355,7 +383,7 @@ func (runtime *Runtime) reconcileReports(ctx context.Context, member Member) err
 	}
 	remaining := min(reportTransferCount/2, reportTransferCount-pulled)
 	if len(push) < remaining && len(historical) > 0 {
-		extra, err := missingReportIDs(ctx, projection, historical, remaining-len(push), localExpand, remoteExpand, sendBudget)
+		extra, err := missingReportIDs(ctx, projection, historical, remaining-len(push), localExpand, remoteExpand, sendBudget, pruned)
 		if err != nil {
 			return err
 		}

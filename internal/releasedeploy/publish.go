@@ -67,10 +67,12 @@ type Options struct {
 	Inputs          func(context.Context) (control.ReleaseDeploymentInputs, error)
 	Transport       Transport
 	Source, Catalog string
-	PublicKey       ed25519.PublicKey
-	HTTP            *http.Client
-	Observe         func(Result)
-	inputMu         *sync.Mutex
+	// TargetVerifier pins a separately installed release reader without selecting a client runtime.
+	TargetVerifier string
+	PublicKey      ed25519.PublicKey
+	HTTP           *http.Client
+	Observe        func(Result)
+	inputMu        *sync.Mutex
 }
 
 func publicationNodes(config localconfig.Config, all []target, selected []string) ([]string, error) {
@@ -141,8 +143,18 @@ func literal(value string) string { return "'" + strings.ReplaceAll(value, "'", 
 
 // The public key is derived from the caller's independently fixed file, not
 // from a package. Its temporary copy neither changes nor supplies install trust.
-func keyedScript(key ed25519.PublicKey, command, workRoot string) string {
-	return "set -eu\numask 077\nrelease_tmp=$(mktemp -d -- " + literal(filepath.Join(workRoot, ".loom-release-XXXXXX")) + ")\ntrap 'rm -rf -- \"$release_tmp\"' EXIT HUP INT TERM\ncase \"$(stat -f -c %T -- \"$release_tmp\")\" in tmpfs|ramfs) exit 74;; esac\nprintf '%s\\n' " + literal(base64.StdEncoding.EncodeToString(key)) + " > \"$release_tmp/public.key\"\n" + command + " -pubkey \"$release_tmp/public.key\"\n"
+func (o Options) targetVerifierScript() string {
+	if o.TargetVerifier == "" {
+		return ""
+	}
+	digest := strings.TrimPrefix(o.TargetVerifier, "sha256:")
+	program := filepath.Join("/usr/local/lib/loom-client/releases", digest, "loom")
+	return "printf '%s\\n' " + literal(digest+"  "+program) + " | sha256sum --check --status\n" +
+		"loom() { " + literal(program) + " \"$@\"; }\n"
+}
+
+func (o Options) keyedScript(command, workRoot string) string {
+	return "set -eu\numask 077\n" + o.targetVerifierScript() + "release_tmp=$(mktemp -d -- " + literal(filepath.Join(workRoot, ".loom-release-XXXXXX")) + ")\ntrap 'rm -rf -- \"$release_tmp\"' EXIT HUP INT TERM\ncase \"$(stat -f -c %T -- \"$release_tmp\")\" in tmpfs|ramfs) exit 74;; esac\nprintf '%s\\n' " + literal(base64.StdEncoding.EncodeToString(o.PublicKey)) + " > \"$release_tmp/public.key\"\n" + command + " -pubkey \"$release_tmp/public.key\"\n"
 }
 
 func (o Options) emit(value Result) {
@@ -187,7 +199,7 @@ func (o Options) run(ctx context.Context, alias, script string) ([]byte, error) 
 
 func (o Options) readTarget(ctx context.Context, t target) (TargetReadback, error) {
 	var result TargetReadback
-	body, err := o.run(ctx, t.alias, keyedScript(o.PublicKey, "loom release target -root "+literal(t.root), filepath.Dir(t.root)))
+	body, err := o.run(ctx, t.alias, o.keyedScript("loom release target -root "+literal(t.root), filepath.Dir(t.root)))
 	if err != nil {
 		return result, err
 	}
@@ -198,6 +210,9 @@ func (o Options) readTarget(ctx context.Context, t target) (TargetReadback, erro
 // Publish does not install or activate any node program. Every selected target
 // is checked before the first upload, and all required HTTP checks before any pointer.
 func Publish(ctx context.Context, o Options) error {
+	if o.TargetVerifier != "" && control.ValidateDigest(o.TargetVerifier) != nil {
+		return errors.New("target verifier must be a canonical SHA-256 digest")
+	}
 	if o.ReloadConfig == nil || o.Inputs == nil || o.Transport == nil || o.HTTP == nil {
 		return errors.New("publication adapters are incomplete")
 	}
@@ -324,7 +339,7 @@ func Publish(ctx context.Context, o Options) error {
 			finished <- err
 		}()
 		bounded, cancel := context.WithTimeout(ctx, 20*time.Minute)
-		body, remoteErr := o.Transport.Stream(bounded, t.alias, keyedScript(o.PublicKey, command, filepath.Dir(t.root)), reader)
+		body, remoteErr := o.Transport.Stream(bounded, t.alias, o.keyedScript(command, filepath.Dir(t.root)), reader)
 		reader.Close()
 		writeErr := <-finished
 		cancel()
@@ -350,7 +365,7 @@ func Publish(ctx context.Context, o Options) error {
 		// the comparison remains inside the target's existing publication lock.
 		command := "loom release import -source " + literal(t.root) + " -root " + literal(t.root) + " -catalog " + literal(set.ID) + " -expected-current " + literal(t.previous)
 		o.emit(Result{Target: i + 1, Operation: "select"})
-		body, err := o.run(ctx, t.alias, keyedScript(o.PublicKey, command, filepath.Dir(t.root)))
+		body, err := o.run(ctx, t.alias, o.keyedScript(command, filepath.Dir(t.root)))
 		if err != nil || !catalogReadback(body, set) {
 			return fmt.Errorf("target %d pointer advancement unconfirmed; inspect every target before retry", i+1)
 		}

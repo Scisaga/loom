@@ -39,13 +39,11 @@ func TestDeviceViewEnvelopeUnsignedCoversEveryNonSignatureField(t *testing.T) {
 	_, envelope := validationEnvelopeFixture(t)
 	unsigned := envelope.unsigned()
 	value := reflect.ValueOf(envelope)
-	if len(unsigned) != value.NumField()-1 {
-		t.Fatal("unsigned envelope does not cover the complete fixed field set")
-	}
+	fieldCount := 0
 	for index := range value.NumField() {
 		field := value.Type().Field(index)
 		name, options, hasOptions := strings.Cut(field.Tag.Get("json"), ",")
-		if field.PkgPath != "" || field.Anonymous || !contractJSONKey(name) || hasOptions || options != "" {
+		if field.PkgPath != "" || field.Anonymous || !contractJSONKey(name) || hasOptions && options != "omitempty" {
 			t.Fatal("envelope field shape changed without revisiting its fixed inspection boundary", field.Name)
 		}
 		got, found := unsigned[name]
@@ -55,9 +53,20 @@ func TestDeviceViewEnvelopeUnsignedCoversEveryNonSignatureField(t *testing.T) {
 			}
 			continue
 		}
-		if !found || !reflect.DeepEqual(got, value.Field(index).Interface()) {
+		actual := value.Field(index)
+		if options == "omitempty" && actual.IsNil() {
+			if found {
+				t.Fatal("absent historical optional field entered the signed body", name)
+			}
+			continue
+		}
+		fieldCount++
+		if !found || !reflect.DeepEqual(got, reflect.Indirect(actual).Interface()) {
 			t.Fatal("unsigned field is absent or differs from the actual envelope value", name)
 		}
+	}
+	if len(unsigned) != fieldCount {
+		t.Fatal("unsigned envelope contains an unknown field")
 	}
 }
 
@@ -124,7 +133,11 @@ func ordinaryEnvelopeEncoding(envelope DeviceViewEnvelope) ([]byte, error) {
 	fields := map[string]any{}
 	value := reflect.ValueOf(envelope)
 	for index := range value.NumField() {
-		fields[value.Type().Field(index).Tag.Get("json")] = value.Field(index).Interface()
+		name, options, _ := strings.Cut(value.Type().Field(index).Tag.Get("json"), ",")
+		field := value.Field(index)
+		if options != "omitempty" || !field.IsNil() {
+			fields[name] = field.Interface()
+		}
 	}
 	return CanonicalEncode(fields)
 }

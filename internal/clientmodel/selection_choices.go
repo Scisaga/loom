@@ -2,6 +2,8 @@ package clientmodel
 
 import (
 	"errors"
+	"strings"
+
 	"loom/internal/control"
 	"loom/protocol"
 )
@@ -9,7 +11,6 @@ import (
 func BindSelectionChoices(value Selection, routes []RouteCandidate) (Selection, error) {
 	value.Choices = map[string]protocol.RouteChoice{}
 	if value.CandidateID == "reject" {
-		value.PolicyID = ""
 		return value, ValidateAccessSelection(value)
 	}
 	wanted := map[string]bool{value.CandidateID: true}
@@ -39,8 +40,8 @@ func ValidateAccessSelection(value Selection) error {
 		return errors.New("incomplete source selection")
 	}
 	if value.CandidateID == "reject" {
-		if value.PolicyID != "" || len(value.Targets) != 0 || len(value.Choices) != 0 {
-			return errors.New("reject selection grants nothing")
+		if value.PolicyID != "" && (!strings.HasPrefix(value.Scope, "internet:") || control.ValidateID(value.PolicyID) != nil) || len(value.Targets) != 0 || len(value.Choices) != 0 {
+			return errors.New("blocked selector cannot carry path choices or an unrelated Policy")
 		}
 		return nil
 	}

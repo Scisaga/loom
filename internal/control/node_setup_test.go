@@ -16,6 +16,29 @@ func demoNodeSetup() NodeSetup {
 	}, Hysteria2ServerName: "demo-node.example", ControlServerName: "demo-node.example", Website: true}
 }
 
+func TestNodeSetupEqualWidthUDPMappingSelectionAndReadback(t *testing.T) {
+	setup := NodeSetup{Ingress: []localconfig.IngressMapping{{Purpose: "wireguard", Protocol: "udp",
+		PublicHost: "demo-node.example", HostAddress: "192.0.2.10",
+		PublicPorts: localconfig.PortRange{First: 40000, Last: 40010},
+		HostPorts:   localconfig.PortRange{First: 50000, Last: 50010}}}}
+	check := CheckNodeSetupPorts(setup, nil, nil)
+	if len(check.Conflicts) != 0 || check.WireGuardPort != 40000 || check.WireGuardListenPort != 50000 {
+		t.Fatal("public and local port selection were conflated", check)
+	}
+	check = CheckNodeSetupPorts(setup, []int{50000}, nil)
+	if len(check.Conflicts) != 0 || check.WireGuardPort != 40001 || check.WireGuardListenPort != 50001 {
+		t.Fatal("an occupied listener prevented selecting the next mapped port", check)
+	}
+	mapped, err := localconfig.ResolveIngress(setup.Ingress, "udp", "demo-node.example", 40010)
+	if err != nil || mapped.Port() != 50010 {
+		t.Fatal("public endpoint was not resolved at the same offset", mapped, err)
+	}
+	setup.Ingress[0].HostPorts.Last = setup.Ingress[0].HostPorts.First
+	if setup.Validate() == nil {
+		t.Fatal("accepted multiple public ports with one local port")
+	}
+}
+
 func TestNodeSetupCanonicalMappingAndPortSelection(t *testing.T) {
 	setup := demoNodeSetup()
 	body, err := CanonicalEncode(setup)
@@ -62,6 +85,7 @@ func TestNodeSetupRejectsAmbiguousAndNonCanonicalMappings(t *testing.T) {
 		}
 	}
 	setup := demoNodeSetup()
+	setup.Ingress[2].HostAddress = "192.0.2.21"
 	setup.Ingress[2].HostPorts = localconfig.PortRange{First: 5443, Last: 5446}
 	_, port, err := SelectSetupWireGuardPort(setup, nil)
 	if err != nil || port != 40001 {
@@ -112,8 +136,8 @@ func TestNodeSetupRoleCombinationsSinglePortRangesAndIPv6(t *testing.T) {
 	extra := mapping
 	extra.PublicPorts = localconfig.PortRange{First: 41000, Last: 41000}
 	setup.Ingress = append(setup.Ingress, extra)
-	if setup.Validate() == nil {
-		t.Fatal("ambiguous local WG range was accepted")
+	if err := setup.Validate(); err == nil {
+		t.Fatal("accepted two public entries with the same local target")
 	}
 	extra.HostPorts = localconfig.PortRange{First: 51000, Last: 51000}
 	setup.Ingress[1] = extra

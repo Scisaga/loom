@@ -41,3 +41,22 @@ func ReportedLANPolicyIDs(view control.DeviceView, preference clientmodel.Prefer
 	}
 	return reconciled.LANPolicyIDs, nil
 }
+
+func SetReportedChoices(report *control.DeviceReport, view control.DeviceView, preference clientmodel.Preference) error {
+	if view.InternetRanges != nil {
+		reconciled, err := clientmodel.ReconcilePreference(preference, view)
+		if err != nil || !reconciled.Equal(preference) {
+			return errors.New("reported Service choices differ from current authorization")
+		}
+		report.ServicePolicyIDs = reconciled.ServicePolicyIDs
+		report.EnabledInternetServiceIDs = reconciled.EnabledInternetServiceIDs
+		return nil
+	}
+	var err error
+	report.PolicyID, err = ReportedPolicyID(view, preference)
+	if err != nil {
+		return err
+	}
+	report.LANPolicyIDs, err = ReportedLANPolicyIDs(view, preference)
+	return err
+}

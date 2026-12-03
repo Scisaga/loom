@@ -157,7 +157,7 @@ func TestNativeTCPSuccessRefutesOnlyAnEarlierProvenFirstHopFailure(t *testing.T)
 		{"unknown", nativeSample(routes[0].ID, "demo-c.example:443", "unknown", at.Add(3*time.Second), 1), false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			evaluation, err := evaluateNativeRouting(routes, nil, []Observation{test.sample}, samples, nil, pref, routes[0].ID, "demo-local", at.Add(4*time.Second), nil)
+			evaluation, err := evaluateNativeRouting(routes, nil, []Observation{test.sample}, samples, nil, pref, routes[0].ID, "demo-local", at.Add(4*time.Second), nil, DefaultPerformanceRule)
 			path, found := evaluation.paths[routes[0].ID]
 			if err != nil || !found || path.failed == test.recovered || test.recovered && (!path.entryReady || path.cost != nil) {
 				t.Fatal("native TCP did not preserve the temporal/proven-dependency boundary", path, found, err)
@@ -172,7 +172,7 @@ func TestNativeTCPSuccessRefutesOnlyAnEarlierProvenFirstHopFailure(t *testing.T)
 	} {
 		changed := late
 		alter(&changed)
-		evaluation, err := evaluateNativeRouting(routes, nil, []Observation{changed}, samples, nil, pref, routes[0].ID, "demo-local", at.Add(4*time.Second), nil)
+		evaluation, err := evaluateNativeRouting(routes, nil, []Observation{changed}, samples, nil, pref, routes[0].ID, "demo-local", at.Add(4*time.Second), nil, DefaultPerformanceRule)
 		if err != nil || !evaluation.paths[routes[0].ID].failed {
 			t.Fatal("unrelated or expired TCP erased a first-hop failure", err)
 		}
@@ -184,7 +184,7 @@ func TestNativeTCPSuccessRefutesOnlyAnEarlierProvenFirstHopFailure(t *testing.T)
 	routes[0].RelayLinks = []LinkSampleRef{ref}
 	remote := control.Observation{Level: "link", ResourceID: ref.ResourceID, LinkID: ref.LinkID, SpecDigest: ref.SpecDigest, Target: ref.Target, Action: ref.Action, NetworkGeneration: "demo-remote-network", Result: "unavailable", ObservedAt: at.UnixMilli(), ValidUntil: at.Add(time.Minute).UnixMilli(), DurationMS: new(int64(8))}
 	shared := []control.DeviceLinkObservation{{DeviceID: ref.DeviceID, ReportSequence: 1, ReportDigest: control.ReleaseDigest([]byte("demo-remote-report")), CurrentUntil: remote.ValidUntil, Observation: remote}}
-	evaluation, err := evaluateNativeRouting(routes, nil, []Observation{late}, samples, shared, pref, routes[0].ID, "demo-local", at.Add(4*time.Second), nil)
+	evaluation, err := evaluateNativeRouting(routes, nil, []Observation{late}, samples, shared, pref, routes[0].ID, "demo-local", at.Add(4*time.Second), nil, DefaultPerformanceRule)
 	if err != nil || !evaluation.paths[routes[0].ID].failed {
 		t.Fatal("TCP success erased an unobserved remote relay failure", err)
 	}

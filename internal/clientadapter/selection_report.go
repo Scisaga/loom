@@ -12,14 +12,10 @@ import (
 // ReportSelections projects actual complete selector readback. Target choices
 // must share the saved Policy and Service; they cannot add a grant.
 func ReportSelections(view control.DeviceView, preference clientmodel.Preference, statuses []SelectionStatus) ([]control.ReportSelection, error) {
-	_, err := ReportedPolicyID(view, preference)
-	if err != nil {
+	if err := SetReportedChoices(&control.DeviceReport{}, view, preference); err != nil {
 		return nil, err
 	}
-	if _, err := ReportedLANPolicyIDs(view, preference); err != nil {
-		return nil, err
-	}
-	execution, err := control.ProjectDeviceCandidates(view, clientmodel.MeasurementPolicies(preference))
+	execution, err := control.ProjectDeviceCandidates(view, clientmodel.MeasurementPolicies(preference, view))
 	if err != nil {
 		return nil, err
 	}

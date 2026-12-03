@@ -74,3 +74,29 @@ func TestPolicyPreferenceMigrationRejectsConcurrentOrNoncanonicalOriginal(t *tes
 		t.Fatal("duplicate historical field entered current state")
 	}
 }
+
+func TestInternetScopeMigrationUsesIdentityPreferenceWithCurrentObservationCache(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.json")
+	evidence := filepath.Join(t.TempDir(), "original.runtime")
+	originalCache := defaultState("demo-network")
+	originalCache.ObservationViewDigest = control.ReleaseDigest([]byte("demo-original-view"))
+	if err := SaveLocalState(path, originalCache); err != nil {
+		t.Fatal(err)
+	}
+	original, external, err := PolicyMigrationInput(path, evidence)
+	if err != nil || len(original) == 0 || len(external) != 0 {
+		t.Fatal("current observation cache has no separate preference", err)
+	}
+	digest := control.ReleaseDigest([]byte("demo-scoped-view"))
+	next, err := PreparePolicyMigration(original, clientmodel.EmptyScopedPreference(), originalCache.NetworkGeneration, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitPolicyMigration(path, evidence, original, next); err != nil {
+		t.Fatal(err)
+	}
+	saved, _, err := PolicyMigrationInput(path, evidence)
+	if err != nil || !bytes.Equal(saved, original) {
+		t.Fatal("migration did not preserve the observation cache original", err)
+	}
+}

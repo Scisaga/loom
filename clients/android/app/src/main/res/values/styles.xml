@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Loom" parent="android:style/Theme.Material.Light.NoActionBar">
+    <style name="LoomLightWindow" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:statusBarColor">#FCFCFB</item>
-        <item name="android:navigationBarColor">#FCFCFB</item>
+        <item name="android:windowBackground">#FAF7F3</item>
+        <item name="android:statusBarColor">#FAF7F3</item>
+        <item name="android:navigationBarColor">#20232A</item>
     </style>
+    <style name="Theme.Loom" parent="@style/LoomLightWindow" />
+    <color name="loom_brand_mark">#764BA2</color>
 </resources>

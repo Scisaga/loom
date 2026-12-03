@@ -19,10 +19,16 @@ func TestWebChromeLocalNetworkWriteReadRestart(t *testing.T) {
 	waitChromeEvaluation(t, browser, `document.querySelector('#service-form')?.elements.kind.value===''&&document.querySelector('#service-form').elements.id.disabled&&document.querySelector('#service-form').elements.name.disabled`)
 	chromeDo(t, browser, `(()=>{const f=document.querySelector('#service-form');f.elements.kind.value='local_network';f.elements.kind.dispatchEvent(new Event('change',{bubbles:true}));return true})()`)
 	waitChromeEvaluation(t, browser, `document.querySelector('#service-form')?.elements.local_prefix.options.length>1`)
+	if chromeDo(t, browser, `!new FormData(document.querySelector('#service-form')).has('probe_urls') && !document.querySelector('[data-service-probe-fields]:not([hidden])')`) != true {
+		t.Fatal("new Shared LAN should hide and omit probe URLs")
+	}
 	chromeDo(t, browser, `(()=>{const f=document.querySelector('#service-form');f.elements.id.value='demo-browser-lan';f.elements.name.value='Demo office';f.elements.local_prefix.value='192.0.2.0/24';f.elements.local_prefix.dispatchEvent(new Event('change',{bubbles:true}));return true})()`)
 	waitChromeEvaluation(t, browser, `document.querySelector('[data-lan-virtual]').textContent==='10.0.2.0/24'&&!document.querySelector('#service-form [type=submit]').disabled`)
 	chromeDo(t, browser, `document.querySelector('#service-form').requestSubmit();true`)
-	waitChromeEvaluation(t, browser, `location.search==='?service=local-demo-browser-lan'&&document.querySelector('#notice').textContent.includes('Accepted locally')`)
+	waitChromeEvaluation(t, browser, `location.search==='?service=local-demo-browser-lan'&&document.querySelector('#notice').textContent.includes('Online devices apply updates when they refresh their configuration.')`)
+	if chromeDo(t, browser, `!document.querySelector('#service-probe-urls, #service-tab-probes, #service-panel-probes') && document.querySelector('#service-tab-policies').getAttribute('aria-selected')==='true'`) != true {
+		t.Fatal("saved Shared LAN displayed a probe field or tab")
+	}
 	want := currentLocalNetwork(t, server, "local-demo-browser-lan")
 	if !want.LocalNetwork.Enabled || want.Name != "Local-Demo office" {
 		t.Fatal("browser failed to persist the complete LAN identity and mapping")
@@ -109,7 +115,7 @@ func TestWebChromeLocalNetworkAutomaticPreviewRaceRetryAndLayout(t *testing.T) {
 		accessConfigurationChromeScreenshot(t, browser, fmt.Sprintf("demo-lan-automatic-preview-%d", width))
 	}
 	chromeDo(t, browser, `document.querySelector('#service-form').requestSubmit();true`)
-	waitChromeEvaluation(t, browser, `location.search==='?service=local-demo-auto-lan'&&document.querySelector('#notice').textContent.includes('Accepted locally')`)
+	waitChromeEvaluation(t, browser, `location.search==='?service=local-demo-auto-lan'&&document.querySelector('#notice').textContent.includes('Service and default access policy saved.')`)
 	actual := currentLocalNetwork(t, server, "local-demo-auto-lan")
 	if actual.Name != "Local-Demo renamed office" || actual.LocalNetwork.VirtualPrefix != "10.64.8.0/24" || actual.LocalNetwork.LocalPrefix != "10.64.8.0/24" {
 		t.Fatal("automatic preview did not persist the selected mapping and final display name")

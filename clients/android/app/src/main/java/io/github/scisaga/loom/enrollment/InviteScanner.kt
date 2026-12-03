@@ -25,10 +25,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -64,10 +63,10 @@ import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
+import io.github.scisaga.loom.LoomButtonShape
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-private val ScannerGreen = Color(0xFF239B68)
 
 @Composable
 fun InviteScanner(
@@ -139,7 +138,7 @@ fun InviteScanner(
                         modifier = Modifier
                             .align(Alignment.Center)
                             .fillMaxSize(0.72f)
-                            .border(2.dp, ScannerGreen, RoundedCornerShape(16.dp))
+                            .border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp))
                             .testTag("invite-scanner-reticle"),
                     )
                     Text(
@@ -170,7 +169,7 @@ fun InviteScanner(
                         if (!granted) {
                             Button(
                                 onClick = { permission.launch(Manifest.permission.CAMERA) },
-                                colors = ButtonDefaults.buttonColors(containerColor = ScannerGreen),
+                                shape = LoomButtonShape,
                             ) { Text("允许相机") }
                         }
                     }
@@ -180,7 +179,8 @@ fun InviteScanner(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(8.dp)
-                        .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                        .clip(LoomButtonShape)
+                        .background(Color.Black.copy(alpha = 0.6f))
                         .semantics { contentDescription = "关闭扫码" }
                         .testTag("close-invite-scanner"),
                 ) {

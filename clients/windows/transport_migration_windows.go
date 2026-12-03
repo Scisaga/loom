@@ -50,16 +50,16 @@ func migrateWindowsCertified(args []string, edition clientEdition, policySelecti
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 8<<20 {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > control.DeviceRangeDeliveryMaxBytes {
 		return errors.New("replacement requires a bounded regular file")
 	}
-	body, err := io.ReadAll(io.LimitReader(file, (8<<20)+1))
+	body, err := io.ReadAll(io.LimitReader(file, control.DeviceRangeDeliveryMaxBytes+1))
 	if err != nil {
 		return err
 	}
 	defer clear(body)
-	var envelope control.DeviceViewEnvelope
-	if err := control.DecodeCanonical(body, &envelope, control.ContractDecodeLimits{MaxBytes: 8 << 20, MaxDepth: 128, MaxItems: 1 << 20}); err != nil {
+	envelope, delivery, err := deviceclient.ReadPolicySelectionReplacement(body)
+	if err != nil {
 		return err
 	}
 	if envelope.View.Platform != "windows" {
@@ -70,8 +70,19 @@ func migrateWindowsCertified(args []string, edition clientEdition, policySelecti
 		protector = clientsecret.MachineProtector{}
 	}
 	if policySelection {
+		if delivery != nil {
+			if _, err := deviceclient.PreviewPolicySelectionFile(*state, *evidence, envelope, nil, protector); err != nil {
+				return err
+			}
+			if err := deviceclient.InternetRangeFiles(*state + ".ranges").StageDelivery(*delivery); err != nil {
+				return err
+			}
+		}
 		_, err := deviceclient.MigratePolicySelectionFile(*state, *evidence, envelope, nil, protector)
 		return err
+	}
+	if envelope.View.InternetRanges != nil {
+		return errors.New("scoped configuration requires migrate-policy-selection")
 	}
 	return deviceclient.MigrateTransportFile(*state, *evidence, envelope, protector)
 }

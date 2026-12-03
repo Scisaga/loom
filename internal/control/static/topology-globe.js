@@ -42,32 +42,40 @@ export function globeLayout(nodes,viewport={width:960,height:620},camera=default
   return {width,height,cx,cy,radius,projection,project,positions,labels,unknown:unknown.length,adaptive:true};
 }
 
-function arcSamples(a,b,lane) {
-  const interpolate=d3.geoInterpolate(a,b),angle=d3.geoDistance(a,b),lift=.045+.12*angle/Math.PI+(lane||0)*.0002;
+function arcSamples(a,b) {
+  const interpolate=d3.geoInterpolate(a,b),angle=d3.geoDistance(a,b),lift=.045+.12*angle/Math.PI;
   return Array.from({length:25},(_,index)=>{
     const t=index/24,point=vector(interpolate(t)),height=1+Math.max(.02,lift)*Math.sin(Math.PI*t);
     return {x:point.x*height,y:point.y*height,z:point.z*height};
   });
 }
 
-export function globePath(a,b,diagram,lane=0,samples) {
+export function globePath(a,b,diagram,samples) {
   if(a.coordinate&&b.coordinate){
-    const points=(samples||arcSamples(a.coordinate,b.coordinate,lane)).map(diagram.project);
+    const points=(samples||arcSamples(a.coordinate,b.coordinate)).map(diagram.project);
     return 'M'+points.map(point=>round(point.x)+' '+round(point.y)).join('L');
   }
-  const dx=b.x-a.x,dy=b.y-a.y,distance=Math.hypot(dx,dy)||1,bend=lane||Math.min(40,distance*.12);
+  const dx=b.x-a.x,dy=b.y-a.y,distance=Math.hypot(dx,dy)||1,bend=Math.min(40,distance*.12);
   return `M${round(a.x)} ${round(a.y)}Q${round((a.x+b.x)/2-dy/distance*bend)} ${round((a.y+b.y)/2+dx/distance*bend)} ${round(b.x)} ${round(b.y)}`;
 }
 
 export function globeHTML(svg,view,id) {
   const nodes=list(view.Nodes),located=nodes.filter(geographicCoordinate).length;
+  const count=view.ConnectionCount;
   const protocol=view.ShowWG===false?(view.ShowHy2===false?'none':'hysteria2'):view.ShowHy2===false?'wireguard':'all';
   const option=(value,label)=>`<option value="${value}" ${protocol===value?'selected':''}>${label}</option>`;
+  const line=(label,color='gray',pattern='solid',selected=false)=>
+    `<span><svg class="globe-line-key" width="20" height="6" aria-hidden="true"><path d="M1 3H19" data-observation-color="${color}" data-observation-pattern="${pattern}" ${selected?'stroke-width="2"':''}/></svg>${label}</span>`;
   return `<div class="globe-scene" data-key="globe:${esc(id)}" data-globe-id="${esc(id)}" role="group" aria-label="Global network overview. Drag to rotate, wheel to zoom; arrow and plus/minus keys work on focused nodes.">
     <canvas data-earth-background aria-label="Natural Earth land, projected as depth shaded spherical dots"></canvas>${svg}
-    <div class="globe-corner globe-corner-tl"><div class="globe-heading"><span class="globe-wordmark">loom</span><h2>Network topology</h2></div><span class="globe-count">${nodes.length} nodes · ${view.ConnectionCount||0} connections</span></div>
+    <div class="globe-corner globe-corner-tl"><div class="globe-heading"><span class="globe-wordmark">loom</span><h2>Network topology</h2></div><span class="globe-count">${nodes.length} nodes · ${count} ${count===1?'connection':'connections'}</span></div>
     <div class="globe-corner globe-corner-tr"><label><span class="globe-sr">Transport</span><select data-globe-transport aria-label="Topology transport">${option('all','All transports')}${option('wireguard','WireGuard')}${option('hysteria2','Hy2')}${option('none','No transport')}</select></label><div class="globe-camera-tools"><button type="button" data-globe-camera="left" aria-label="Rotate left">‹</button><button type="button" data-globe-camera="right" aria-label="Rotate right">›</button><button type="button" data-globe-camera="reset" aria-label="Reset globe view">Reset</button></div></div>
-    <div class="globe-corner globe-corner-bl"><div class="globe-runtime-legend" aria-label="Current node runtime"><span><i class="globe-dot running"></i>Running</span><span><i class="globe-dot error"></i>Error</span><span><i class="globe-dot stopped"></i>Stopped</span><span><i class="globe-dot unknown"></i>Unknown</span></div><div class="globe-line-legend"><span><i class="globe-link-key"></i>Logical links</span><span><i class="globe-route-key"></i>Service path</span></div><span class="globe-hint">Drag · Scroll to zoom</span>${id==='overview-topology'?'<a href="/topology" data-nav>Open topology →</a>':''}</div>
+    <div class="globe-corner globe-corner-bl">
+      <div class="globe-runtime-legend" aria-label="Current node runtime"><span><i class="globe-dot running"></i>Running</span><span><i class="globe-dot error"></i>Error</span><span><i class="globe-dot stopped"></i>Stopped</span><span><i class="globe-dot unknown"></i>Unknown</span></div>
+      <div class="globe-line-legend" role="group" aria-label="Transport probe results">${line('Success', 'green')}${line('Some failed', 'amber')}${line('All failed', 'red', 'dotted')}${line('Unknown', 'gray', 'long-dashed')}</div>
+      <div class="globe-line-legend" role="group" aria-label="Confirmed directions and Service selection">${line('Both ways')}${line('One way', 'gray', 'short-dashed')}${line('Unconfirmed', 'gray', 'long-dashed')}${line('Selected first hop', 'gray', 'solid', true)}</div>
+      <span class="globe-hint">Drag · Scroll to zoom</span>${id==='overview-topology'?'<a href="/topology" data-nav>Open topology →</a>':''}
+    </div>
     <div class="globe-corner globe-corner-br"><span class="globe-view-title">Global overview</span><span data-globe-precision>${located} est. · ${nodes.length-located} unlocated</span><span>IP city estimate</span><span>ipwho.is / Natural Earth</span><span>Counts = colocated</span></div>
     <span class="globe-sr" aria-live="polite" data-globe-live></span>
   </div>`;
@@ -86,6 +94,7 @@ export function bindGlobe(container) {
   const camera={...(cameras.get(scene.dataset.globeId)||defaults)},reduced=matchMedia('(prefers-reduced-motion: reduce)');
   let nodes=[],width=0,height=0,diagram,pending=false,visible=true,drag=null,animation=0,wheelTimer,theme={},sprite;
   let nodeElements=new Map(),paths=[],arcCache=new Map(),labelWidths=new Map(),cornerBoxes=[],clusters=new Map();
+  let topologyNodes='',layoutElements=[];
   const listen=(type,handler,options={})=>scene.addEventListener(type,handler,{...options,signal});
   const remember=()=>cameras.set(scene.dataset.globeId,{...camera});
   const themeColor=name=>{
@@ -130,11 +139,17 @@ export function bindGlobe(container) {
     }
   }
   function refresh(){
-    nodes=JSON.parse(svg.dataset.topologyNodes||'[]');
+    scene.classList.toggle('is-dragging',!!drag?.moved);
+    const source=svg.dataset.topologyNodes||'[]';
+    const elements=[...svg.querySelectorAll('.topology-edge path,.topology-node > circle,.topology-node > rect.node,.route-local-exit')];
+    if(diagram&&source===topologyNodes&&elements.length===layoutElements.length&&elements.every((element,index)=>element===layoutElements[index])){
+      placeLabels();
+      return;
+    }
+    topologyNodes=source;layoutElements=elements;
+    nodes=JSON.parse(source);
     nodeElements=new Map([...svg.querySelectorAll('.topology-node')].map(element=>[element.dataset.node,element]));
-    paths=[...svg.querySelectorAll('.topology-edge,.topology-route')];
-    const lanes=new Map(paths.filter(element=>element.matches('g')).map(element=>[element.dataset.connectionKey,element.dataset.lane||'0']));
-    for(const element of paths)if(element.matches('path'))element.dataset.lane=lanes.get(element.dataset.connectionKey)||'0';
+    paths=[...svg.querySelectorAll('.topology-edge')];
     arcCache=new Map();labelWidths=new Map();
     measure();if(width&&height)draw();
   }
@@ -142,13 +157,15 @@ export function bindGlobe(container) {
     const occupied=[],maximum=width<500?5:width<750?9:14;
     const active=document.activeElement?.closest('.topology-node')?.dataset.node;
     const locked=container.dataset.locked||'',hover=svg.querySelector('.topology-node.is-preview')?.dataset.node||'';
-    const priority=node=>(node.ID===active?10000:node.ID===locked?9000:node.ID===hover?8000:0)+(diagram.positions.get(node.ID).z>0?1000:0)+diagram.positions.get(node.ID).z*80;
+    const priority=node=>(node.ID===active?10000:node.ID===locked?9000:node.ID===hover?8000:0)+(diagram.positions.get(node.ID).z>0?1000:0);
     const candidates=[...nodes].sort((a,b)=>priority(b)-priority(a)||compare(a.ID,b.ID));
     for(const node of candidates){
       const point=diagram.positions.get(node.ID),element=nodeElements.get(node.ID),label=element.querySelector('.topology-label');
       const forced=[active,locked,hover].includes(node.ID),size=labelWidths.get(node.ID)||{width:76,height:26},labelWidth=size.width,labelHeight=size.height;
-      label.setAttribute('hidden','');
-      if(!forced&&(point.z<.12||occupied.length>=maximum))continue;
+      if(!forced&&(point.z<.12||occupied.length>=maximum)){
+        label.toggleAttribute('hidden',true);
+        continue;
+      }
       let box=null;
       search:for(const right of [point.x>=diagram.cx,point.x<diagram.cx])for(const dy of [0,-labelHeight-3,labelHeight+3,-labelHeight-31,labelHeight+31]){
         const left=right?point.x+19:point.x-19-labelWidth,top=point.y-labelHeight/2+dy;
@@ -158,8 +175,9 @@ export function bindGlobe(container) {
         if(!forced&&[...diagram.positions].some(([id,p])=>id!==node.ID&&p.z>.1&&p.x>left-6&&p.x<candidate.right+6&&p.y>top-6&&p.y<candidate.bottom+6))continue;
         box=candidate;break search;
       }
+      label.toggleAttribute('hidden',!box);
       if(!box)continue;
-      occupied.push(box);label.removeAttribute('hidden');
+      occupied.push(box);
       const text=label.querySelector('text'),rect=label.querySelector('rect'),leader=label.querySelector('.node-leader');
       rect.setAttribute('x',box.left);rect.setAttribute('y',box.top);rect.setAttribute('width',labelWidth);rect.setAttribute('height',labelHeight);
       text.setAttribute('x',box.left+8);text.setAttribute('y',box.top+17);text.setAttribute('text-anchor','start');
@@ -215,10 +233,10 @@ export function bindGlobe(container) {
     context.globalAlpha=1;
     for(const element of paths){
       const a=diagram.positions.get(element.dataset.from),b=diagram.positions.get(element.dataset.to);if(!a||!b)continue;
-      const key=element.dataset.connectionKey||element.dataset.key,lane=Number(element.dataset.lane||0);
-      let samples=arcCache.get(key);if(!samples&&a.coordinate&&b.coordinate){samples=arcSamples(a.coordinate,b.coordinate,lane);arcCache.set(key,samples);}
-      const d=globePath(a,b,diagram,lane,samples);
-      if(element.matches('path'))element.setAttribute('d',d);else for(const path of element.querySelectorAll('path'))path.setAttribute('d',d);
+      const key=element.dataset.topologyPair;
+      let samples=arcCache.get(key);if(!samples&&a.coordinate&&b.coordinate){samples=arcSamples(a.coordinate,b.coordinate);arcCache.set(key,samples);}
+      const d=globePath(a,b,diagram,samples);
+      for(const path of element.querySelectorAll('path'))path.setAttribute('d',d);
       element.dataset.depth=a.z<0&&b.z<0?'back':'front';
     }
     for(const node of nodes){
@@ -252,9 +270,12 @@ export function bindGlobe(container) {
     camera.zoom=clamp(camera.zoom*Math.exp(-clamp(event.deltaY*unit,-240,240)*.0015),.7,1.45);schedule();
     clearTimeout(wheelTimer);wheelTimer=setTimeout(()=>{remember();scene.querySelector('[data-globe-live]').textContent='Zoom '+Math.round(camera.zoom*100)+' percent';},160);
   },{passive:false});
+  // Moving geometry must not change the hover preview during a drag.
+  for(const type of ['pointerover','pointerout','pointerenter','pointerleave'])listen(type,event=>{if(drag)event.stopImmediatePropagation();},{capture:true});
+  listen('dragstart',event=>{if(!event.target.closest('.globe-corner'))event.preventDefault();});
   listen('pointerdown',event=>{
-    if(event.button!==0||event.target.closest('.globe-corner'))return;
     scene.dataset.dragged='false';
+    if(event.button!==0||event.isPrimary===false||event.target.closest('.globe-corner'))return;
     animation++;drag={id:event.pointerId,x:event.clientX,y:event.clientY,yaw:camera.yaw,pitch:camera.pitch,touch:event.pointerType==='touch',moved:false};
   });
   listen('pointermove',event=>{
@@ -265,7 +286,7 @@ export function bindGlobe(container) {
     if(!drag.moved){drag.moved=true;scene.setPointerCapture(event.pointerId);scene.classList.add('is-dragging');}
     camera.yaw=drag.yaw+dx*.006;camera.pitch=clamp(drag.pitch+(drag.touch?0:dy*.004),-1.4,1.4);schedule();
   });
-  const stop=event=>{if(!drag||drag.id!==event.pointerId)return;const moved=drag.moved;drag=null;scene.classList.remove('is-dragging');if(scene.hasPointerCapture(event.pointerId))scene.releasePointerCapture(event.pointerId);scene.dataset.dragged=String(moved);remember();};
+  const stop=event=>{if(!drag||drag.id!==event.pointerId||event.type==='lostpointercapture'&&event.target!==scene)return;const moved=drag.moved;drag=null;scene.classList.remove('is-dragging');if(scene.hasPointerCapture(event.pointerId))scene.releasePointerCapture(event.pointerId);scene.dataset.dragged=String(moved&&event.type==='pointerup');remember();};
   for(const event of ['pointerup','pointercancel','lostpointercapture'])listen(event,stop);
   listen('click',event=>{if(scene.dataset.dragged==='true'){event.preventDefault();event.stopImmediatePropagation();scene.dataset.dragged='false';}},{capture:true});
   listen('click',event=>{const cluster=event.target.closest('[data-globe-cluster]');if(cluster){event.stopPropagation();chooseColocation(cluster);return;}const action=event.target.closest('[data-globe-camera]')?.dataset.globeCamera;if(action==='left')move(camera.yaw-.38,camera.pitch);if(action==='right')move(camera.yaw+.38,camera.pitch);if(action==='reset')move(defaults.yaw,defaults.pitch,defaults.zoom);});
@@ -278,10 +299,10 @@ export function bindGlobe(container) {
   });
   listen('focusin',event=>{
     const node=nodes.find(node=>node.ID===event.target.closest('.topology-node')?.dataset.node);
-    if(node&&geographicCoordinate(node)&&diagram.positions.get(node.ID).z<.05&&event.target.matches(':focus-visible')&&!drag){const [lon,lat]=geographicCoordinate(node);move(-lon*radians,lat*radians);}
-    schedule();
+    if(node&&geographicCoordinate(node)&&diagram?.positions.get(node.ID)?.z<.05&&event.target.matches(':focus-visible')&&!drag){const [lon,lat]=geographicCoordinate(node);move(-lon*radians,lat*radians);}
+    if(diagram)placeLabels();
   });
-  for(const type of ['pointerover','pointerleave','focusout','click'])listen(type,()=>schedule());
+  for(const type of ['pointerover','pointerout','focusout','click'])listen(type,()=>{if(diagram)placeLabels();});
   const sizeObserver=new ResizeObserver(measure);sizeObserver.observe(scene);for(const corner of scene.querySelectorAll('.globe-corner'))sizeObserver.observe(corner);
   const intersection=new IntersectionObserver(entries=>{visible=entries[0].isIntersecting;if(!scene.isConnected){dispose();return;}if(visible)schedule();});intersection.observe(scene);
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{palette();schedule();},{signal});

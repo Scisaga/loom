@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -99,15 +100,25 @@ func TestWebChromeServiceEditsProbeURLsAndRestrictionTogether(t *testing.T) {
 	if chromeDo(t, debug, `(()=>{const f=document.querySelector('#service-form');return !f.elements.restrict_to_probe_targets.checked&&!f.elements.probe_urls.required&&!f.querySelector('[name=access_scope]')&&!f.querySelector('[name=matchers]')&&!document.querySelector('a[href="/services?tab=probes"]')})()`) != true {
 		t.Fatal("new Internet service did not expose only probe URLs and its restriction flag")
 	}
-	chromeDo(t, debug, `(()=>{const f=document.querySelector('#service-form');f.elements.id.value='demo-ordinary';f.elements.name.value='Demo ordinary internet';f.elements.probe_urls.value='https://demo-one.example/health\nhttps://demo-two.example/health';f.requestSubmit();return true})()`)
-	waitChromeEvaluation(t, debug, `document.querySelector('#service-form')?.elements.id.value==='demo-ordinary'&&document.querySelector('#notice').textContent.includes('Accepted locally')&&!new URLSearchParams(location.search).has('new')`)
+	if chromeDo(t, debug, `(()=>{
+	 const form=document.querySelector('#service-form'), probes=form.elements.probe_urls, clipboard=new DataTransfer();
+	 form.elements.id.value='demo-ordinary';form.elements.name.value='Demo ordinary internet';
+	 clipboard.setData('text/plain','https://demo-two.example/health\nhttps://demo-one.example/a%20b?q=a,b');
+	 probes.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:clipboard}));
+	 if(probes.tagName!=='INPUT'||probes.value!=='https://demo-two.example/health https://demo-one.example/a%20b?q=a,b')return false;
+	 form.requestSubmit();return true;
+	})()`) != true {
+		t.Fatal("the single-line probe field did not handle a pasted list")
+	}
+	waitChromeEvaluation(t, debug, `document.querySelector('#service-form')?.elements.id.value==='demo-ordinary'&&document.querySelector('#notice').textContent.includes('Service and default access policy saved.')&&!new URLSearchParams(location.search).has('new')`)
 	p := server.Runtime.Authority.Snapshot()
 	found := false
 	for _, service := range p.NetworkIntent.Services {
 		if service.ID != "demo-ordinary" {
 			continue
 		}
-		found = service.IsPublicInternet() && service.RestrictToProbeTargets != nil && !*service.RestrictToProbeTargets && service.Matchers == nil && len(service.ProbeURLs) == 2
+		found = service.IsPublicInternet() && service.RestrictToProbeTargets != nil && !*service.RestrictToProbeTargets && service.Matchers == nil &&
+			slices.Equal(service.ProbeURLs, []string{"https://demo-one.example/a%20b?q=a,b", "https://demo-two.example/health"})
 	}
 	if !found {
 		t.Fatal("normal Service entry did not persist the restriction flag and probe configuration")

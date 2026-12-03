@@ -94,7 +94,7 @@ func ChooseWithNativeStability(routes []RouteCandidate, observations, native []O
 	if rule.Validate() != nil || clockMS < 0 {
 		return Selection{}, memory, errors.New("invalid performance clock or rule")
 	}
-	evaluation, err := evaluateNativeRouting(routes, observations, native, resources, shared, preference, current.CandidateID, generation, now, targets)
+	evaluation, err := evaluateNativeRouting(routes, observations, native, resources, shared, preference, current.CandidateID, generation, now, targets, rule)
 	if err != nil {
 		return Selection{}, memory, err
 	}
@@ -464,8 +464,18 @@ func significantTransportGain(before, after routeEvidence, rule PerformanceRule)
 	return delta >= relative && delta >= absolute
 }
 
+// Within one fixed Internet access scope, use the measured one-hop RTT as the
+// reference in both directions. Incomplete paths and local egress cannot vote.
+func preferOneHop(direct, relay routeEvidence, rule PerformanceRule) bool {
+	return direct.route.FixedExit && strings.HasPrefix(direct.route.Scope, "internet:") &&
+		len(direct.route.Chain) == 1 && direct.route.Chain[0] != direct.route.SourceNode &&
+		len(relay.route.Chain) > 1 && relay.route.Chain[0] != relay.route.SourceNode &&
+		direct.entryReady && relay.entryReady && !direct.failed && !relay.failed &&
+		direct.cost != nil && relay.cost != nil && !significantTransportGain(direct, relay, rule)
+}
+
 func (e routingEvaluation) transportImprovement(before, after routeEvidence, rule PerformanceRule) (map[string]routeFact, bool) {
-	if !significantTransportGain(before, after, rule) {
+	if !significantTransportGain(before, after, rule) && !preferOneHop(after, before, rule) {
 		return nil, false
 	}
 	facts := map[string]routeFact{}

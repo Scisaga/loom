@@ -165,6 +165,40 @@ func TestConflictResolutionCausalCoverageAndLaterConcurrentFact(t *testing.T) {
 	}
 }
 
+func TestConflictResolutionRequiresThirdControlBranch(t *testing.T) {
+	fixture := newMaterialFixtureWithMembers(t, "a", "b", "c")
+	service := materialTestService("demo-service")
+	create := fixture.sign(t, 0, 1, nil, "demo-create", "service.put", "service", service.ID, service)
+	initial := materialTestID(t, create)
+	service.Name = "Demo branch A"
+	left := fixture.sign(t, 0, 2, &create, "demo-left", "service.put", "service", service.ID, service, initial)
+	service.Name = "Demo branch B"
+	right := fixture.sign(t, 1, 1, nil, "demo-right", "service.put", "service", service.ID, service, initial)
+	service.Name = "Demo branch C"
+	third := fixture.sign(t, 2, 1, nil, "demo-third", "service.put", "service", service.ID, service, initial)
+	originals := []Material{create, left, right, third}
+	refs := []string{materialTestID(t, left), materialTestID(t, right), materialTestID(t, third)}
+	sort.Strings(refs)
+	base, err := Project(fixture.genesis, nil, originals)
+	target, found := base.CurrentTarget("service", service.ID)
+	if err != nil || !found || !target.Conflicted || !reflect.DeepEqual(target.MaterialIDs, refs) || len(base.NetworkIntent.Services) != 0 {
+		t.Fatal("three concurrent originals did not suspend the Service", err)
+	}
+	service.Name = "Demo reviewed result"
+	incomplete := ConflictResolution{Conflicts: refs[:2], Action: "put", Value: service}
+	if validateResolutionTarget(Material{TargetKind: "service", TargetID: service.ID, Payload: incomplete}, base) == nil {
+		t.Fatal("the current administrative view allowed partial conflict review")
+	}
+	resolution := ConflictResolution{Conflicts: refs, Action: "put", Value: service}
+	resolved := fixture.sign(t, 0, 3, &left, "demo-resolve", "conflict.resolve", "service", service.ID, resolution, refs...)
+	combined := []Material{resolved, third, create, right, left}
+	final, err := Project(fixture.genesis, nil, combined)
+	target, _ = final.CurrentTarget("service", service.ID)
+	if err != nil || target.Conflicted || !reflect.DeepEqual(final.NetworkIntent.Services, []Service{service}) {
+		t.Fatal("complete review did not restore the Service after out-of-order delivery", err)
+	}
+}
+
 func conflictTestJoinedDevice(t *testing.T) (materialFixture, []Material, DeviceAuthorization) {
 	t.Helper()
 	f := newMaterialFixture(t)

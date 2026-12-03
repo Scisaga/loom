@@ -14,6 +14,7 @@ type ResourceProbe struct {
 	PolicyID     string
 	DiagnosticID string
 	NetworkID    string
+	SourceNodeID string
 	Resource     TransportResource
 	Credential   string
 	SpecDigest   string
@@ -26,8 +27,15 @@ func (probe ResourceProbe) Action() string {
 	return "hysteria2_echo"
 }
 
+func (probe ResourceProbe) PublicPort() int {
+	if probe.Resource.Kind == "hysteria2" {
+		return probe.Resource.PeerDialPort(probe.SourceNodeID)
+	}
+	return probe.Resource.DialPort
+}
+
 func (probe ResourceProbe) Target() string {
-	return net.JoinHostPort(probe.Resource.DialHost, strconv.Itoa(probe.Resource.DialPort))
+	return net.JoinHostPort(probe.Resource.DialHost, strconv.Itoa(probe.PublicPort()))
 }
 
 // FirstHopProbes chooses one already authorized login per public first hop.
@@ -127,7 +135,7 @@ func CandidateFirstHopProbes(view DeviceExecution) (map[string]ResourceProbe, er
 		if err != nil {
 			return nil, err
 		}
-		probe := ResourceProbe{PolicyID: route.PolicyID, DiagnosticID: "entry:" + diagnostic, NetworkID: view.NetworkID, Resource: resource, Credential: credential, SpecDigest: digest}
+		probe := ResourceProbe{PolicyID: route.PolicyID, DiagnosticID: "entry:" + diagnostic, NetworkID: view.NetworkID, SourceNodeID: view.DeviceID, Resource: resource, Credential: credential, SpecDigest: digest}
 		executions[resource.ID+"\x00"+route.PolicyID], result[route.ID] = probe, probe
 	}
 	return result, nil

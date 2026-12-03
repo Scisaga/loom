@@ -210,6 +210,17 @@ func (store *ObservationStore) walkDeviceCounterHistory(ctx context.Context, net
 				}
 				position := positions[offset]
 				value := index.Get(position.key)
+				if value == nil {
+					pruned, err := reportLocationPruned(tx, position.key)
+					if err != nil {
+						return err
+					}
+					if pruned {
+						rows = append(rows, row{})
+						offset++
+						continue
+					}
+				}
 				if len(value) == 0 || len(value) > controlHTTPBodyLimit {
 					return errors.New("pinned counter projection is absent or exceeds its input boundary")
 				}
@@ -254,6 +265,9 @@ func (store *ObservationStore) walkDeviceCounterHistory(ctx context.Context, net
 		}
 		decodedLayouts := map[[sha256.Size]byte]*reportCounterLayout{}
 		for i, row := range rows {
+			if row.value == nil {
+				continue
+			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}

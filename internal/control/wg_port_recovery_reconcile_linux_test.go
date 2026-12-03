@@ -8,8 +8,11 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,9 +24,9 @@ import (
 )
 
 func TestWGPortRecoveryReconcilesAnotherMembersFactAndStopsConcurrentEdit(t *testing.T) {
-	for _, concurrentEdit := range []bool{false, true} {
-		t.Run(fmt.Sprint("concurrent-edit-", concurrentEdit), func(t *testing.T) {
-			server, fixture := remoteWGRecoveryFixture(t)
+	for _, mode := range []string{"verified", "concurrent_edit", "receiver_apply_failed"} {
+		t.Run(mode, func(t *testing.T) {
+			server, fixture := remoteWGRecoveryFixture(t, false)
 			before := server.Runtime.Authority.Snapshot()
 			resource := wgPortRecoveryResource(before, fixture.link.ResourceID)
 			head, err := server.wgPortRecoveryHead(before, resource.ID)
@@ -33,11 +36,18 @@ func TestWGPortRecoveryReconcilesAnotherMembersFactAndStopsConcurrentEdit(t *tes
 			var checks, deliveries atomic.Int32
 			var once sync.Once
 			var editErr error
-			mapping := localconfig.IngressMapping{Purpose: "demo-ingress", Protocol: "udp", PublicHost: resource.DialHost, PublicPorts: localconfig.PortRange{First: resource.DialPort, Last: resource.DialPort + 1}, HostAddress: resource.DialHost, HostPorts: localconfig.PortRange{First: resource.DialPort, Last: resource.DialPort + 1}}
-			server.SSH = recoveryManagementFixture{local: server.Config.NodeID, nodes: []localconfig.NodeNetwork{{ID: resource.OwnerNodeID, Ingress: []localconfig.IngressMapping{mapping}}},
+			mapping := localconfig.IngressMapping{Purpose: "wireguard", Protocol: "udp", PublicHost: resource.DialHost, PublicPorts: localconfig.PortRange{First: resource.DialPort, Last: resource.DialPort + 1}, HostAddress: resource.DialHost, HostPorts: localconfig.PortRange{First: resource.DialPort, Last: resource.DialPort + 1}}
+			server.SSH = recoveryManagementFixture{
+				run: func(script string) ([]byte, error) {
+					if strings.Contains(script, "wg-ingress") {
+						return CanonicalEncode(WireGuardIngressReadback{ResourceID: resource.ID, DialHost: resource.DialHost, DialPort: resource.DialPort,
+							Revision: ReleaseDigest([]byte("demo-wg-ingress")), ConfiguredPort: resource.DialPort, ListenPort: resource.DialPort, Ingress: []localconfig.IngressMapping{mapping}})
+					}
+					return CanonicalEncode([]int{resource.DialPort})
+				},
 				check: func(DeviceView) error {
 					checks.Add(1)
-					if concurrentEdit {
+					if mode == "concurrent_edit" {
 						once.Do(func() {
 							manual := resource
 							manual.DialPort += 2
@@ -53,7 +63,9 @@ func TestWGPortRecoveryReconcilesAnotherMembersFactAndStopsConcurrentEdit(t *tes
 					return editErr
 				},
 				deliver: func(envelope DeviceViewEnvelope) error {
-					deliveries.Add(1)
+					if deliveries.Add(1) == 1 && mode == "receiver_apply_failed" {
+						return fmt.Errorf("demo receiver did not apply the trial")
+					}
 					p := server.Runtime.Authority.Snapshot()
 					now := time.Now()
 					current := &wgRecoveryFixture{p: p, keys: fixture.keys, now: now}
@@ -72,6 +84,12 @@ func TestWGPortRecoveryReconcilesAnotherMembersFactAndStopsConcurrentEdit(t *tes
 						sequence = 4
 					}
 					report := current.report(t, envelope.View.DeviceID, sequence, now, observations)
+					for i, listener := range *report.Runtime.Resources {
+						if listener.ResourceID == resource.ID && mode == "verified" {
+							(*report.Runtime.Resources)[i].WireGuardUDPPorts = []int{resource.DialPort + 1}
+						}
+					}
+					report = current.sign(t, report)
 					identity, _ := identityFor(p, report.DeviceID)
 					return server.Runtime.Reports.Put(report, identity.DevicePublicKey)
 				}}
@@ -81,17 +99,25 @@ func TestWGPortRecoveryReconcilesAnotherMembersFactAndStopsConcurrentEdit(t *tes
 			if checks.Load() != 2 {
 				t.Fatal("another member's fact never reached the existing management preflight", checks.Load(), err)
 			}
-			if concurrentEdit {
+			if mode == "concurrent_edit" {
 				if err == nil || editErr != nil || actual.DialPort != resource.DialPort+2 || deliveries.Load() != 0 {
 					t.Fatal("concurrent manual edit did not stop recovery before signing/delivery", err, editErr)
 				}
 				return
 			}
-			if err != nil || actual.DialPort != resource.DialPort+1 || deliveries.Load() != 2 {
-				t.Fatal("existing executor did not complete another member's ordinary resource change", err)
+			if mode == "receiver_apply_failed" {
+				head, headErr := server.wgPortRecoveryHead(after, resource.ID)
+				if err == nil || headErr != nil || !strings.HasPrefix(head.RequestID, wgPeerPortPrefix+"restore-") ||
+					!reflect.DeepEqual(actual, resource) || !reflect.DeepEqual(before.Config, after.Config) || deliveries.Load() != 3 {
+					t.Fatal("failed scoped delivery did not restore the exact former resource", err, headErr)
+				}
+				return
+			}
+			if err != nil || actual.DialPort != resource.DialPort || actual.PeerDialPort(fixture.link.FromNodeID) != resource.DialPort+1 || deliveries.Load() != 2 {
+				t.Fatal("existing executor did not complete the scoped peer change", err)
 			}
 			next, err := server.wgPortRecoveryHead(after, resource.ID)
-			actual.DialPort = resource.DialPort
+			actual.WireGuardPeerPorts = nil
 			if err != nil || next.IssuerControlID != server.Config.ControlID || !reflect.DeepEqual(actual, resource) || !reflect.DeepEqual(before.Config, after.Config) || !reflect.DeepEqual(before.DeviceAuthorizations, after.DeviceAuthorizations) {
 				t.Fatal("recovery changed identity, membership, or another resource field", err)
 			}
@@ -99,7 +125,25 @@ func TestWGPortRecoveryReconcilesAnotherMembersFactAndStopsConcurrentEdit(t *tes
 	}
 }
 
-func remoteWGRecoveryFixture(t *testing.T) (*Server, *wgRecoveryFixture) {
+func TestWGPortRecoveryLeavesAnotherMembersTrialToItsSigner(t *testing.T) {
+	server, fixture := remoteWGRecoveryFixture(t, true)
+	before := server.Runtime.Authority.Snapshot()
+	var deliveries atomic.Int32
+	server.SSH = recoveryManagementFixture{deliver: func(DeviceViewEnvelope) error {
+		deliveries.Add(1)
+		return fmt.Errorf("demo follower cannot deliver the trial")
+	}}
+	if err := server.reconcileWGPorts(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	after := server.Runtime.Authority.Snapshot()
+	head, err := server.wgPortRecoveryHead(after, fixture.link.ResourceID)
+	if err != nil || head.RequestID != "wg-peer-port-demo-remote-trial" || deliveries.Load() != 0 || !reflect.DeepEqual(before, after) {
+		t.Fatal("a follower must leave the signer's trial intact", err, deliveries.Load())
+	}
+}
+
+func remoteWGRecoveryFixture(t *testing.T, foreignTrial bool) (*Server, *wgRecoveryFixture) {
 	t.Helper()
 	f := newMaterialFixture(t)
 	authorities, configs := materialAuthorities(t, f)
@@ -117,7 +161,16 @@ func remoteWGRecoveryFixture(t *testing.T) (*Server, *wgRecoveryFixture) {
 		if len(history) > 0 {
 			previous = &history[len(history)-1]
 		}
-		material := f.sign(t, 1, U64(len(history)+1), previous, fmt.Sprintf("demo-remote-%d", len(history)+1), operation, kind, id, payload, dependencies...)
+		request := fmt.Sprintf("demo-remote-%d", len(history)+1)
+		if operation == "resource.put" && id == "demo-entry-wg" {
+			// The other resource's old node-wide recovery predates retained
+			// reports. It must not take priority over a new scoped failure.
+			request = "wg-port-recovery-demo-retired-attempt"
+		}
+		if resource, ok := payload.(TransportResource); ok && resource.WireGuardPeerPorts != nil {
+			request = "wg-peer-port-demo-remote-trial"
+		}
+		material := f.sign(t, 1, U64(len(history)+1), previous, request, operation, kind, id, payload, dependencies...)
 		body, id, err := EncodeMaterial(material)
 		if err != nil {
 			t.Fatal(err)
@@ -126,7 +179,7 @@ func remoteWGRecoveryFixture(t *testing.T) (*Server, *wgRecoveryFixture) {
 			t.Fatal(err)
 		}
 		history = append(history, material)
-		if operation == "resource.put" {
+		if operation == "resource.put" && !strings.HasPrefix(request, wgPeerPortPrefix) {
 			path, _ := runtime.Authority.materialPath(id)
 			if err := unix.Setxattr(path, receptionAttribute, binary.BigEndian.AppendUint64(nil, uint64(fixture.now.Add(-10*time.Minute).UnixNano())), 0); err != nil {
 				t.Fatal(err)
@@ -161,6 +214,16 @@ func remoteWGRecoveryFixture(t *testing.T) (*Server, *wgRecoveryFixture) {
 			}
 		}
 	}
+	if foreignTrial {
+		p := runtime.Authority.Snapshot()
+		link := testDerivedLink(t, p, "demo-entry", "demo-exit")
+		resource := wgPortRecoveryResource(p, link.ResourceID)
+		target, _ := p.CurrentTarget("resource", resource.ID)
+		source, _ := p.CurrentTarget("device", link.FromNodeID)
+		owner, _ := p.CurrentTarget("device", link.ToNodeID)
+		appendFact("resource.put", "resource", resource.ID, withPeerPort(resource, link.FromNodeID, resource.DialPort+1),
+			target.MaterialIDs[0], source.MaterialIDs[0], owner.MaterialIDs[0])
+	}
 	fixture.p = runtime.Authority.Snapshot()
 	fixture.link = testDerivedLink(t, fixture.p, "demo-entry", "demo-exit")
 	for index, before := range []time.Duration{41 * time.Second, 21 * time.Second, time.Second} {
@@ -175,4 +238,66 @@ func remoteWGRecoveryFixture(t *testing.T) (*Server, *wgRecoveryFixture) {
 		t.Fatal(err)
 	}
 	return server, fixture
+}
+
+func TestChromeWGIngressDeviceEditorReadsAndSavesCorrespondingRanges(t *testing.T) {
+	server, fixture := remoteWGRecoveryFixture(t, false)
+	resource := wgPortRecoveryResource(fixture.p, fixture.link.ResourceID)
+	hy2 := hy2ProjectionFixture(t).NetworkIntent.Resources[0]
+	hy2.OwnerNodeID, hy2.DialHost, hy2.DialPort = resource.OwnerNodeID, resource.DialHost, resource.DialPort+2
+	owner, _ := fixture.p.CurrentTarget("device", resource.OwnerNodeID)
+	body, err := EncodeOperation(Operation{Schema: 3, RequestID: "demo-wg-ingress-existing-hy2", Operation: "resource.put", TargetKind: "resource", TargetID: hy2.ID, Dependencies: owner.MaterialIDs, Payload: hy2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.Runtime.Submit(context.Background(), body); err != nil {
+		t.Fatal(err)
+	}
+	first := ReleaseDigest([]byte("demo-revision-first"))
+	view := WireGuardIngressReadback{ResourceID: resource.ID, Revision: first, DialHost: resource.DialHost,
+		DialPort: resource.DialPort, ConfiguredPort: 50000, ListenPort: 50000, Ingress: []localconfig.IngressMapping{}}
+	var saved atomic.Bool
+	server.SSH = recoveryManagementFixture{run: func(script string) ([]byte, error) {
+		text := strings.ReplaceAll(script, `'"'"'`, "'")
+		_, rest, found := strings.Cut(text, "CHANGE=bytes.fromhex('")
+		raw, _, _ := strings.Cut(rest, "')")
+		body, err := hex.DecodeString(raw)
+		if !found || err != nil {
+			return nil, fmt.Errorf("missing mapping edit")
+		}
+		if string(body) != "null" {
+			var edit WireGuardIngressEdit
+			if err := DecodeCanonical(body, &edit, ContractDecodeLimits{MaxBytes: 8192, MaxDepth: 8, MaxItems: 128}); err != nil {
+				return nil, err
+			}
+			if edit.Revision != first || len(edit.Ingress) != 1 || edit.Ingress[0].HostPorts.First != 50000 ||
+				edit.Ingress[0].HostPorts.Last != 50001 || edit.Ingress[0].PublicPorts.Last != resource.DialPort+1 {
+				return nil, fmt.Errorf("wrong corresponding port ranges")
+			}
+			view.Ingress, view.Revision = edit.Ingress, ReleaseDigest([]byte("demo-revision-next"))
+			saved.Store(true)
+		}
+		return CanonicalEncode(view)
+	}}
+	host := httptest.NewServer(server.AdminHandler())
+	defer host.Close()
+	debug := openCommandChrome(t, host.URL+"/devices/"+resource.OwnerNodeID)
+	waitChromeEvaluation(t, debug, "!!document.querySelector('#device-wg-ingress')")
+	chromeDo(t, debug, `(()=>{const panel=document.querySelector('#device-wg-ingress');panel.open=true;panel.querySelector('button').click();return true})()`)
+	waitChromeEvaluation(t, debug, "!!document.querySelector('[data-wg-ingress-form]')")
+	submitRange := func(last int, local string) {
+		chromeDo(t, debug, fmt.Sprintf(`(()=>{const form=document.querySelector('[data-wg-ingress-form]');form.elements.setup_wg_ranges.value=%q;form.elements.setup_wg_local_ranges.value=%q;form.requestSubmit();return true})()`, fmt.Sprintf("%d-%d", resource.DialPort, last), local))
+	}
+	submitRange(resource.DialPort+1, "50000")
+	waitChromeEvaluation(t, debug, `document.querySelector('[data-wg-ingress-form] [role="alert"]')?.textContent.includes('same number of ports')`)
+	submitRange(hy2.DialPort, "50000-50002")
+	waitChromeEvaluation(t, debug, `document.querySelector('[data-wg-ingress-form] [role="alert"]')?.textContent.includes('contains the assigned Hy2 public UDP port')`)
+	if saved.Load() {
+		t.Fatal("conflicting public mapping reached the node")
+	}
+	submitRange(resource.DialPort+1, "50000-50001")
+	waitChromeEvaluation(t, debug, `document.querySelector('[data-wg-ingress-form] [role="alert"]')?.textContent.includes('Mapping saved')`)
+	if !saved.Load() {
+		t.Fatal("device edit did not reach the authenticated management transport")
+	}
 }

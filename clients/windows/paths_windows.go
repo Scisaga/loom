@@ -46,7 +46,7 @@ type windowsPathDisplay struct {
 func windowsBusinessDetails(view control.DeviceView, status windowsRuntimeStatus, scope, selected string, now time.Time) string {
 	_, targets := windowsProbeTargets(view, status.Preference.PolicyForScope(scope))
 	allowed := map[string]bool{}
-	execution, _ := control.ProjectDeviceCandidates(view, clientmodel.MeasurementPolicies(status.Preference))
+	execution, _ := control.ProjectDeviceCandidates(view, clientmodel.MeasurementPolicies(status.Preference, view))
 	for _, route := range execution.Routes {
 		if route.PolicyID == status.Preference.PolicyForScope(scope) {
 			allowed[route.ID] = true
@@ -181,7 +181,7 @@ func (app *portableGUI) watchCurrentPaths(ctx context.Context, sequence uint64) 
 			now := time.Now()
 			byID := map[string]string{}
 			if lkg != nil {
-				execution, _ := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(preference))
+				execution, _ := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(preference, lkg.View))
 				for _, route := range execution.Routes {
 					nodes, _, _ := control.CandidateTopologyEstimate(execution, route)
 					chain := "本机 → 目标（直连）"

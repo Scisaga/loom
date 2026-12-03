@@ -27,6 +27,14 @@ type deviceConfigInputs struct {
 	projection Projection
 	proof      ControlProof
 	changed    <-chan struct{}
+	ranges     confirmedInternetRanges
+}
+
+func (input deviceConfigInputs) rangeProof() *[]InternetRangeCertificate {
+	if input.projection.InternetRangeFrontier == nil {
+		return nil
+	}
+	return &input.ranges.proof
 }
 
 // This notification has no authority or durable progress of its own. Writers
@@ -51,7 +59,8 @@ func (a *Authority) deviceConfigInputs() (deviceConfigInputs, error) {
 	if a.blocked != nil {
 		return deviceConfigInputs{}, a.blocked
 	}
-	return deviceConfigInputs{a.deviceConfigRevision, a.projection, ControlProof{Genesis: a.genesis, Successors: a.certificates}, a.deviceConfigChanged}, nil
+	return deviceConfigInputs{revision: a.deviceConfigRevision, projection: a.projection,
+		proof: ControlProof{Genesis: a.genesis, Successors: a.certificates}, changed: a.deviceConfigChanged, ranges: a.internetRanges}, nil
 }
 
 func (a *Authority) deviceConfigInputsCurrent(input deviceConfigInputs) bool {
@@ -412,7 +421,8 @@ func (request *deviceConfigRequest) value(ctx context.Context, device string, fu
 			return nil, err
 		}
 		envelope, body, err := signDeviceConfigView(DeviceViewEnvelope{Schema: 3, NetworkID: request.input.projection.NetworkID, GenesisDigest: request.config.GenesisID,
-			IssuerControlID: request.member.ControlID, IssuerKeyID: keyID, ControlProof: request.input.proof, FactFrontier: request.input.projection.Frontier}, view, request.key)
+			IssuerControlID: request.member.ControlID, IssuerKeyID: keyID, ControlProof: request.input.proof, FactFrontier: request.input.projection.Frontier,
+			RangeFrontier: request.input.projection.InternetRangeFrontier, RangeProof: request.input.rangeProof()}, view, request.key)
 		if err != nil {
 			return nil, err
 		}

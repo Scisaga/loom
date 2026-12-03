@@ -1,62 +1,100 @@
-import {esc, list} from './model.js';
+import {esc, list, nodeRuntimeState, reportIsCurrent} from './model.js';
 import {globeLayout,globePath,globeHTML,bindGlobe} from './topology-globe.js';
 export {disposeGlobe as disposeTopology} from './topology-globe.js';
 
-const pair = (a, b) => [a, b].sort().join('\0');
 const n = value => Number(value.toFixed(1));
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-const linkKey = link => link.ID ? 'link:'+link.ID : 'first-hop:'+JSON.stringify([link.From,link.To,link.ResourceID||'',link.Transport]);
 
-// A connection is a drawing of its original directional values, not a health
-// value. Its identity survives selection changes and removal of either direction.
+export const topologyPairKey = (from, to) => JSON.stringify([from, to].sort(compare));
+export const topologyMemberKey = link => link.ID || JSON.stringify([link.From, link.To, link.Transport, link.ResourceID, link.PolicyID]);
+export const topologyTransportName = transport => transport === 'wireguard' ? 'WireGuard' : 'Hy2';
+
+// Geometry is keyed by the pair. Observations and history retain their own scopes.
 export function topologyConnections(links) {
   const groups = new Map();
-  for (const link of list(links)) {
-    const kind = link.Kind || 'tunnel', transport = link.Transport;
-    const ends = [[link.From,link.FromResourceID||''],[link.To,link.ResourceID||'']].sort((a,b)=>compare(a[0],b[0])||compare(a[1],b[1]));
-    const shared = kind !== 'first_hop' && transport === 'wireguard' && link.ID && link.FromResourceID && link.ResourceID;
-    const key = shared ? 'connection:'+JSON.stringify([kind,transport,ends]) : linkKey(link);
-    let group = groups.get(key);
-    if (!group) {
-      group = {key,links:[],from:ends[0][0],to:ends[1][0],kind,transport,fromResourceID:ends[0][1],resourceID:ends[1][1]};
-      groups.set(key,group);
-    }
-    group.links.push(link);
+  for (const link of links) {
+    if (!link.From || !link.To || link.From === link.To) continue;
+    const [from, to] = [link.From, link.To].sort(compare);
+    const key = JSON.stringify([from, to]);
+    if (!groups.has(key)) groups.set(key, {key, from, to, links: []});
+    groups.get(key).links.push(link);
   }
-  return [...groups.values()].map(group=>({...group,links:group.links.sort((a,b)=>compare(linkKey(a),linkKey(b)))})).sort((a,b)=>compare(a.key,b.key));
+  for (const group of groups.values()) {
+    group.links.sort((a, b) => compare(a.Kind === 'first_hop', b.Kind === 'first_hop') ||
+      compare(b.Transport, a.Transport) || compare(topologyMemberKey(a), topologyMemberKey(b)));
+  }
+  return [...groups.values()].sort((a, b) => compare(a.key, b.key));
 }
 
-// Line patterns summarize only the present, original WG DNS directions. A
-// missing authorized reverse direction is never an unavailable observation.
 export function topologyConnectionAppearance(group) {
-  const values = new Map();
+  const successful = new Set();
+  let failed = 0;
   for (const link of group.links) {
-    const key=JSON.stringify([link.From,link.To]),direction=values.get(key)||{from:link.From,to:link.To,samples:[]};
-    direction.samples.push(['available','unavailable'].includes(link.State)?link.State:'unknown');
-    values.set(key,direction);
+    if (link.State === 'available') successful.add(link.From);
+    if (link.State === 'unavailable') failed++;
   }
-  const directions=[...values.values()].map(value=>({from:value.from,to:value.to,state:value.samples.length===1?value.samples[0]:'unknown'})).sort((a,b)=>compare(a.from,b.from)||compare(a.to,b.to));
-  const singleDirection=directions.length===1;
-  let pattern='unknown',direction=null;
-  if(directions.length&&directions.every(value=>value.state!=='unknown')){
-    const available=directions.filter(value=>value.state==='available');
-    if(available.length===directions.length){
-      pattern=singleDirection?'dashed':'solid';
-      if(singleDirection)direction={from:available[0].from,to:available[0].to};
+  const allFailed = failed > 0 && failed === group.links.length;
+  const color = allFailed ? 'red' : failed ? 'amber' : successful.size ? 'green' : 'gray';
+  const pattern = successful.size === 2 ? 'solid' : successful.size === 1 ? 'short-dashed' :
+    allFailed ? 'dotted' : 'long-dashed';
+  return {color, pattern, failed, confirmed: successful.size};
+}
+
+export function projectTopology(snapshot, devices, params, now, locations, previewPair = '') {
+  const ShowWG = params.get('wg') !== '0', ShowHy2 = params.get('hy2') !== '0', ShowRoute = params.get('route') !== '0';
+  const ServiceID = params.get('service') || list(snapshot.services)[0]?.id || '';
+  const byID = new Map(devices.map(device => [device.id, device]));
+  const relays = list(snapshot.links).filter(link => link.authorized && byID.has(link.from) && byID.has(link.to));
+  const paths = list(snapshot.paths).filter(path => path.service_id === ServiceID);
+  const selected = paths.filter(path => path.selected && byID.get(path.device)?.authorized &&
+    reportIsCurrent(byID.get(path.device).evidence, now));
+  const entryKey = path => JSON.stringify([path.device, list(path.chain)[0], path.policy_id]);
+  const entries = new Set(selected.map(entryKey));
+  const firstHops = new Map();
+  for (const path of paths) {
+    const to = list(path.chain)[0];
+    if (!path.first_resource_id || path.device === to || !byID.has(to) || !entries.has(entryKey(path))) continue;
+    const member = {
+      From:path.device, To:to, ResourceID:path.first_resource_id, PolicyID:path.policy_id,
+      Transport:path.first_transport, DialPort:path.first_dial_port, Kind:'first_hop'
+    };
+    const key = topologyMemberKey(member), prior = firstHops.get(key);
+    if (prior) {
+      prior.Selected ||= !!path.selected;
+      continue;
     }
-    else if(!available.length)pattern='dotted';
-    else if(directions.length===2){pattern='dashed';direction={from:available[0].from,to:available[0].to}}
+    const evidence = byID.get(path.device).evidence;
+    const action = path.first_transport === 'wireguard' ? 'wireguard_echo' : 'hysteria2_echo';
+    const samples = path.first_probe_spec_digest ? list(evidence.measurements).filter(sample =>
+      sample.level === 'resource' && sample.action === action && sample.resource_id === path.first_resource_id &&
+      sample.spec_digest === path.first_probe_spec_digest && sample.network_generation === evidence.network_generation
+    ) : [];
+    const sample = samples.length === 1 ? samples[0] : null;
+    firstHops.set(key, {...member, Sample:sample, Selected:!!path.selected, State:sample?.current_until > now ? sample.result : 'unknown'});
   }
-  return {pattern,direction,singleDirection,directions};
-}
 
-function connectionLink(edge, view) {
-  return edge.links.find(link=>link.ID===view.SelectedLink) || edge.links.find(link=>link.ID===view.PinnedLink) ||
-    edge.links.find(link=>edge.routeLinks.has(link.ID)) || edge.links[0];
+  const candidates = [
+    ...relays.map(link => ({
+      ID:link.id, From:link.from, To:link.to, FromResourceID:link.from_resource_id, ResourceID:link.resource_id,
+      Transport:link.transport, DialPort:link.dial_port, Kind:'relay', State:link.current_until > now ? link.availability : 'unknown', Relay:link
+    })),
+    ...firstHops.values()
+  ].filter(link => link.Transport === 'wireguard' ? ShowWG : link.Transport === 'hysteria2' && ShowHy2);
+  const query = (params.get('q') || '').trim().toLowerCase();
+  const Connections = topologyConnections(candidates).filter(group => !query || group.links.some(link =>
+    [link.ID, link.From, link.To, byID.get(link.From)?.name, byID.get(link.To)?.name].join(' ').toLowerCase().includes(query)
+  ));
+  const requestedLink = relays.find(link => link.id === params.get('link'));
+  const requestedPair = requestedLink ? topologyPairKey(requestedLink.from, requestedLink.to) : params.get('pair');
+  const PinnedPair = Connections.find(group => group.key === requestedPair)?.key || '';
+  const SelectedPair = PinnedPair || Connections.find(group => group.key === previewPair)?.key || '';
+  const LocalExits = ShowRoute ? selected.filter(path => list(path.chain).length === 1 && path.chain[0] === path.device).map(path => path.device) : [];
+  const Nodes = devices.map(device => ({
+    ID:device.id, Name:device.name, Roles:device.roles, Runtime:nodeRuntimeState(device, now),
+    Location:device.location || '', Geography:locations.get(device.id)
+  }));
+  return {Nodes, Connections, ShowWG, ShowHy2, ShowRoute, ServiceID, LocalExits, PinnedPair, SelectedPair};
 }
-
-const connectionIDs = edge => edge.links.map(link=>link.ID).filter(Boolean);
-const includesLink = (edge, id) => !!id && connectionIDs(edge).includes(id);
 
 const layout=(nodes,compact,viewport)=>globeLayout(nodes,viewport||{width:compact?960:786,height:620});
 
@@ -74,70 +112,26 @@ export function topologyViewport(container) {
   return width>0&&height>0?{width,height}:undefined;
 }
 
-export function topologyHTML(view, routes = [], id = 'network', viewport) {
+export function topologyHTML(view, id = 'network', viewport) {
   const nodes = list(view.Nodes).filter(node => node.ID);
-  const compact = id === 'overview-topology', diagram = layout(nodes, compact, viewport), {positions,labels} = diagram;
-  const selected = new Set(), direct = new Set(), routeEdges = new Map(), pairs = new Map();
-  const edges = topologyConnections(list(view.Links).filter(link => positions.has(link.From) && positions.has(link.To)))
-    .map(group => {
-      const appearance=group.kind!=='first_hop'&&group.transport==='wireguard'?topologyConnectionAppearance(group):null;
-      const edge={...group,appearance,hasRoute:false,routeLinks:new Set()}, peers=pairs.get(pair(group.from,group.to))||[];
-      peers.push(edge);pairs.set(pair(group.from,group.to),peers);
-      return edge;
+  const compact = id === 'overview-topology', diagram = layout(nodes, compact, viewport), {positions} = diagram;
+  const direct = new Set(list(view.LocalExits));
+  const names = new Map(nodes.map(node => [node.ID, node.Name || node.ID]));
+  const edges = list(view.Connections).filter(group => positions.has(group.from) && positions.has(group.to));
+  const edgeMarkup = edges.map(group => {
+    const {key, from, to, links} = group;
+    const {color, pattern, failed, confirmed} = topologyConnectionAppearance(group);
+    const highlighted = view.ShowRoute && links.some(link => link.Kind === 'first_hop' && link.Selected);
+    const originalIDs = links.map(link => link.ID).filter(Boolean);
+    const name = names.get(from) + ' ↔ ' + names.get(to);
+    const summary = `${confirmed} of 2 directions confirmed · ${failed} of ${links.length} probes failed`;
+    const details = links.map(link => {
+      const purpose = link.Kind === 'first_hop' ? 'first hop' : 'relay';
+      return `${names.get(link.From)} → ${names.get(link.To)} · ${topologyTransportName(link.Transport)} ${purpose} · ${link.State}`;
     });
-  for(const [key,peers] of pairs){
-    peers.sort((a,b)=>compare(a.key,b.key));
-    for(const [index,edge] of peers.entries()){
-      edge.lane=peers.length>1?(index-(peers.length-1)/2)*80:null;
-      edge.path={d:globePath(positions.get(edge.from),positions.get(edge.to),diagram,edge.lane),from:edge.from};
-    }
-  }
-  for (const route of routes) {
-    const chain = list(route.Chain);
-    for (const node of chain) selected.add(node);
-    if (chain.length === 1) {
-      direct.add(chain[0]);
-      continue;
-    }
-    for (let index = 0; index + 1 < chain.length; index++) {
-      if (positions.has(chain[index]) && positions.has(chain[index + 1])) {
-        if(index===0&&route.FirstTransport&&(route.FirstTransport==='wireguard'?view.ShowWG===false:view.ShowHy2===false))continue;
-        if(index>0&&view.ShowWG===false)continue;
-        const from=chain[index],to=chain[index+1],first=index===0&&!!route.FirstTransport;
-        const linkID=list(route.LinkIDs)[index-(route.FirstTransport?1:0)];
-        const edge=edges.find(group=>group.links.some(link=>link.From===from&&link.To===to&&(first?
-          link.Kind==='first_hop'&&link.Transport===route.FirstTransport&&(!route.FirstResourceID||link.ResourceID===route.FirstResourceID):
-          link.Kind!=='first_hop'&&(!linkID||link.ID===linkID))));
-        if(!edge&&(first?route.FirstResourceID:linkID))continue;
-        const key=edge?.key||JSON.stringify([from,to,first?route.FirstResourceID||route.FirstTransport:linkID||'']);
-        const actualLink=edge?.links.find(link=>link.From===from&&link.To===to&&(first?link.Kind==='first_hop':!linkID||link.ID===linkID));
-        if(edge){edge.hasRoute=true;if(actualLink?.ID)edge.routeLinks.add(actualLink.ID)}
-        const path=edge?.path||{d:globePath(positions.get(from),positions.get(to),diagram),from};
-        let actual=routeEdges.get(key);
-        if(!actual){actual={from:edge?.from||from,to:edge?.to||to,first,path,appearance:edge?.appearance,linkIDs:new Set(),arrows:new Set(),resourceID:first?actualLink?.ResourceID||route.FirstResourceID:'',transport:first?route.FirstTransport:edge?.transport||'wireguard'};routeEdges.set(key,actual)}
-        if(actualLink?.ID||linkID)actual.linkIDs.add(actualLink?.ID||linkID);
-        actual.arrows.add(path.from===from?'end':'start');
-      }
-    }
-  }
-  const arrow = id + '-arrow', observationArrow=id+'-observation-arrow';
-  const edgeMarkup = edges.map(edge => {
-    const link=connectionLink(edge,view),ids=connectionIDs(edge),inspected=includesLink(edge,view.SelectedLink)||includesLink(edge,view.PinnedLink);
-    const title=(edge.appearance?.singleDirection?'Only this relay candidate; no reverse candidate.\n':'')+edge.links.map(value=>`${value.From} → ${value.To} · ${value.Transport} · ${value.Kind==='first_hop'?'First-hop':'WG DNS'}: ${value.State||'unknown'} · ${value.Transport==='wireguard'?'shared WG peer':'resource observation'} · ${list(value.Metrics).join(' · ')||(value.Transport==='wireguard'?'WG TX rate: Unknown':'Hy2 authentication rate: Unknown')}`).join('\n');
-    const stroke=edge.kind==='first_hop'?edge.transport==='hysteria2'?'hy2-first-hop':'first-hop':edge.kind;
-    const state=edge.kind==='first_hop'?' '+(link.State||'unknown'):'';
-    const observation=edge.appearance?` observation-${edge.appearance.pattern}${edge.appearance.singleDirection?' single-direction':''}`:'';
-    const attributes=edge.appearance?`data-observation-pattern="${edge.appearance.pattern}" data-single-direction="${edge.appearance.singleDirection}"`:'';
-    const measuredDirection=edge.appearance?.direction;
-    const marker=measuredDirection?`marker-${edge.path.from===measuredDirection.from?'end':'start'}="url(#${observationArrow})" data-observation-from="${esc(measuredDirection.from)}" data-observation-to="${esc(measuredDirection.to)}"`:'';
-    return `<g class="topology-edge ${edge.hasRoute?'has-route':''} ${inspected?'is-inspected':''}" data-key="${esc(edge.key)}" data-connection-key="${esc(edge.key)}" data-kind="${esc(edge.kind)}" data-lane="${edge.lane??''}" data-topology-links="${esc(JSON.stringify(ids))}" ${link.ID?`data-topology-link="${esc(link.ID)}" role="button" tabindex="0" aria-pressed="${inspected}" aria-label="${esc(ids.join(', '))}, inspect directional relay measurements and shared WG sent packets"`:''} data-resource="${esc(link.ResourceID||'')}" data-from-resource="${esc(edge.fromResourceID)}" data-to-resource="${esc(edge.resourceID)}" data-transport="${esc(edge.transport)}" data-from="${esc(edge.from)}" data-to="${esc(edge.to)}"><title>${esc(title)}</title><path class="edge-stroke ${esc(stroke+state+observation)}" ${attributes} ${marker} d="${edge.path.d}"/><path class="edge-hit" d="${edge.path.d}"/></g>`;
-  }).join('');
-  const height=diagram.height;
-  const routeMarkup = [...routeEdges].sort(([a],[b])=>compare(a,b)).map(([key,{from,to,first,path,appearance,linkIDs,arrows,resourceID,transport}]) => {
-    const ids=[...linkIDs].sort(),primary=ids.includes(view.SelectedLink)?view.SelectedLink:ids[0]||'';
-    const markers=[...arrows].sort().map(end=>`marker-${end}="url(#${arrow})"`).join(' ');
-    const observation=appearance?' observation-'+appearance.pattern:'';
-    return `<path class="route topology-route ${first?'first-hop':''}${observation}" data-key="route:${esc(key)}" data-connection-key="${esc(key)}" data-kind="${first?'first_hop':'tunnel'}" ${appearance?`data-observation-pattern="${appearance.pattern}"`:''} data-route-links="${esc(JSON.stringify(ids))}" data-route-link="${esc(primary)}" data-route-resource="${esc(resourceID||'')}" data-transport="${esc(transport)}" data-from="${esc(from)}" data-to="${esc(to)}" ${markers} d="${path.d}"/>`;
+    if (links.every(link => link.From === links[0].From)) details.push('No candidate in the reverse direction');
+    const d = globePath(positions.get(from), positions.get(to), diagram);
+    return `<g class="topology-edge${highlighted?' has-route':''}" data-key="${esc(key)}" data-topology-pair="${esc(key)}" data-topology-links="${esc(JSON.stringify(originalIDs))}" data-from="${esc(from)}" data-to="${esc(to)}" role="button" tabindex="0" aria-pressed="${key===view.PinnedPair}" aria-label="${esc(name+', '+summary+', inspect connection')}"><title>${esc([name, summary, ...details].join('\n'))}</title><path class="edge-stroke" data-observation-color="${color}" data-observation-pattern="${pattern}" d="${d}"/><path class="edge-hit" d="${d}" aria-hidden="true"/></g>`;
   }).join('');
   const directMarkup = [...direct].filter(node => positions.has(node)).map(node => {
     const point = positions.get(node);
@@ -145,14 +139,45 @@ export function topologyHTML(view, routes = [], id = 'network', viewport) {
   }).join('');
   const nodeMarkup=nodes.map(node=>{
     const point=positions.get(node.ID),health=node.Runtime==='error'?'problem':node.Runtime==='stopped'?'stopped':node.Runtime==='running'?'':'unknown';
-    return `<g class="topology-node" data-key="node:${esc(node.ID)}" data-node="${esc(node.ID)}" role="button" tabindex="0" aria-pressed="false" aria-label="${esc(node.Name||node.ID)}, ${esc(node.Runtime||'unknown')}, ${esc(subtitle(node))}"><title>${esc(node.Name||node.ID)} · ${esc(node.ID)} · ${esc(subtitle(node))} · Runtime: ${esc(node.Runtime||'unknown')}</title>${selected.has(node.ID)?`<circle class="route-ring" cx="${n(point.x)}" cy="${n(point.y)}" r="8"/>`:''}<circle class="node-hit" cx="${n(point.x)}" cy="${n(point.y)}" r="18"/><circle class="node-focus" cx="${n(point.x)}" cy="${n(point.y)}" r="9"/>${node.Runtime==='error'?`<rect class="node ${health} ${selected.has(node.ID)?'selected':''}" x="${n(point.x-3.5)}" y="${n(point.y-3.5)}" width="7" height="7"/>`:`<circle class="node ${health} ${selected.has(node.ID)?'selected':''}" cx="${n(point.x)}" cy="${n(point.y)}" r="4"/>`}<g class="topology-label" hidden><path class="node-leader"/><rect class="node-label-bg"/><text class="node-label" x="${n(point.x+19)}" y="${n(point.y)}">${esc(node.Name||node.ID)}</text></g></g>`;
+    return `<g class="topology-node" data-key="node:${esc(node.ID)}" data-node="${esc(node.ID)}" role="button" tabindex="0" aria-pressed="false" aria-label="${esc(node.Name||node.ID)}, ${esc(node.Runtime||'unknown')}, ${esc(subtitle(node))}"><title>${esc(node.Name||node.ID)} · ${esc(node.ID)} · ${esc(subtitle(node))} · Runtime: ${esc(node.Runtime||'unknown')}</title>${direct.has(node.ID)?`<circle class="route-ring" data-key="route-ring" cx="${n(point.x)}" cy="${n(point.y)}" r="8"/>`:''}<circle class="node-hit" data-key="node-hit" cx="${n(point.x)}" cy="${n(point.y)}" r="18"/><circle class="node-focus" data-key="node-focus" cx="${n(point.x)}" cy="${n(point.y)}" r="9"/>${node.Runtime==='error'?`<rect class="node ${health} ${direct.has(node.ID)?'selected':''}" x="${n(point.x-3.5)}" y="${n(point.y-3.5)}" width="7" height="7"/>`:`<circle class="node ${health} ${direct.has(node.ID)?'selected':''}" cx="${n(point.x)}" cy="${n(point.y)}" r="4"/>`}<g class="topology-label" hidden><path class="node-leader"/><rect class="node-label-bg"/><text class="node-label" x="${n(point.x+19)}" y="${n(point.y)}">${esc(node.Name||node.ID)}</text></g></g>`;
   }).join('');
-  const drawing=`<svg class="topology topology-earth" data-key="topology:${esc(id)}" data-topology-layout="earth" data-topology-nodes="${esc(JSON.stringify(nodes))}" data-selected-link="${esc(view.SelectedLink||'')}" data-pinned-link="${esc(view.PinnedLink||'')}" viewBox="0 0 ${diagram.width} ${height}" width="${diagram.width}" height="${height}" role="group" aria-label="Interactive global network topology"><defs><marker id="${arrow}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="currentColor"/></marker><marker id="${observationArrow}" class="observation-arrow" pointer-events="none" markerUnits="userSpaceOnUse" viewBox="0 0 10 10" refX="24" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="currentColor"/></marker></defs><g data-key="edges">${edgeMarkup}</g><g data-key="routes">${routeMarkup}${directMarkup}</g><g data-key="nodes">${nodeMarkup}</g><g data-key="colocations"></g>${nodes.length?'':`<text class="sub globe-empty" text-anchor="middle" x="${diagram.cx}" y="${diagram.cy}">No certified topology</text>`}</svg>`;
+  const drawing=`<svg class="topology topology-earth" data-key="topology:${esc(id)}" data-topology-layout="earth" data-topology-nodes="${esc(JSON.stringify(nodes))}" data-selected-pair="${esc(view.SelectedPair||'')}" data-pinned-pair="${esc(view.PinnedPair||'')}" viewBox="0 0 ${diagram.width} ${diagram.height}" width="${diagram.width}" height="${diagram.height}" role="group" aria-label="Interactive global network topology"><g data-key="edges">${edgeMarkup}</g><g data-key="local-exits">${directMarkup}</g><g data-key="nodes">${nodeMarkup}</g><g data-key="colocations"></g>${nodes.length?'':`<text class="sub globe-empty" text-anchor="middle" x="${diagram.cx}" y="${diagram.cy}">No certified topology</text>`}</svg>`;
   return globeHTML(drawing,{...view,ConnectionCount:edges.length},id);
 }
 
 const bindings=new WeakMap;
-export function bindTopology(container) {
+
+// The live globe owns coordinates and pointer feedback between page updates.
+export function retainTopologyMarkup(current, next) {
+  const keep = (...names) => {
+    for (const name of names) {
+      if (current.hasAttribute(name)) next.setAttribute(name, current.getAttribute(name));
+    }
+  };
+  if (current.matches('.globe-scene')) {
+    keep('data-yaw', 'data-pitch', 'data-zoom', 'data-globe-radius', 'data-land-points',
+      'data-projected-nodes', 'data-visible-labels', 'data-colocations', 'data-dragged');
+    if (current.classList.contains('is-dragging')) next.classList.add('is-dragging');
+    return false;
+  }
+  if (!current.closest('.topology-earth')) return false;
+  if (current.matches('.topology-label')) return true;
+  if (current.matches('.topology-earth')) keep('viewBox', 'width', 'height');
+  if (current.matches('.topology-node')) keep('aria-pressed', 'data-depth', 'data-located', 'data-colocated');
+  if (current.matches('.topology-edge')) keep('data-depth');
+  if (current.matches('.edge-hit,.edge-stroke')) keep('d');
+  if (current.matches('.topology-node > circle')) keep('cx', 'cy');
+  if (current.matches('.topology-node > rect.node')) keep('x', 'y');
+  if (current.matches('.route-local-exit')) keep('transform');
+  if (current.matches('.topology-earth,.topology-node,.topology-edge')) {
+    for (const name of ['has-focus', 'is-related', 'is-inspected', 'is-muted', 'is-selected', 'is-preview']) {
+      if (current.classList.contains(name)) next.classList.add(name);
+    }
+  }
+  return false;
+}
+
+export function bindTopology(container, onPreviewPair) {
   const svg = container?.querySelector('svg');
   if (!svg) return;
   bindings.get(container)?.abort();
@@ -162,15 +187,14 @@ export function bindTopology(container) {
   const focused = container.contains(document.activeElement) ? document.activeElement.dataset.node : '';
   const known = new Set(nodes.map(node => node.dataset.node));
   let locked = known.has(container.dataset.locked) ? container.dataset.locked : '';
-  const hasLink = (edge,id) => !!id && (edge.dataset.topologyLink===id || JSON.parse(edge.dataset.topologyLinks||'[]').includes(id));
-  const selectedEdge = [...svg.querySelectorAll('[data-topology-link]')].find(edge => hasLink(edge,svg.dataset.selectedLink));
-  const pinnedEdge = [...svg.querySelectorAll('[data-topology-link]')].find(edge => hasLink(edge,svg.dataset.pinnedLink));
+  const edges = [...svg.querySelectorAll('[data-topology-pair]')];
+  const pinnedEdge = edges.find(edge => edge.dataset.topologyPair === svg.dataset.pinnedPair);
   const apply = (nodeID, edge = null) => {
-    if (!nodeID && (!edge || pinnedEdge)) edge = pinnedEdge || selectedEdge;
+    if (!nodeID && pinnedEdge) edge = pinnedEdge;
     const active = !!(nodeID || edge), visible = new Set(nodeID ? [nodeID] : []);
     svg.classList.toggle('has-focus', active);
-    for (const item of svg.querySelectorAll('.topology-edge,.topology-route')) {
-      const related = edge ? item.dataset.connectionKey===edge.dataset.connectionKey :
+    for (const item of edges) {
+      const related = edge ? item === edge :
         !!nodeID && (item.dataset.from === nodeID || item.dataset.to === nodeID);
       item.classList.toggle('is-related', related);
       item.classList.toggle('is-inspected', !!edge && related);
@@ -185,26 +209,39 @@ export function bindTopology(container) {
       item.classList.toggle('is-selected', same && !!locked);
       item.classList.toggle('is-preview', same && !locked);
       item.classList.toggle('is-muted', active && !visible.has(item.dataset.node));
-      item.setAttribute('aria-pressed', String(same && !!locked));
+      const pressed = String(same && !!locked);
+      if (item.getAttribute('aria-pressed') !== pressed) item.setAttribute('aria-pressed', pressed);
     }
     container.dataset.locked = locked;
   };
-  const preview = event => {
-    if (locked) return;
-    const node = event.target.closest('.topology-node'), edge = event.target.closest('.topology-edge');
-    apply(node?.dataset.node || '', edge);
+  const subject = element => {
+    const item = element?.closest?.('.topology-node,.topology-edge');
+    return item && svg.contains(item) ? item : null;
   };
-  listen('pointerover', preview);
-  listen('focusin', preview);
-  listen('pointerleave', () => apply(locked));
-  listen('focusout', () => apply(locked));
+  const hovered = () => svg.querySelector('.topology-node:hover,.topology-edge:hover');
+  const keyboard = () => subject(svg.querySelector(':focus-visible'));
+  const preview = target => {
+    const edge = target?.matches('.topology-edge') ? target : null;
+    if (!locked) apply(target?.dataset.node || '', edge);
+    onPreviewPair?.(edge?.dataset.topologyPair || '');
+  };
+  listen('pointerover', event => {
+    const target = subject(event.target);
+    if (target !== subject(event.relatedTarget)) preview(target || keyboard());
+  });
+  listen('pointerout', event => {
+    const target = subject(event.relatedTarget);
+    if (target !== subject(event.target)) preview(target || keyboard());
+  });
+  listen('focusin', event => preview(subject(event.target) || hovered()));
+  listen('focusout', event => preview(subject(event.relatedTarget) || hovered()));
   listen('click', event => {
     const node = event.target.closest('.topology-node');
     locked = node ? locked === node.dataset.node ? '' : node.dataset.node : '';
     apply(locked);
   });
   listen('keydown', event => {
-    const node = event.target.closest('.topology-node'), edge = event.target.closest('[data-topology-link]');
+    const node = event.target.closest('.topology-node'), edge = event.target.closest('[data-topology-pair]');
     if (edge && (event.key === 'Enter' || event.key === ' ')) {
       event.preventDefault();
       edge.dispatchEvent(new MouseEvent('click', {bubbles:true}));
@@ -218,10 +255,8 @@ export function bindTopology(container) {
     }
   });
   if (focused) svg.querySelector(`[data-node="${CSS.escape(focused)}"]`)?.focus();
-  const hovered=svg.querySelector('.topology-node:hover,.topology-edge:hover'),active=document.activeElement?.closest('.topology-node,.topology-edge');
-  const previewed=hovered||(svg.contains(active)?active:null);
-  let previewEdge=previewed?.matches('.topology-edge')?previewed:null;
-  if(previewEdge?.dataset.topologyLink)previewEdge=selectedEdge||previewEdge;
+  const previewed=hovered()||keyboard();
+  const previewEdge=previewed?.matches('.topology-edge')?previewed:null;
   apply(locked||previewed?.dataset.node||'',locked?null:previewEdge);
   bindGlobe(container);
 }

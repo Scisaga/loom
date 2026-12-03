@@ -103,8 +103,10 @@ func TestWebChromeLinkHistoryScopeRefreshAndNavigation(t *testing.T) {
 	if err := debug.call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 1600, "height": 1100, "deviceScaleFactor": 1, "mobile": false}, nil); err != nil {
 		t.Fatal(err)
 	}
+	tableHistory := `.topology-edge-card [data-link-history="` + link.ID + `"]`
+	historyRetry := `[data-link-history-retry="` + link.ID + `"]`
 	waitChromeEvaluation(t, debug, `document.querySelectorAll('[data-link-history="`+link.ID+`"] .link-hour').length===24`)
-	if chromeDo(t, debug, `(()=>{const row=document.querySelector('[data-link-row="`+link.ID+`"]');return row.querySelectorAll('.link-hour.available').length===1&&row.querySelectorAll('.link-hour.unavailable').length===1&&row.querySelectorAll('.link-hour.missing').length===22&&row.textContent.includes('Demo entry → Demo exit')&&row.textContent.includes('not uptime')&&row.lastElementChild.textContent.includes('Unknown')&&row.querySelector('.link-hour.available').title.includes('demo-generation')})()`) != true {
+	if chromeDo(t, debug, `(()=>{const row=document.querySelector('[data-link-status="`+link.ID+`"]').closest('tr');return row.querySelectorAll('.link-hour.available').length===1&&row.querySelectorAll('.link-hour.unavailable').length===1&&row.querySelectorAll('.link-hour.missing').length===22&&row.textContent.includes('Demo entry → Demo exit')&&row.textContent.includes('not uptime')&&row.querySelector('[data-shared-peer-traffic]').rowSpan===1&&row.querySelector('[data-shared-peer-traffic]').textContent.includes('Unknown')&&row.querySelector('.link-hour.available').title.includes('demo-generation')})()`) != true {
 		t.Fatal("Link row confused direction, traffic, absence or original sample state")
 	}
 	waitChromeEvaluation(t, debug, `document.querySelector('[data-link-rtt="`+link.ID+`"]')?.textContent.includes('WG DNS RTT: 0 ms')&&document.querySelector('[data-link-spread="`+link.ID+`"]')?.textContent.includes('P95−P50: 0 ms')`)
@@ -114,7 +116,7 @@ func TestWebChromeLinkHistoryScopeRefreshAndNavigation(t *testing.T) {
 	waitChromeEvaluation(t, debug, `document.querySelector('[data-missing-reverse]')?.textContent.includes('No relay candidate')&&document.querySelectorAll('.topology-direction').length===1&&document.querySelector('.topology-direction [data-link-rtt]').textContent==='0 ms'`)
 	chromeDo(t, debug, `history.pushState({},'','/topology');dispatchEvent(new PopStateEvent('popstate'));true`)
 	chromeDo(t, debug, `(()=>{document.querySelector('#topology [data-node="demo-entry"]').dispatchEvent(new MouseEvent('click',{bubbles:true}));return true})()`)
-	waitChromeEvaluation(t, debug, `document.querySelectorAll('.link-hour').length===24&&document.querySelector('#topology').dataset.locked==='demo-entry'`)
+	waitChromeEvaluation(t, debug, `document.querySelectorAll('`+tableHistory+` .link-hour').length===24&&document.querySelector('#topology').dataset.locked==='demo-entry'`)
 	if chromeDo(t, debug, `!document.querySelector('[data-link-history-retry],[data-traffic-retry]')`) != true {
 		t.Fatal("successful history retained manual refresh controls")
 	}
@@ -128,10 +130,10 @@ func TestWebChromeLinkHistoryScopeRefreshAndNavigation(t *testing.T) {
 	if err := store.Put(latest, p.DeviceAuthorizations[0].DevicePublicKey); err != nil {
 		t.Fatal(err)
 	}
-	waitChromeEvaluation(t, debug, `document.querySelector('[data-link-history]')?.textContent.includes('could not be read')`)
+	waitChromeEvaluation(t, debug, `document.querySelector('`+tableHistory+`')?.textContent.includes('could not be read')`)
 	refuse.Store(false)
-	chromeDo(t, debug, `(()=>{document.querySelector('[data-link-history-retry]').click();return true})()`)
-	waitChromeEvaluation(t, debug, `document.querySelectorAll('.link-hour').length===24&&!document.querySelector('[data-link-history-retry]')&&document.querySelector('#topology').dataset.locked==='demo-entry'`)
+	chromeDo(t, debug, `(()=>{document.querySelector('`+historyRetry+`').click();return true})()`)
+	waitChromeEvaluation(t, debug, `document.querySelectorAll('`+tableHistory+` .link-hour').length===24&&!document.querySelector('`+historyRetry+`')&&document.querySelector('#topology').dataset.locked==='demo-entry'`)
 	chromeDo(t, debug, `(()=>{history.pushState({},'','/devices/demo-entry');dispatchEvent(new PopStateEvent('popstate'));return true})()`)
 	waitChromeEvaluation(t, debug, `document.querySelector('#device-runtime summary')!==null`)
 	chromeDo(t, debug, `document.querySelector('#device-runtime summary').click();true`)
@@ -140,7 +142,7 @@ func TestWebChromeLinkHistoryScopeRefreshAndNavigation(t *testing.T) {
 		t.Fatal("full agent commit escaped its summary column")
 	}
 	chromeDo(t, debug, `(()=>{history.pushState({},'','/topology');dispatchEvent(new PopStateEvent('popstate'));return true})()`)
-	waitChromeEvaluation(t, debug, `document.querySelectorAll('.link-hour').length===24`)
+	waitChromeEvaluation(t, debug, `document.querySelectorAll('`+tableHistory+` .link-hour').length===24`)
 	// Report sequences change while the device wall-clock timestamp is unchanged.
 	// Missing newest RTT cannot retain the older current distribution.
 	for _, rtt := range []*int64{nil, new(int64(40))} {
@@ -178,7 +180,7 @@ func TestWebChromeLinkHistoryScopeRefreshAndNavigation(t *testing.T) {
 	if chromeDo(t, debug, `(async()=>{const r=await fetch('/api/control/ui/link-history?link=`+link.ID+`');const value=await r.json();return r.status===200&&value.buckets.filter(v=>v.observation).length===2})()`) != true {
 		t.Fatal("component expectations erased original Link observations")
 	}
-	waitChromeEvaluation(t, debug, `document.querySelectorAll('.link-hour').length===24&&document.querySelectorAll('.link-hour.available').length===1`)
+	waitChromeEvaluation(t, debug, `document.querySelectorAll('`+tableHistory+` .link-hour').length===24&&document.querySelectorAll('`+tableHistory+` .link-hour.available').length===1`)
 	// A successful empty current window remains a normal result on navigation.
 	// A read error and an empty authenticated result are different UI inputs.
 	clock.Store(now.Add(25 * time.Hour).UnixMilli())
@@ -187,7 +189,7 @@ func TestWebChromeLinkHistoryScopeRefreshAndNavigation(t *testing.T) {
 	}
 	chromeDo(t, debug, `history.pushState({},'','/devices/demo-entry');dispatchEvent(new PopStateEvent('popstate'));true`)
 	chromeDo(t, debug, `history.pushState({},'','/topology');dispatchEvent(new PopStateEvent('popstate'));true`)
-	waitChromeEvaluation(t, debug, `document.querySelectorAll('.link-hour.missing').length===24&&document.querySelectorAll('.link-hour.available,.link-hour.unavailable').length===0&&document.querySelector('[data-link-spread="`+link.ID+`"]').textContent.includes('Unknown')&&!document.querySelector('[data-link-history-retry]')`)
+	waitChromeEvaluation(t, debug, `document.querySelectorAll('`+tableHistory+` .link-hour.missing').length===24&&document.querySelectorAll('`+tableHistory+` .link-hour:is(.available,.unavailable)').length===0&&document.querySelector('[data-link-spread="`+link.ID+`"]').textContent.includes('Unknown')&&!document.querySelector('`+historyRetry+`')`)
 	a.mu.Lock()
 	a.projection.DeviceAuthorizations = slices.DeleteFunc(a.projection.DeviceAuthorizations, func(device DeviceAuthorization) bool { return device.ID == "demo-exit" })
 	a.mu.Unlock()

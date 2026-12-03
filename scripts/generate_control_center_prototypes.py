@@ -9,6 +9,8 @@ SVG, a screenshot, a clock, a network service, or production configuration.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from functools import cache
+import json
 import math
 from pathlib import Path
 import re
@@ -20,6 +22,12 @@ ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "assets"
 OUTPUT = ASSETS / "control-center"
 SVG_NS = "http://www.w3.org/2000/svg"
+PAGE_SHIFT = 24
+PAGE_BG = "#FCFCFB"
+PANEL_BORDER = "#E2E6E3"
+ACTION_GREEN = "#248F66"
+ROUTE_BLUE = "#466FC2"
+SELECTED_BG = "#EDF3FC"
 
 # Fixture identities stay synthetic. UI labels use the concise names requested
 # for the drawings; provenance and fixture semantics belong in the review doc.
@@ -28,12 +36,12 @@ DISPLAY_NAMES = {
     "demo-forward-b": "relay-east", "demo-forward-c": "relay-west",
     "demo-egress-e": "internet-exit", "demo-phone-f": "android-phone",
     "demo-laptop": "workstation", "demo-access-g": "access-g", "demo-network": "Loom network",
-    "demo-new-host": "new-host",
     "demo-new-phone": "new-phone", "demo-new-relay": "new-relay", "demo-relay-g": "relay-g",
     "demo-control-c": "control-c", "demo-invite-qr": "join-access-g",
     "demo-invite-ssh": "join-workstation", "demo-invite-script": "join-relay-g",
     "demo-invite-control": "join-control-c",
     "demo-video": "media", "demo-work": "work-apps", "demo-private": "private-app",
+    "demo-default": "All internet",
     "demo-private-access": "private-access",
     "demo-direct-policy": "direct-access", "demo-office": "office-network",
     "demo-work-access": "work-access", "demo-work-phone": "work-phone",
@@ -55,12 +63,12 @@ DISPLAY_NAMES = {
 
 # Pure drawing fixtures: a node selects policies; each policy owns one service.
 SERVICE_FIXTURES = {
-    "demo-video": {"kind": "internet", "target": "media.example + .cdn.media.example"},
+    "demo-video": {"kind": "internet", "target": "+.cdn.media.example, api.media.example:443"},
     "demo-office": {"kind": "local_network", "target": "198.51.100.0/24 · gateway demo-forward-c"},
-    "demo-private": {"kind": "internet", "target": "private.example"},
+    "demo-private": {"kind": "internet", "target": "private.example:443"},
 }
 POLICY_FIXTURES = {
-    "demo-policy": {"service": "demo-video", "summary": "Direct, or via internet-exit · entry and transit unrestricted"},
+    "demo-policy": {"service": "demo-video", "summary": "Fixed exit: internet-exit. Any eligible entry or relay."},
     "demo-direct-policy": {"service": "demo-video", "summary": "Direct only · no routes through Loom"},
     "demo-lan-policy": {"service": "demo-office", "summary": "Via the fixed LAN gateway · entry and transit unrestricted"},
 }
@@ -78,6 +86,9 @@ JOIN_SCENES = {
                 "roles": ("forward", "control"), "policies": ()},
 }
 ACCESS_EDIT_DEVICE = "demo-forward-c"
+ACCESS_GRANT_CHANGE = ("demo-policy", "demo-direct-policy")
+SSH_TARGET = ("192.0.2.10", "22", "root")
+INVITATION_EXPIRY = "Expires 2030-01-02 00:00 UTC"
 JOIN_FILES = {
     "qr": "02-nodes-add-qr-delivery.svg",
     "script": "02-nodes-add-script-delivery.svg",
@@ -114,6 +125,7 @@ RUNTIME_HISTORY = {
 # Historical failures and gaps do not infer either endpoint's runtime state.
 LINK_HISTORY = {
     "demo-link-wg": ("available",) * 4 + (None,) + ("available",) * 12 + (None,) + ("available",) * 6,
+    "demo-link-wg-reverse": ("available",) * 9 + (None,) + ("available",) * 14,
     "demo-link-hy2": (None,) * 24,
     "demo-link-a-b": ("available",) * 9 + ("unavailable",) * 2 + ("available",) * 13,
     "demo-link-a-c": ("available",) * 24,
@@ -182,7 +194,7 @@ PATH_GROUPS = {
     "unconfirmed": {"label": "No confirmed route", "caption": "Missing or unmatched device selection", "key": None},
 }
 PATH_SUMMARY_SERVICES = (
-    ("media", "demo-video", "Internet · media.example + .cdn.media.example"),
+    ("media", "demo-video", "Internet · 2 domain rules"),
     ("office", "demo-office", "LAN · fixed gateway relay-west"),
     ("private", "demo-private", "Internet · private.example"),
     ("work", "demo-work", "Suspended · conflicting service changes"),
@@ -302,16 +314,19 @@ def logo_geometry() -> tuple[str, str]:
 
 
 STYLE = """
-    .ui { font-family: Inter, "Atkinson Hyperlegible Next", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill:#1B201D }
+    .ui { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; fill:#181B1A }
     .mono { font-family: "Intel One Mono", "SFMono-Regular", Consolas, monospace }
-    .title { font-size:28px; font-weight:700; letter-spacing:-.5px }
-    .section { font-size:17px; font-weight:650; letter-spacing:-.2px }
+    .title { font-size:29px; font-weight:700; letter-spacing:-.4px }
+    .section { font-size:16px; font-weight:500 }
     .metric { font-size:22px; font-weight:650; letter-spacing:-.3px }
     .body { font-size:14px }
     .small { font-size:12px }
     .tiny { font-size:11px }
     .micro { font-size:10px }
-    .eyebrow { font-size:11px; font-weight:700; letter-spacing:1px }
+    .eyebrow { font-size:11px; font-weight:600; letter-spacing:.35px }
+    .column-label { font-size:12px; font-weight:500 }
+    .tab-current { font-weight:600 }
+    .numeric { font-variant-numeric:tabular-nums }
     .muted { fill:#6E7771 }
     .faint { fill:#929B95 }
     .green { fill:#218A61 }
@@ -322,27 +337,26 @@ STYLE = """
     .nav { font-size:13px }
     .nav-icon { fill:none; stroke:#79837D; stroke-width:1.45; stroke-linecap:round; stroke-linejoin:round }
     .nav-active { fill:none; stroke:#1B201D; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round }
-    .rule { stroke:#E5EAE6; stroke-width:1 }
+    .rule { stroke:#E2E6E3; stroke-width:1 }
     .dash { stroke:#ABB7AF; stroke-width:1.5; stroke-dasharray:5 5; fill:none }
     .link { stroke:#B8C4BC; stroke-width:2; fill:none }
-    .selected { stroke:#4D78D1; stroke-width:2.3; fill:none; marker-end:url(#route-arrow) }
+    .selected { stroke:#466FC2; stroke-width:2.3; fill:none; marker-end:url(#route-arrow) }
+    a:focus-visible { outline:2px solid #466FC2; outline-offset:3px }
 """
 
 
 NAV = (
-    ("Overview", "overview", 230, "icon-grid"),
-    ("Nodes", "nodes", 344, "icon-node"),
-    ("Topology", "topology", 438, "icon-topology"),
-    ("Live paths", "live-paths", 552, "icon-path"),
-    ("Services", "services", 681, "icon-service"),
-    ("Policies", "policies", 789, "icon-service"),
-    ("Releases", "releases", 894, "icon-release"),
-    ("Events", "events", 1002, "icon-events"),
-    ("Administration", "administration", 1095, "icon-signed"),
+    ("Overview", "overview", 242, 104, "icon-grid", "01-overview.svg"),
+    ("Nodes", "nodes", 359, 72, "icon-node", "02-nodes.svg"),
+    ("Topology", "topology", 445, 101, "icon-topology", "03-topology.svg"),
+    ("Live paths", "live-paths", 560, 106, "icon-path", "04-live-paths.svg"),
+    ("Access configuration", "services", 680, 181, "icon-service", "05-services.svg"),
+    ("Releases", "releases", 875, 95, "icon-release", "07-releases-linux.svg"),
+    ("Events", "events", 984, 79, "icon-events", "08-events.svg"),
+    ("Administration", "administration", 1077, 140, "icon-signed", "09-administration.svg"),
 )
 
 PAGE_STATUS = {
-    "overview": "Two verified members · latest local fact still propagating",
     "nodes": "Six stable device identities · three current runtime reports",
     "topology": "Nine explicit relay LinkIDs · five fresh results · four unknown",
     "services": "Four known Services · device assignments select policies independently",
@@ -356,30 +370,46 @@ PAGE_STATUS = {
 
 
 class Canvas:
-    def __init__(self, name: str, title: str, subtitle: str, section: str, active: str, *, height: int = 992, content_x: int = 24, show_status: bool = True):
+    def __init__(self, name: str, title: str, subtitle: str, section: str, active: str, *,
+                 height: int = 992, content_x: int = 24, show_status: bool = True,
+                 heading_baselines: tuple[int, int, int] = (80, 110, 136), body_offset: int = 0):
         self.name = name
         self.role = "document" if active in {"services", "policies"} else "img"
         self.height = height
+        self.body_offset = body_offset
         self.parts: list[str] = []
-        self.add(f'<rect width="1586" height="{height}" fill="#FCFDFC"/>')
+        self.add(f'<rect width="1586" height="{height}" fill="{PAGE_BG}"/>')
         self.header(active)
-        self.txt(content_x, 97, section.upper(), "eyebrow green")
-        self.txt(content_x, 134, title, "title")
-        self.txt(content_x, 162, subtitle, "body muted")
+        breadcrumb_y, title_y, subtitle_y = heading_baselines
+        if content_x != 24:
+            self.txt(content_x, breadcrumb_y, section.replace(" / ", " › "), "small muted")
+        self.txt(content_x, title_y, title, "title")
+        if subtitle:
+            self.txt(content_x, subtitle_y, subtitle, "body muted")
         if show_status and name in PAGE_STATUS:
             attention = name == "services"
-            self.circle(30, 180, 6, "#FFFFFF", "#C4994D" if attention else "#2AA875")
-            self.txt(30, 184, "!" if attention else "✓", "tiny amber" if attention else "tiny green", "middle")
-            self.txt(47, 184, PAGE_STATUS[name], "small")
+            self.circle(30, 155, 5, "#FFFFFF", "#C4994D" if attention else "#8A9890")
+            self.txt(47, 159, PAGE_STATUS[name], "small muted")
+        self.body_start: int | None = len(self.parts)
+
+    def layout_parts(self) -> list[str]:
+        if self.body_start is None:
+            return self.parts
+        return [
+            *self.parts[:self.body_start],
+            f'<g transform="translate(0 {self.body_offset - PAGE_SHIFT})">',
+            *self.parts[self.body_start:],
+            '</g>',
+        ]
 
     def add(self, svg: str) -> None:
         self.parts.append(svg)
 
     def fit_height(self, bottom: int) -> None:
-        self.height = ((bottom + 7) // 8) * 8
-        self.parts[0] = f'<rect width="1586" height="{self.height}" fill="#FCFDFC"/>'
+        self.height = ((bottom + self.body_offset + 7) // 8) * 8
+        self.parts[0] = f'<rect width="1586" height="{self.height}" fill="{PAGE_BG}"/>'
 
-    def rect(self, x: int, y: int, w: int, h: int, fill: str = "#FFFFFF", stroke: str = "#E2E8E3", radius: int = 8, *, panel: bool = False) -> None:
+    def rect(self, x: int, y: int, w: int, h: int, fill: str = "#FFFFFF", stroke: str = PANEL_BORDER, radius: int = 8, *, panel: bool = False) -> None:
         marker = ' data-ui="panel"' if panel else ''
         self.add(f'<rect{marker} x="{x}" y="{y}" width="{w}" height="{h}" rx="{radius}" fill="{fill}" stroke="{stroke}"/>')
 
@@ -387,8 +417,9 @@ class Canvas:
         marker = f' data-ui="{kind}"' if kind else ''
         self.add(f'<line{marker} class="{cls}" x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}"/>')
 
-    def txt(self, x: int, y: int, value: str, cls: str = "body", anchor: str = "start") -> None:
-        self.add(f'<text class="ui {cls}" x="{x}" y="{y}" text-anchor="{anchor}">{escape(display_text(str(value)))}</text>')
+    def txt(self, x: int, y: int, value: str, cls: str = "body", anchor: str = "start", *, literal: bool = False) -> None:
+        label = str(value) if literal else display_text(str(value))
+        self.add(f'<text class="ui {cls}" x="{x}" y="{y}" text-anchor="{anchor}">{escape(label)}</text>')
 
     def circle(self, x: int, y: int, radius: int, fill: str, stroke: str = "none") -> None:
         self.add(f'<circle cx="{x}" cy="{y}" r="{radius}" fill="{fill}" stroke="{stroke}"/>')
@@ -410,14 +441,14 @@ class Canvas:
         self.txt(x + w // 2, y + h // 2 + 4, label, f"small {text_class}", "middle")
         self.add('</g>')
 
-    def button(self, x: int, y: int, w: int, label: str, primary: bool = False, *, height: int = 34) -> None:
+    def button(self, x: int, y: int, w: int, label: str, primary: bool = False, *, height: int = 38) -> None:
         self.add('<g data-ui="button">')
-        self.rect(x, y, w, height, "#248F64" if primary else "#FFFFFF", "#248F64" if primary else "#DDE4DE", 6)
+        self.rect(x, y, w, height, ACTION_GREEN if primary else "#FFFFFF", ACTION_GREEN if primary else "#CCD2CE", 6)
         self.txt(x + w // 2, y + height // 2 + 4, label, "small white" if primary else "small", "middle")
         self.add('</g>')
 
     def card(self, x: int, y: int, w: int, h: int, title: str, note: str = "") -> None:
-        self.add(f'<rect data-ui="panel" x="{x}" y="{y}" width="{w}" height="{h}" rx="8" fill="#FFFFFF" stroke="#E2E8E3"/>')
+        self.rect(x, y, w, h, panel=True)
         self.txt(x + 20, y + 32, title, "section")
         if note:
             self.txt(x + w - 18, y + 31, note, "small muted", "end")
@@ -428,7 +459,7 @@ class Canvas:
         for width in widths[:-1]:
             xpos.append(xpos[-1] + width)
         for xx, heading in zip(xpos, headings):
-            self.txt(xx, y, heading.upper(), "eyebrow muted")
+            self.txt(xx, y, heading, "column-label muted")
         left, right = edges or (x, x + sum(widths))
         self.line(left, y + 14, right, y + 14, kind="table-rule")
         for i, row in enumerate(rows):
@@ -440,7 +471,7 @@ class Canvas:
             self.line(left, top + row_h, right, top + row_h, kind="table-rule")
 
     def field(self, x: int, y: int, label: str, value: str, w: int = 400, tone: str = "") -> None:
-        self.txt(x, y, label.upper(), "eyebrow muted")
+        self.txt(x, y, label, "column-label")
         self.add('<g data-ui="input">')
         self.rect(x, y + 10, w, 43, "#FBFCFB", "#E0E7E1", 5)
         self.txt(x + 13, y + 38, value, f"body {tone}".strip())
@@ -466,25 +497,17 @@ class Canvas:
         self.line(0, 57, 1586, 57)
         self.add(f'<svg x="18" y="8" width="39" height="39" viewBox="127 112 1000 1000"><g transform="{transform}"><path d="{compound}" fill="#252927" fill-rule="evenodd" clip-rule="evenodd"/></g></svg>')
         self.txt(65, 36, "LOOM", "section")
-        intent = active in {"services", "policies"}
-        access_navigation = intent or active in {"live-paths", "administration"}
-        for label, key, x, icon in NAV:
-            if access_navigation and key == "policies":
-                continue
-            if access_navigation and key == "services":
-                label = "Access configuration"
-                self.add('<a href="05-services.svg" data-ui="intent-entry">')
-            selected = active == key or (intent and key == "services") or (active.startswith("releases-") and key == "releases") or (active == "deployments" and key == "releases")
-            if key == "administration":
-                self.add('<a href="09-administration.svg" data-ui="administration-entry">')
+        section = "services" if active == "policies" else "releases" if active.startswith("releases-") or active == "deployments" else active
+        for label, key, x, width, icon, target in NAV:
+            selected = section == key
+            marker = {"services": "intent-entry", "administration": "administration-entry"}.get(key, "main-nav")
+            self.add(f'<a href="{target}" data-ui="{marker}" aria-current="{"page" if selected else "false"}">')
+            self.rect(x - 8, 0, width, 57, "transparent", "none", 0)
             self.add(f'<use href="#{icon}" x="{x}" y="20" width="15" height="15" class="{"nav-active" if selected else "nav-icon"}"/>')
-            self.txt(x + 21, 34, label, "nav" + ("" if selected else " muted"))
+            self.txt(x + 21, 34, label, "nav tab-current" if selected else "nav muted")
             if selected:
-                self.add(f'<line x1="{x}" y1="57" x2="{x + 18 + len(label) * 7}" y2="57" stroke="#2AA875" stroke-width="2"/>')
-            if key == "administration":
-                self.add('</a>')
-            if access_navigation and key == "services":
-                self.add('</a>')
+                self.add(f'<line x1="{x - 8}" y1="57" x2="{x - 8 + width}" y2="57" stroke="{ACTION_GREEN}" stroke-width="2"/>')
+            self.add('</a>')
         self.icon("icon-node", 1285, 22, 14)
         self.txt(1307, 34, "demo-control-a", "small muted")
         self.add('<use href="#icon-lock" x="1450" y="20" width="14" height="14" class="nav-icon"/>')
@@ -492,13 +515,14 @@ class Canvas:
 
     def render(self) -> str:
         description = f"Loom control center: {self.name}."
-        body = "\n  ".join(self.parts)
+        body = "\n  ".join(self.layout_parts())
+        height = self.height - PAGE_SHIFT
         return f'''<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="{SVG_NS}" xmlns:xlink="http://www.w3.org/1999/xlink" width="1586" height="{self.height}" viewBox="0 0 1586 {self.height}" role="{self.role}" aria-labelledby="svg-title svg-desc">
+<svg xmlns="{SVG_NS}" xmlns:xlink="http://www.w3.org/1999/xlink" width="1586" height="{height}" viewBox="0 0 1586 {height}" role="{self.role}" aria-labelledby="svg-title svg-desc">
   <title id="svg-title">{escape(self.name)} — Loom control center</title>
   <desc id="svg-desc">{escape(description)}</desc>
   <defs>
-    <marker id="route-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth"><path d="M0 0L8 4L0 8Z" fill="#4D78D1"/></marker>
+    <marker id="route-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth"><path d="M0 0L8 4L0 8Z" fill="{ROUTE_BLUE}"/></marker>
     <symbol id="icon-grid" viewBox="0 0 16 16"><rect x="1.5" y="1.5" width="5" height="5" rx="1"/><rect x="9.5" y="1.5" width="5" height="5" rx="1"/><rect x="1.5" y="9.5" width="5" height="5" rx="1"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/></symbol>
     <symbol id="icon-node" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="5" rx="1"/><rect x="2" y="9" width="12" height="5" rx="1"/><circle cx="4" cy="4.5" r=".6"/><circle cx="4" cy="11.5" r=".6"/></symbol>
     <symbol id="icon-topology" viewBox="0 0 16 16"><path d="M4 4l4 4 4-4M8 8v4"/><circle cx="3" cy="3" r="1.7"/><circle cx="13" cy="3" r="1.7"/><circle cx="8" cy="13" r="1.7"/></symbol>
@@ -529,8 +553,8 @@ def status_strip(c: Canvas, metrics: list[tuple[str, str, str]]) -> None:
     width = 1538 / len(metrics)
     for i, (label, value, caption) in enumerate(metrics):
         x = 44 + i * width
-        c.txt(x, 219, label.upper(), "eyebrow muted")
-        c.txt(x, 244, value, "metric")
+        c.txt(x, 219, label, "column-label muted")
+        c.txt(x, 244, value, "metric numeric")
         c.txt(x, 264, caption, "small muted")
         if i:
             c.line(24 + i * width, 196, 24 + i * width, 279, kind="panel-column")
@@ -546,23 +570,22 @@ def tabs(c: Canvas, items: tuple[str, ...], selected: str, y: int = 305) -> None
     c.line(24, y + 13, 1562, y + 13)
 
 
-def intent_tabs(c: Canvas, selected: str, y: int = 219) -> None:
-    """One set of working links for the four access-configuration views."""
+def intent_tabs(c: Canvas, selected: str, y: int = 208) -> None:
+    """The three current access-configuration views."""
+    c.line(24, y + 13, 1562, y + 13)
     for x, width, label, target in (
-        (24, 100, "Services", "05-services.svg"),
-        (152, 100, "Policies", "06-policies.svg"),
-        (280, 126, "Private DNS", "05-services-dns.svg"),
-        (434, 140, "Probe targets", "05-services-probes.svg"),
+        (24, 96, "Services", "05-services.svg"),
+        (128, 96, "Policies", "06-policies.svg"),
+        (232, 126, "Private DNS", "05-services-dns.svg"),
     ):
         active = label == selected
         c.add(f'<a href="{target}" data-ui="intent-tab" aria-current="{"page" if active else "false"}">')
-        c.rect(x - 4, y - 27, width, 40, "transparent", "none", 0)
-        c.txt(x, y, label, "body" if active else "body muted")
+        c.rect(x, y - 26, width, 39, "transparent", "none", 0)
+        c.txt(x + 14, y, label, "body tab-current" if active else "body muted")
         if active:
-            c.line(x, y + 12, x + len(label) * 8, y + 12, cls="intent-selected")
+            c.line(x, y + 13, x + width, y + 13, cls="intent-selected")
         c.add('</a>')
-    c.line(24, y + 13, 1562, y + 13)
-    c.add('<style>.intent-selected{stroke:#248F64;stroke-width:2}[data-ui="intent-tab"]:focus-visible text{text-decoration:underline}</style>')
+    c.add(f'<style>.intent-selected{{stroke:{ACTION_GREEN};stroke-width:2}}[data-ui="intent-tab"]:focus-visible text{{text-decoration:underline}}</style>')
 
 
 def workspace_surface(c: Canvas, x: int, y: int, w: int, h: int, *, sidebar: bool = False, before: int | None = None) -> None:
@@ -574,85 +597,133 @@ def workspace_surface(c: Canvas, x: int, y: int, w: int, h: int, *, sidebar: boo
         c.parts.insert(before, surface)
 
 
-def network_graph(c: Canvas, x: int, y: int, w: int, h: int, *, large: bool = False, selected_metrics: str = "", adaptive: bool = False) -> None:
-    """Two concentric rings, using the established six-node composition."""
-    cx, cy = x + w / 2, y + h * (.47 if adaptive else .42 if large else .44)
-    rx, ry = w * (.25 if adaptive else .30), h * (.38 if adaptive else .44 if large else .38)
-    inner_rx, inner_ry = rx * .58, ry * .59
-    positions = {
-        "demo-control-a": (cx, cy - inner_ry),
-        "demo-forward-c": (cx - inner_rx * .866, cy + inner_ry * .5),
-        "demo-forward-b": (cx + inner_rx * .866, cy + inner_ry * .5),
-        "demo-phone-f": (cx - rx * .866, cy - ry * .5),
-        "demo-egress-e": (cx + rx * .866, cy - ry * .5),
-        "demo-control-b": (cx, cy + ry),
-    }
-    c.add(f'<ellipse data-ui="topology-ring" cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry}" fill="none" stroke="#E5ECE7"/>')
-    c.add(f'<ellipse data-ui="topology-ring" cx="{cx}" cy="{cy}" rx="{inner_rx}" ry="{inner_ry}" fill="none" stroke="#E5ECE7" stroke-dasharray="3 5"/>')
-    edges = (
-        ("demo-control-a", "demo-egress-e"),
-        ("demo-control-a", "demo-forward-b"),
-        ("demo-control-a", "demo-forward-c"),
-        ("demo-control-a", "demo-control-b"),
-        ("demo-egress-e", "demo-forward-b"),
-        ("demo-egress-e", "demo-control-b"),
-        ("demo-forward-c", "demo-control-b"),
-        ("demo-forward-b", "demo-control-b"),
+def workspace_section(c: Canvas, x: int, y: int, w: int, label: str, icon: str, note: str = "",
+                      *, tone: str = "muted", first: bool = False) -> None:
+    if not first:
+        c.rect(x + 1, y, w - 2, 42, "#F4F8F5", "none", 0)
+        c.line(x, y, x + w, y, kind="section-rule")
+    c.line(x, y + 42, x + w, y + 42, kind="section-rule")
+    c.icon(icon, x + 24, y + 13)
+    c.txt(x + 48, y + 27, label, "section")
+    if note:
+        c.txt(x + w - 24, y + 27, note, "small " + tone, "end")
+
+
+WORKSPACE_HEADING = (80, 118, 146)
+WORKSPACE_X, WORKSPACE_RAIL_W, WORKSPACE_RIGHT_EDGE = 24, 300, 1562
+WORKSPACE_RAIL_EDGE = WORKSPACE_X + WORKSPACE_RAIL_W
+WORKSPACE_MAIN_X = WORKSPACE_RAIL_EDGE + 24
+WORKSPACE_MAIN_W = WORKSPACE_RIGHT_EDGE - WORKSPACE_MAIN_X
+WORKSPACE_LEFT, WORKSPACE_RIGHT = WORKSPACE_MAIN_X + 24, WORKSPACE_RIGHT_EDGE - 24
+LIST_CONTROL_HEIGHT, LIST_CONTROL_GAP = 36, 12
+TABLE_ROW_HEIGHT, TABLE_DETAIL_ROW_HEIGHT = 36, 56
+
+
+@cache
+def earth_dots() -> tuple[tuple[float, float], ...]:
+    # Use the same Natural Earth land dots as the interactive globe.
+    asset = ROOT / "internal/control/static/earth-data.js"
+    prefix = "export const earthDots="
+    row = next(line for line in asset.read_text(encoding="utf-8").splitlines() if line.startswith(prefix))
+    return tuple(tuple(point) for point in json.loads(row.removeprefix(prefix).removesuffix(";")))
+
+
+def network_graph(c: Canvas, x: int, y: int, w: int, h: int, *, overview: bool = False) -> None:
+    """Draw the fixed demo view of the point globe on the page's diagram surface."""
+    c.add('<g data-ui="earth-globe">')
+    c.rect(x, y, w, h, "#F4F8F5", PANEL_BORDER)
+    c.add('<defs><pattern id="earth-grid" width="36" height="36" patternUnits="userSpaceOnUse">'
+          '<path d="M0 36V0H36" fill="none" stroke="#DFE9E1" stroke-width=".6"/></pattern></defs>')
+    c.rect(x + 1, y + 1, w - 2, h - 2, "url(#earth-grid)", "none", 8)
+    cx, cy = x + w / 2, y + h * .49
+    radius = min(h / 2 - 36, w / 2 - 106)
+    c.circle(cx, cy, radius, "#E7F1EB", "#E0EBE3")
+    center_lon, center_lat = math.radians(83), math.radians(23)
+    sin_center, cos_center = math.sin(center_lat), math.cos(center_lat)
+    dots = [[] for _ in range(4)]
+    for longitude, latitude in earth_dots():
+        lon, lat = math.radians(longitude) - center_lon, math.radians(latitude)
+        sin_lat, cos_lat = math.sin(lat), math.cos(lat)
+        depth = sin_center * sin_lat + cos_center * cos_lat * math.cos(lon)
+        if depth <= 0:
+            continue
+        px = cx + radius * cos_lat * math.sin(lon)
+        py = cy - radius * (cos_center * sin_lat - sin_center * cos_lat * math.cos(lon))
+        dots[min(3, int(depth * 4))].append(f"M{px:.1f} {py:.1f}h.02")
+    for strength, marks in enumerate(dots):
+        size = (.8 + strength * .28) * min(1.2, radius / 155)
+        opacity = .22 + strength * .15
+        c.add(f'<path data-ui="globe-land" d="{" ".join(marks)}" fill="none" stroke="#519172" '
+              f'stroke-width="{size:.2f}" stroke-linecap="round" opacity="{opacity:.2f}"/>')
+
+    nodes = (
+        ("demo-phone-f", -.69, -.15, "access", "left", False),
+        ("demo-control-a", -.23, -.39, "control and forward", "top", True),
+        ("demo-egress-e", .57, -.33, "internet egress", "right", True),
+        ("demo-forward-b", .44, .27, "forward", "right", False),
+        ("demo-forward-c", -.46, .41, "forward and LAN gateway", "left", True),
+        ("demo-control-b", .02, .73, "control and forward", "right", False),
     )
-    for source, target in edges:
-        ax, ay = positions[source]; bx, by = positions[target]
-        c.add(f'<line x1="{ax}" y1="{ay}" x2="{bx}" y2="{by}" stroke="#B3C0B8" stroke-width="1.3"/>')
-    ax, ay = positions["demo-control-a"]
-    ex, ey = positions["demo-egress-e"]
-    px, py = positions["demo-phone-f"]
-    mid = (ax + ex) / 2
-    control_y = ay + (95 if large else 65)
-    c.add(f'<path d="M{ax+5} {ay+5} Q{mid} {control_y} {ex-5} {ey+5}" fill="none" stroke="#C39952" stroke-width="1.5" stroke-dasharray="5 4"/>')
-    c.add(f'<path d="M{px+8} {py-4} Q{(px+ax)/2} {ay-25} {ax-10} {ay-3}" class="selected" stroke-dasharray="5 4"/>')
-    c.add(f'<path d="M{ax+10} {ay-2} L{ex-10} {ey-3}" class="selected"/>')
-    c.txt((px+ax)/2, ay + 38 if adaptive else ay - 21, "Shared first hop", "tiny blue", "middle")
-    if selected_metrics:
-        c.add('<g data-ui="link-metric-label">')
-        c.txt(mid, (ay+ey)/2 + (75 if adaptive else -25), "media · selected", "tiny blue", "middle")
-        c.txt(mid, (ay+ey)/2 + (91 if adaptive else -9), selected_metrics, "tiny blue", "middle")
-        c.add('</g>')
-    else:
-        c.txt(mid, (ay+ey)/2 - 19, "media · selected", "tiny blue", "middle")
-    # The parallel transport label sits on its own curve, clear of node names.
-    label_y = (ay + ey + 10 + 2 * control_y) / 4
-    c.rect(mid - 57, label_y - 12, 114, 24, "#FFFBF4", "#EBDCBC", 5)
-    c.txt(mid, label_y + 4, "hy2 · unknown", "tiny amber", "middle")
-    labels = (
-        ("demo-control-a", "control · forward", "top", True),
-        ("demo-phone-f", "access", "left", False),
-        ("demo-egress-e", "forward · internet egress", "right", True),
-        ("demo-forward-c", "forward · LAN gateway", "left", True),
-        ("demo-forward-b", "forward", "right", False),
-        ("demo-control-b", "control · forward", "bottom", False),
+    positions = {name: (cx + radius * dx, cy + radius * dy) for name, dx, dy, *_ in nodes}
+    green, amber, red, gray = "#287E57", "#A66A14", "#B05F50", "#8E9B93"
+    connections = (
+        ("demo-control-a", "demo-egress-e", amber, "", 1),
+        ("demo-control-a", "demo-forward-b", green, "6 4", 1),
+        ("demo-control-a", "demo-forward-c", green, "6 4", 1),
+        ("demo-control-a", "demo-control-b", gray, "12 6", 1),
+        ("demo-egress-e", "demo-forward-b", green, "6 4", 1),
+        ("demo-egress-e", "demo-control-b", gray, "12 6", 1),
+        ("demo-forward-c", "demo-control-b", gray, "12 6", 1),
+        ("demo-forward-b", "demo-control-b", green, "6 4", 1),
+        ("demo-phone-f", "demo-control-a", green, "6 4", 2),
     )
-    for name, role, side, current in labels:
+    def probe_stroke(path: str, color: str, dash: str = "", width: int = 1, attrs: str = "") -> None:
+        pattern = f' stroke-dasharray="{dash}"' if dash else ""
+        if dash == "1 5":
+            pattern += ' stroke-linecap="round"'
+        c.add(f'<path{attrs} d="{path}" fill="none" stroke="{color}" stroke-width="{width}"{pattern}/>')
+
+    for origin, destination, color, dash, width in connections:
+        ax, ay = positions[origin]
+        bx, by = positions[destination]
+        probe_stroke(f"M{ax} {ay}Q{(ax + bx) / 2} {(ay + by) / 2 - 22} {bx} {by}",
+                     color, dash, width, f' data-ui="node-pair" data-from="{origin}" data-to="{destination}"')
+    for name, _, _, role, side, current in nodes:
         nx, ny = positions[name]
-        c.circle(nx, ny, 8 if adaptive else 7, "#FFFFFF")
-        c.circle(nx, ny, 6 if adaptive else 4.5, "#28A472" if current else "#B3BEB6")
-        if side == "top":
-            tx, name_y, role_y, anchor = nx, ny - 22, ny - 40, "middle"
-        elif side == "bottom":
-            tx, name_y, role_y, anchor = nx, ny + 24, ny + 42, "middle"
-        else:
-            tx = nx + (18 if side == "right" else -18)
-            name_y, role_y = ny - 2, ny + 18
-            anchor = "start" if side == "right" else "end"
-        c.txt(tx, name_y, name, "body mono" if large else "small mono", anchor)
-        c.txt(tx, role_y, role, "small muted" if adaptive else "tiny muted", anchor)
+        c.add(f'<g data-ui="globe-node" data-node="{name}"><title>{escape(display_text(name))}, {role}</title>')
+        c.circle(nx, ny, 5, "#FFFFFF")
+        c.circle(nx, ny, 3.5, "#2B9067" if current else "#A5B4AC")
+        label_w = len(display_text(name)) * 7 + 18
+        label_x = nx - label_w - 9 if side == "left" else nx - label_w / 2 if side == "top" else nx + 9
+        label_y = ny - 30 if side == "top" else ny - 11
+        c.rect(label_x, label_y, label_w, 22, "#F8FBF8", "#DCE7DF", 3)
+        c.txt(label_x + 8, label_y + 15, name, "tiny mono")
+        c.add('</g>')
 
-
-def timeline(c: Canvas, x: int, y: int, w: int, labels: tuple[str, ...], complete: int, *, pending: bool = True) -> None:
-    spacing = w // (len(labels) - 1)
-    c.line(x, y, x + w, y, "rule")
-    for i, label in enumerate(labels):
-        px = x + i * spacing
-        c.circle(px, y, 5, "#2AA875" if i < complete else "#D7A049" if pending and i == complete else "#C5CDC7")
-        c.txt(px, y + 25, label, "small muted", "middle")
+    c.icon("icon-globe", x + 24, y + 22)
+    c.txt(x + 48, y + 35, "Network topology", "section")
+    c.txt(x + 24, y + 57, f"{len(nodes)} nodes · {len(connections)} connections", "small muted")
+    c.circle(x + 27, y + h - 66, 3, "#2B9067")
+    c.txt(x + 37, y + h - 62, "Running", "tiny muted")
+    c.circle(x + 109, y + h - 66, 3, "#A5B4AC")
+    c.txt(x + 119, y + h - 62, "Runtime unknown", "tiny muted")
+    for offset, color, dash, label in (
+        (24, green, "", "Success"), (108, amber, "", "Some failed"),
+        (210, red, "1 5", "All failed"), (304, gray, "12 6", "Unknown"),
+    ):
+        probe_stroke(f"M{x + offset} {y + h - 46}h20", color, dash)
+        c.txt(x + offset + 27, y + h - 42, label, "tiny muted")
+    for offset, dash, width, label in (
+        (24, "", 1, "Both ways"), (108, "6 4", 1, "One way"), (210, "12 6", 1, "Unconfirmed"),
+        (314, "", 2, "Selected first hop"),
+    ):
+        probe_stroke(f"M{x + offset} {y + h - 26}h20", gray, dash, width)
+        c.txt(x + offset + 27, y + h - 22, label, "tiny muted")
+    if overview:
+        flow_link(c, x + w - 24, y + 35, "Open Topology", "/topology", anchor="end", href="03-topology.svg")
+    c.txt(x + w - 24, y + h - 49, "Demo positions · Natural Earth", "tiny muted", "end")
+    flow_link(c, x + w - 24, y + h - 28, "Interactive globe", "/topology", anchor="end", href="03-topology-globe.html")
+    c.add('</g>')
 
 
 def search_control(c: Canvas, x: int, y: int, w: int, placeholder: str, *, height: int = 38) -> None:
@@ -768,33 +839,43 @@ def link_traffic_spark(c: Canvas, x: int, y: int, w: int, h: int, link_id: str) 
 
 
 def overview() -> Canvas:
-    c = Canvas("overview", "Network overview", "Network intent, current observations and application status at a glance.", "live network", "overview", height=1140)
+    c = Canvas("overview", "Network overview", "Current device reports, service paths and deployments.",
+               "live network", "overview", show_status=False, heading_baselines=WORKSPACE_HEADING)
+    c.txt(1562, 170, "Current view on demo-control-a", "small muted", "end")
+    left_x, left_width = 24, 988
+    gap = 16
+    left_edge = left_x + left_width
+    right_x, right_edge = left_edge + gap, 1562
+    right_width = right_edge - right_x
     status_strip(c, [("Devices", "6", "registered identities"), ("Control members", "2", "verified member chain"), ("Business probes", "1 available", "1 unknown"), ("Applied readback", "1 / 5", "matching current reports")])
-    c.card(24, 297, 988, 359, "Network topology")
-    c.line(647, 324, 676, 324, "link"); c.txt(684, 328, "Relay link", "tiny muted")
-    c.add('<path d="M771 324h24" class="selected"/>'); c.txt(806, 328, "Selected", "tiny muted")
-    c.add('<path d="M891 324h25" class="dash"/>'); c.txt(927, 328, "First hop", "tiny muted")
-    network_graph(c, 44, 370, 946, 225)
-    c.line(24, 620, 1012, 620, kind="panel-section")
-    c.circle(50, 634, 3, "#28A472"); c.txt(61, 638, "Current runtime report", "tiny muted")
-    c.circle(235, 634, 3, "#B3BEB6"); c.txt(246, 638, "Runtime unknown", "tiny muted")
-    c.txt(988, 638, "Open topology →", "small green", "end")
+    network_graph(c, left_x, 297, left_width, 450, overview=True)
 
-    c.card(1028, 297, 534, 174, "WireGuard traffic", "endpoint TX deltas · 24h")
+    c.card(right_x, 297, right_width, 174, "WireGuard traffic", "endpoint TX deltas · 24h")
     traffic = traffic_series()
-    c.txt(1050, 375, "OBSERVED TX", "eyebrow muted")
+    c.txt(1050, 375, "Observed WG TX", "column-label muted")
     c.txt(1050, 405, byte_size(traffic_total(traffic)), "metric")
     c.txt(1050, 433, "22 / 24 h with deltas", "small muted")
     c.txt(1050, 453, "Unobserved intervals: unknown", "tiny muted")
     traffic_chart(c, 1270, 382, 269, 50, ((traffic, "#61BC92"),))
 
-    c.card(1028, 487, 534, 169, "Release and application")
-    c.pill(1400, 501, 140, "1 / 5 applied", "amber", 24)
-    c.txt(1050, 568, "demo-agent · catalog verified", "body mono")
-    c.txt(1050, 592, "Desired digest  sha256:6b…", "small muted")
-    timeline(c, 1082, 610, 419, ("Catalog", "Artifact", "Desired", "Readback"), 3)
+    c.card(right_x, 487, right_width, 142, "Release and application")
+    c.txt(1050, 563, "Signed catalog", "body")
+    c.txt(1540, 563, "Verified", "small green", "end")
+    c.txt(1050, 595, "Expected components applied", "body")
+    c.txt(1540, 595, "1 of 5 devices", "small amber numeric", "end")
+    flow_link(c, 1540, 615, "Device versions", "/deployments", anchor="end", href="07-releases-deployments.svg")
 
-    c.card(24, 672, 806, 324, "Devices", "observed interface counters · 24h")
+    c.card(right_x, 645, right_width, 102, "Known issuer frontiers", "local verified sequences")
+    c.txt(1050, 719, "demo-control-a · 24", "small mono")
+    c.txt(1210, 719, "demo-control-b · 18", "small mono")
+    c.txt(1540, 719, "Peer delivery unknown", "small amber", "end")
+
+    lower_top = 763
+    path_height = 216
+    events_top = lower_top + path_height + gap
+    events_height = 140
+    lower_bottom = events_top + events_height
+    c.card(left_x, lower_top, left_width, lower_bottom - lower_top, "Devices", "observed interface counters · 24h")
     device_rows = []
     for device, runtime in (("demo-control-a", "running"), ("demo-control-b", "unknown"),
                             ("demo-forward-b", "unknown"), ("demo-forward-c", "running"),
@@ -803,76 +884,91 @@ def overview() -> Canvas:
         rx = traffic_total(traffic_series(device=device, direction="rx"))
         pair = f"{rx / 1024**3:.1f} / {tx / 1024**3:.1f} GiB" if tx is not None and rx is not None else "unknown"
         device_rows.append((device, "effective", pair, runtime))
-    c.rows(46, 746, (196, 144, 259, 164), ("Device", "Authorization", "WG RX / TX", "Runtime"), device_rows, 36, True, edges=(24, 830))
-    c.card(846, 672, 716, 216, "Service paths", "device · demo-phone-f")
-    c.rows(868, 746, (172, 212, 162, 128), ("Service", "Selection", "Business", "Intent"), [
+    table_y = lower_top + 74
+    device_row_height = (lower_bottom - table_y - 14 - 20) // len(device_rows)
+    c.rows(left_x + 22, table_y, (250, 190, 344, 160), ("Device", "Authorization", "WG RX / TX", "Runtime"), device_rows, device_row_height, True, edges=(left_x, left_edge))
+    c.card(right_x, lower_top, right_width, path_height, "Service paths", "device · demo-phone-f")
+    c.rows(right_x + 22, table_y, (118, 170, 116, 86), ("Service", "Selection", "Business", "Intent"), [
         ("demo-video", "via demo-egress-e", "available", "effective"),
         ("demo-work", "none · suspended", "unknown", "conflict"),
         ("demo-private", "none · no grant", "unknown", "effective"),
-    ], 36, True, edges=(846, 1562))
+    ], 36, True, edges=(right_x, right_edge))
 
-    c.card(846, 904, 716, 92, "Known issuer frontiers", "local verified sequences")
-    c.txt(868, 979, "demo-control-a · 24", "small mono")
-    c.txt(1052, 979, "demo-control-b · 18", "small mono")
-    c.txt(1540, 979, "Peer delivery: unknown", "small amber", "end")
-
-    c.card(24, 1012, 1538, 104, "Recent events", "View all events →")
-    for xx, text, tone in ((47, "Device access saved · demo-phone-f", "green"),
-                           (555, "Member certificate verified · demo-control-b", "green"),
-                           (1063, "Service suspended · demo-work conflict", "amber")):
-        c.circle(xx + 4, 1088, 3, "#28A472" if tone == "green" else "#C99A46")
-        c.txt(xx + 17, 1092, text, "small" if tone == "green" else "small amber")
+    c.card(right_x, events_top, right_width, events_height, "Recent events")
+    c.txt(1403, events_top + 32, EVENT_AS_OF.strftime("Last hour · as of %H:%M UTC"), "small muted", "end")
+    flow_link(c, right_edge - 22, events_top + 32, "View all events", "/events", anchor="end", href="08-events.svg")
+    window_start = EVENT_AS_OF - timedelta(hours=1)
+    recent = [entry for entry in event_drawing_records(EVENT_AS_OF) if window_start <= entry["received"] < EVENT_AS_OF]
+    colors = {kind: color for kind, _, color in EVENT_TYPES}
+    for index, record in enumerate(reversed(recent[-3:])):
+        y = events_top + 72 + index * 22
+        c.add(f'<g data-ui="overview-event" data-event="{record["id"]}" data-received="{record["received"].isoformat()}">')
+        c.circle(right_x + 24, y - 4, 3, colors[record["kind"]])
+        c.txt(right_x + 37, y, record["received"].strftime("%H:%M:%S"), "tiny mono muted")
+        c.txt(right_x + 108, y, record["display"][0], "small")
+        c.add('</g>')
+    c.fit_height(lower_bottom + 24)
     return c
 
 
 def nodes() -> Canvas:
     c = Canvas("nodes", "Devices", "Device status, service access and traffic trends in one place.", "inventory", "nodes", height=1120)
     status_strip(c, [("Device identities", "6", "same ID across roles"), ("Control members", "2", "majority certificate"), ("Observed running", "3", "fresh runtime reports"), ("Runtime unknown", "3", "no inferred process state")])
+    c.add('<a href="02-nodes-add-ssh.svg">')
+    c.button(1438, 106, 124, "+ Add device", True, height=40)
+    c.add('</a>')
     tabs(c, ("All devices", "Control members", "Needs attention"), "All devices")
     c.card(24, 335, 1538, 761, "Device inventory", "24h history · hourly samples")
-    search_control(c, 46, 399, 356, "Search ID, policy or platform")
-    c.pill(422, 404, 101, "All · 6", "green")
-    c.pill(536, 404, 135, "Control · 2", "neutral")
-    c.pill(684, 404, 145, "Runtime unknown · 3", "amber")
-    c.button(1362, 401, 178, "+ Add device", True)
+    search_control(c, 46, 399, 356, "Node, policy or platform")
+    flow_input(c, 418, 397, 134, "All roles", dropdown=True)
+    flow_input(c, 564, 397, 148, "All platforms", dropdown=True)
+    flow_input(c, 724, 397, 152, "Any runtime", dropdown=True)
+    c.txt(1538, 424, "6 devices", "small muted numeric", "end")
     c.line(24, 453, 1562, 453, kind="panel-section")
-    headings = ((47, "DEVICE / PLATFORM"), (276, "ROLES / AUTHORIZATION"),
-                (522, "SERVICE / POLICY"), (738, "RUNTIME / EVIDENCE"),
-                (969, "STATUS · 24H"), (1210, "TRANSFER · 24H"))
+    headings = ((47, "Device"), (265, "Runtime and report"),
+                (520, "Roles and authorization"), (749, "Service and policy"),
+                (969, "Status · 24h"), (1210, "Transfer · 24h"))
     for xx, label in headings:
-        c.txt(xx, 479, label, "eyebrow muted")
+        c.txt(xx, 479, label, "column-label muted")
     c.line(24, 493, 1562, 493, kind="table-rule")
     inventory = (
-        ("demo-control-a", "Linux · member", "control + forward", "none", "effective", "running", "runtime fresh", "resource + LinkID current"),
-        ("demo-control-b", "Linux · member", "control + forward", "none", "effective", "unknown", "runtime missing", "no fresh runtime View"),
-        ("demo-forward-b", "Linux · relay", "forward", "none", "effective", "unknown", "runtime stale", "link digest changed"),
-        ("demo-forward-c", "Linux · gateway", "forward", "none", "effective", "running", "runtime fresh", "LAN ACL current"),
-        ("demo-egress-e", "Linux · exit", "forward + internet_egress", "none", "effective", "running", "runtime fresh", "path result is scoped"),
-        ("demo-phone-f", "Android · access", "access", "demo-video / demo-policy", "effective", "runtime unknown", "probe fresh", "demo-video available"),
+        ("demo-control-a", "Linux · member", "control + forward", "none", "effective", "Running", "Reported 18s ago", "Current runtime report"),
+        ("demo-control-b", "Linux · member", "control + forward", "none", "effective", "Unknown", "No current report", "Runtime View unavailable"),
+        ("demo-forward-b", "Linux · relay", "forward", "none", "effective", "Unknown", "Last report 1h ago", "Report expired"),
+        ("demo-forward-c", "Linux · gateway", "forward", "none", "effective", "Running", "Reported 12s ago", "Current runtime report"),
+        ("demo-egress-e", "Linux · exit", "forward + internet_egress", "none", "effective", "Running", "Reported 21s ago", "Current runtime report"),
+        ("demo-phone-f", "Android · access", "access", "demo-video / demo-policy", "effective", "Unknown", "No current runtime report", ""),
     )
     for i, (name, platform, roles, grant, auth, runtime, age, detail) in enumerate(inventory):
         top = 493 + i * 88
         yy = top + 29
         if i == 3:
-            c.rect(25, top, 1536, 88, "#F2F8F4", "none", 0)
-        c.circle(53, yy - 5, 4, "#2AA875" if runtime == "running" else "#D79B3B")
+            c.rect(25, top, 1536, 88, SELECTED_BG, "none", 0)
+            c.rect(25, top, 3, 88, ROUTE_BLUE, "none", 0)
+        c.circle(53, yy - 5, 4, "#2AA875" if runtime == "Running" else "#A5B4AC")
+        if i == 3:
+            c.add('<a href="02-nodes-detail.svg" aria-label="Open relay-west details">')
         c.txt(66, yy, name, "body mono")
+        if i == 3:
+            c.add('</a>')
         c.txt(66, yy + 20, platform, "tiny muted")
         if roles == "forward + internet_egress":
-            c.txt(276, yy - 4, "forward", "body")
-            c.txt(276, yy + 15, "+ internet_egress", "body")
+            c.txt(520, yy - 1, "forward", "body")
+            c.txt(520, yy + 17, "+ internet_egress", "body")
         else:
-            c.txt(276, yy + 4, roles, "body")
-        c.txt(276, top + 68, f"Authorization · {auth}", "tiny green")
+            c.txt(520, yy, roles, "body")
+        c.txt(520, top + 68, f"Authorization {auth}", "tiny green")
         if grant == "none":
-            c.txt(522, yy + 11, "none", "body muted")
+            c.txt(749, yy, "No policy", "small muted")
         else:
             service, policy = grant.split(" / ")
-            c.txt(522, yy, service, "body mono")
-            c.txt(522, yy + 21, policy, "small mono muted")
-        c.txt(738, yy - 2, runtime, "body green" if runtime == "running" else "body amber")
-        c.txt(738, yy + 17, age, "tiny amber" if age not in ("runtime fresh", "probe fresh") else "tiny muted")
-        c.txt(738, yy + 36, detail, "tiny muted")
+            c.txt(749, yy, service, "body")
+            c.txt(749, yy + 21, policy, "small muted")
+            c.txt(749, yy + 40, "Probe available", "tiny green")
+        c.txt(265, yy, runtime, "body green" if runtime == "Running" else "body muted")
+        c.txt(265, yy + 19, age, "tiny muted numeric")
+        if detail:
+            c.txt(265, yy + 38, detail, "tiny muted")
         runtime_spark(c, 969, top + 27, 204, 18, name)
         traffic_spark(c, 1210, top + 16, 280, 33, name)
         c.txt(1534, yy + 16, "›", "metric muted", "middle")
@@ -882,14 +978,16 @@ def nodes() -> Canvas:
                                      (325, "Unknown", "#FAFBFA", "#BFC9C2")):
         c.rect(xx, 1040, 7, 12, fill, stroke, 1)
         c.txt(xx + 14, 1050, label, "tiny muted")
-    c.txt(457, 1050, "Status: last valid sample each hour, not continuous uptime.", "tiny muted")
-    c.txt(1539, 1050, "Traffic: per-device scale · totals in GiB · gaps are unknown", "tiny muted", "end")
+    c.txt(457, 1050, "Last valid runtime sample in each hour", "tiny muted")
+    c.txt(1539, 1050, "Traffic totals in GiB, with a per-device scale", "tiny muted", "end")
     c.txt(47, 1077, "Ordinary grants can be accepted locally; control retirement and whole-node deletion require old-member majority.", "tiny muted")
     return c
 
 
 def topology() -> Canvas:
-    c = Canvas("topology", "Network topology", "Inspect connections, independent directional WG DNS results and the reported Service path.", "network / topology", "topology", height=1840, show_status=False)
+    c = Canvas("topology", "Network topology", "Inspect transport probes and the reported Service first hop.",
+               "network / topology", "topology", show_status=False, heading_baselines=WORKSPACE_HEADING)
+    c.role = "group"
     selected = link_stats("demo-link-wg")
     # An independent synthetic reverse observation, never inferred from forward.
     reverse_samples = (40, 41, 39, 40, 38, 43, 39, 41, 40, 42, 39, 40)
@@ -898,98 +996,74 @@ def topology() -> Canvas:
                "latency": reverse_samples[-1], "variation": reverse_percentiles[1] - reverse_percentiles[0],
                "rate": observed_rate_mbps(((180_000_000, 150), (180_000_000, 150))),
                "coverage": 300, "samples": len(reverse_samples), "p50": reverse_percentiles[0], "p95": reverse_percentiles[1]}
-    c.txt(1562, 103, "8 relay connections · 9 directional candidates", "small", "end")
-    c.circle(1300, 129, 3, "#3BAA79"); c.txt(1311, 133, "6 available", "small green")
-    c.circle(1448, 129, 3, "#B3BEB6"); c.txt(1459, 133, "3 unknown", "small muted")
-    c.txt(1562, 159, "WG DNS observations · current spec", "small muted", "end")
+    c.txt(1562, 142, "9 connections · 12 directional candidates", "small", "end")
+    c.circle(1278, 166, 3, "#3BAA79")
+    c.txt(1289, 170, "8 available", "small green")
+    c.circle(1372, 166, 3, "#B05F50")
+    c.txt(1383, 170, "1 unavailable", "small muted")
+    c.circle(1485, 166, 3, "#B3BEB6")
+    c.txt(1562, 170, "3 unknown", "small muted", "end")
 
-    # One toolbar applies to the full-width connection inventory and diagram.
-    search_control(c, 24, 201, 236, "Find a device or LinkID")
-    c.rect(278, 201, 231, 38, "#FFFFFF", "#DAE3DC", 5)
-    c.txt(291, 225, "Service: demo-video", "small mono")
-    c.icon("icon-chevron", 483, 212)
-    for xx, label in ((530, "WG"), (606, "Hy2"), (690, "Selected path")):
-        c.rect(xx, 213, 13, 13, "#2A9066", "#2A9066", 3)
-        c.txt(xx + 6, 224, "✓", "tiny white", "middle")
-        c.txt(xx + 22, 224, label, "small")
-    c.txt(846, 225, "Filters apply to the diagram and connection list", "small muted")
-    c.rect(1480, 204, 82, 32, "#FFFFFF", "#DDE5DF", 5)
-    c.icon("icon-expand", 1490, 212); c.txt(1515, 225, "Fit", "small")
-
-    # Both panels have the same 600px extent; only the graph radii deform.
-    c.rect(24, 250, 788, 600, panel=True)
-    c.icon("icon-topology", 44, 267); c.txt(70, 282, "Connections", "section")
-    c.pill(185, 264, 88, "6 devices", "neutral", 25)
-    c.txt(790, 282, "View from demo-control-a", "small muted", "end")
-    c.line(24, 298, 812, 298, kind="panel-header")
-    selected_label = f'{selected["source"]} → {selected["target"]} · {selected["latency"]} ms'
-    network_graph(c, 25, 299, 786, 476, large=True, selected_metrics=selected_label, adaptive=True)
-    c.line(24, 775, 812, 775, kind="panel-section")
-    c.txt(44, 794, "Point to preview both directions; click to pin. Blue arrows show the reported Service path.", "tiny muted")
-    for xx, label, pattern, color in ((44, "Service path", "", "#4D78D1"),
-                                      (185, "WG DNS · both", "", "#B8C4BC"),
-                                      (340, "One direction →", "6 5", "#B8C4BC"),
-                                      (518, "Both failed", "1 6", "#B8C4BC"),
-                                      (660, "Unknown", "8 8", "#CBD4CE")):
-        c.add(f'<path d="M{xx} 815h22" stroke="{color}" stroke-width="{3 if xx == 44 else 1}" stroke-dasharray="{pattern}"/>')
-        c.txt(xx + 29, 819, label, "tiny muted")
-    c.circle(47, 835, 3, "#2AA875"); c.txt(58, 839, "Runtime current", "tiny muted")
-    c.circle(201, 835, 3, "#B3BEB6"); c.txt(212, 839, "Runtime unknown", "tiny muted")
-    c.txt(790, 839, "3 / 6 current runtime reports", "tiny muted", "end")
-
-    c.card(828, 250, 734, 600, "Connection details", "directional · current spec")
-    c.txt(848, 325, "demo-control-a ↔ demo-egress-e", "body mono")
-    c.txt(1540, 325, "Independent directional observations", "small muted", "end")
-    c.line(1194, 342, 1194, 581, kind="panel-section")
-    for xx, measured, link_id in ((848, selected, "demo-link-wg"), (1212, reverse, "demo-link-wg-reverse")):
+    controls_y, search_width, service_width = 200, 300, 218
+    search_control(c, 24, controls_y, search_width, "Find a device or LinkID", height=LIST_CONTROL_HEIGHT)
+    select_x = 24 + search_width + LIST_CONTROL_GAP
+    menus: list[PreviewMenu] = []
+    preview_select(c, menus, "topology-service", select_x, controls_y, service_width,
+                   tuple(f"Service: {service}" for _, service, _ in PATH_SUMMARY_SERVICES))
+    path_x = select_x + service_width + LIST_CONTROL_GAP
+    c.rect(path_x, controls_y, 136, LIST_CONTROL_HEIGHT, "#FFFFFF", "#DAE3DC", 5)
+    c.rect(path_x + 12, controls_y + 11, 14, 14, "#2A9066", "#2A9066", 3)
+    c.txt(path_x + 19, controls_y + 22, "✓", "tiny white", "middle")
+    c.txt(path_x + 34, controls_y + 22, "Selected path", "small")
+    # The globe and the directional detail surface share the same top and bottom.
+    stage_y = controls_y + LIST_CONTROL_HEIGHT + 16
+    stage_h = 596
+    network_graph(c, 24, stage_y, 788, stage_h)
+    workspace_surface(c, 828, stage_y, 734, stage_h)
+    workspace_section(c, 828, stage_y, 734, "Connection details", "icon-topology", "Directional · current spec", first=True)
+    c.txt(852, 321, "demo-control-a ↔ demo-egress-e", "body mono")
+    c.txt(1538, 321, "WireGuard relay", "small muted", "end")
+    c.line(1195, 338, 1195, 553, kind="panel-section")
+    for xx, measured, link_id in ((852, selected, "demo-link-wg"), (1216, reverse, "demo-link-wg-reverse")):
         c.add(f'<g data-ui="directional-observation" data-link-id="{link_id}">')
         c.txt(xx, 356, f'{measured["source"]} → {measured["target"]}', "small mono")
-        c.pill(xx + 244, 338, 84, "available", "green", 24)
-        for mx, heading, value, caption in ((xx, "LATENCY", f'{measured["latency"]} ms', "WG DNS RTT · latest"),
-                                            (xx + 160, "VARIATION", f'{measured["variation"]} ms', "P95 − P50 · 15m")):
-            c.txt(mx, 388, heading, "eyebrow muted")
+        c.pill(xx + 238, 338, 84, "available", "green", 24)
+        for mx, heading, value, caption in ((xx, "Latency", f'{measured["latency"]} ms', "Latest WG DNS RTT"),
+                                            (xx + 160, "Variation", f'{measured["variation"]} ms', "P95 − P50 · 15m")):
+            c.txt(mx, 388, heading, "column-label muted")
             c.txt(mx, 419, value, "metric")
             c.txt(mx, 440, caption, "small muted")
-        c.txt(xx, 468, f'From {measured["source"]}', "small muted")
-        c.txt(xx, 488, f'Sampled {measured["age"]}', "small muted")
-        c.txt(xx, 511, "WG DNS round trip succeeded.", "small muted")
-        if link_id == "demo-link-wg":
-            link_status_spark(c, xx, 530, 328, 16, link_id)
-        else:
-            # Independent demo reverse hourly samples include their own gap.
-            for index in range(24):
-                current = index != 9
-                c.rect(xx + index * 328 / 24, 530, 328 / 24 - 2, 16,
-                       "#64B88E" if current else "#FAFBFA", "#64B88E" if current else "#BFC9C2", 1.5)
-            c.txt(xx, 565, "24h ago", "micro muted"); c.txt(xx + 326, 565, "now", "micro muted", "end")
-        c.txt(xx, 582, "24 hourly samples · not uptime", "small muted")
+        c.txt(xx, 468, f'From {measured["source"]} · sampled {measured["age"]}', "small muted")
+        c.txt(xx, 490, "WG DNS round trip succeeded", "small muted")
+        link_status_spark(c, xx, 508, 322, 16, link_id)
         c.add('</g>')
+    c.txt(852, 569, "Hy2 relay · demo-control-a → demo-egress-e · available", "tiny muted")
+    c.txt(1216, 569, "Hy2 relay · demo-egress-e → demo-control-a · unavailable", "tiny muted")
 
-    c.line(828, 598, 1562, 598, kind="panel-section")
-    c.icon("icon-path", 848, 613); c.txt(874, 627, "WG sent packets", "section")
-    c.txt(1540, 626, "shared peer · both endpoints", "small muted", "end")
+    workspace_section(c, 828, 582, 734, "WG sent packets", "icon-path", "Shared peer · both endpoints")
     left = traffic_series(link_id="demo-link-wg", device="demo-control-a")
     right = traffic_series(link_id="demo-link-wg", device="demo-egress-e")
-    c.txt(848, 652, "OBSERVED WG TX", "eyebrow muted")
-    c.txt(848, 680, byte_size(traffic_total(traffic_series(link_id="demo-link-wg"))), "metric")
+    c.txt(852, 651, "Observed WG TX", "column-label muted")
+    c.txt(852, 679, byte_size(traffic_total(traffic_series(link_id="demo-link-wg"))), "metric")
     for xx, endpoint, values, color, measured in ((1094, "demo-control-a", left, "#5D89C5", selected),
                                                 (1328, "demo-egress-e", right, "#8CCCB0", reverse)):
         c.rect(xx, 642, 7, 7, color, "none", 1)
         c.txt(xx + 13, 652, f"{endpoint} TX", "small muted")
         c.txt(xx, 679, byte_size(traffic_total(values)), "metric")
         c.txt(xx, 701, "Current: " + rate_label(measured["rate"]), "small muted")
-    traffic_chart(c, 864, 728, 676, 50, ((left, "#5D89C5"), (right, "#8CCCB0")))
-    c.txt(848, 816, "22 / 24 h with observed deltas · partial coverage", "small muted")
-    c.txt(1540, 816, "As of latest endpoint samples", "small muted", "end")
-    c.txt(848, 833, "Count this peer pair once. Includes WG handshakes, keepalives and encrypted transport overhead.", "tiny muted")
-    c.txt(848, 847, "Sent bytes do not confirm delivery.", "tiny muted")
+    traffic_chart(c, 868, 728, 670, 44, ((left, "#5D89C5"), (right, "#8CCCB0")))
+    c.txt(852, 811, "22 / 24 h with deltas · latest endpoint samples", "small muted")
+    c.txt(1538, 811, "Count this peer pair once", "small muted", "end")
+    c.txt(852, 831, "Includes WG handshakes, keepalives and encrypted overhead. Sent bytes do not confirm delivery.", "tiny muted")
 
     # The table follows both panel bottoms directly, with one TX count per peer.
-    c.card(24, 866, 1538, 944, "Relay connections", "8 connections · 9 directional candidates · access first hop is separate")
-    columns = (47, 450, 903, 1192)
-    for xx, label in zip(columns, ("CONNECTION / DIRECTIONS", "CURRENT MEASUREMENTS", "WG DNS · 24H", "SHARED WG SENT · 24H")):
-        c.txt(xx, 940, label, "eyebrow muted")
-    c.line(24, 954, 1562, 954, kind="table-rule")
+    relay_y = stage_y + stage_h + 16
+    surface = len(c.parts)
+    report_section(c, relay_y, "Connections", "icon-topology", "9 connections · 12 directional candidates")
+    top = report_table_header(c, relay_y + 42, (
+        (48, "Connection and directions"), (450, "Latest directional measurements"),
+        (903, "Probes · 24h"), (1192, "Shared WG sent · 24h"),
+    ))
     link_rows = (
         ("demo-link-wg", "demo-control-a", "demo-egress-e", "available", "current scope"),
         ("demo-link-a-b", "demo-control-a", "demo-forward-b", "available", "current scope"),
@@ -1000,13 +1074,13 @@ def topology() -> Canvas:
         ("demo-link-b-cb", "demo-control-b", "demo-forward-b", "available", "current scope"),
         ("demo-link-c-cb", "demo-forward-c", "demo-control-b", "unknown", "spec changed · old report"),
     )
-    top = 954
     for index, (link_id, source, target, availability, evidence) in enumerate(link_rows):
         measured = link_stats(link_id)
-        row_h = 120 if index == 0 else 96
+        paired = index == 0
+        row_h = 164 if paired else 64
         c.add(f'<g data-ui="link-row" data-link-id="{link_id}">')
         tooltip = f"{source} ↔ {target}; directional WG DNS; shared endpoint TX counted once"
-        for value in (measured, reverse) if index == 0 else (measured,):
+        for value in (measured, reverse) if paired else (measured,):
             if value is not None:
                 tooltip += (f'; {value["source"]} → {value["target"]} · {value["age"]}; '
                             f'latest WG DNS RTT {value["latency"]} ms; '
@@ -1017,37 +1091,50 @@ def topology() -> Canvas:
             else:
                 tooltip += f'; {link_id} · {evidence} · current RTT, rate and variation unknown'
         c.add(f'<title>{escape(display_text(tooltip))}</title>')
-        if index == 0:
-            c.rect(25, top, 1536, row_h, "#EDF4FC", "none", 0)
-            c.rect(25, top, 3, row_h, "#537FCC", "none", 0)
-        c.txt(47, top + 25, source + " ↔ " + target, "body")
-        c.txt(47, top + 45, "Shared WG peer · " + ("2 directional candidates" if index == 0 else "1 directional candidate"), "small muted")
-        c.txt(47, top + 66, link_id, "small mono muted")
-        c.txt(47, top + 86, "demo-link-wg-reverse" if index == 0 else "No reverse relay candidate", "small muted")
+        if paired:
+            c.rect(25, top, 1536, row_h, SELECTED_BG, "none", 0)
+            c.rect(25, top, 3, row_h, ROUTE_BLUE, "none", 0)
+        c.txt(48, top + 23, source + (" ↔ " if paired else " → ") + target, "body")
+        c.txt(48, top + 43, link_id if paired else f"{link_id} · no reverse candidate", "small mono muted")
+        if paired:
+            c.txt(48, top + 84, "demo-link-wg-reverse", "small mono muted")
         members = ((measured, source, target, link_id, availability),)
-        if index == 0:
+        if paired:
             members += ((reverse, target, source, "demo-link-wg-reverse", "available"),)
         for offset, (value, origin, destination, direction_id, state) in enumerate(members):
-            yy = top + 25 + offset * 48
-            c.txt(450, yy, origin + " → " + destination, "small muted")
+            yy = top + 23 + offset * 42
+            if paired:
+                c.txt(450, yy, origin + " → " + destination, "small muted")
             metric = f'{value["latency"]} ms · {variation_label(value["variation"])}' if value else "Unknown · " + evidence
-            c.txt(450, yy + 22, metric, "body" if value else "body muted")
+            c.txt(450, yy + 19 if paired else top + 37, metric, "body" if value else "body muted")
             c.circle(907, yy - 4, 3, "#3BAA79" if state == "available" else "#B3BEB6")
             c.txt(918, yy, state, "small green" if state == "available" else "small muted")
-            if direction_id in LINK_HISTORY:
-                link_status_spark(c, 1000, yy - 13, 156, 14, direction_id)
-            else:
-                for hour in range(24):
-                    c.rect(1000 + hour * 156 / 24, yy - 13, 156 / 24 - 2, 14,
-                           "#64B88E" if hour != 9 else "#FAFBFA", "#64B88E" if hour != 9 else "#BFC9C2", 1)
-        link_traffic_spark(c, 1192, top + 23, 306, 34, link_id)
-        c.txt(1534, top + row_h / 2 + 5, "›", "small blue" if index == 0 else "small faint", "end")
+            link_status_spark(c, 1000, yy - 12, 156, 12, direction_id)
+        link_traffic_spark(c, 1192, top + ((96 if paired else row_h) - 44) // 2, 306, 24, link_id)
+        if paired:
+            c.line(48, top + 96, 1538, top + 96, kind="table-rule")
+            for yy, origin, destination, state in ((top + 119, source, target, "available"),
+                                                   (top + 146, target, source, "unavailable")):
+                c.txt(48, yy, f"{origin} → {destination}", "small mono")
+                c.txt(450, yy, "Hy2 relay echo", "small muted")
+                c.txt(918, yy, state, "small")
+            c.txt(1192, top + 134, "WG counters not applicable", "small muted")
+        c.txt(1538, top + row_h / 2 + 5, "›", "small blue" if paired else "small faint", "end")
         top += row_h
         c.line(24, top, 1562, top, kind="table-rule")
         c.add('</g>')
-    c.txt(47, 1774, "WG DNS: last valid hourly observation · independent directions · not continuous uptime.", "tiny muted")
-    c.txt(1192, 1774, "Shared endpoint TX · counted once", "tiny muted")
-    c.txt(47, 1796, "Latency: latest WG DNS RTT. Variation: 15m P95 − P50. Missing reverse candidates and unknown samples stay explicit.", "tiny muted")
+    c.txt(48, top + 23, "demo-phone-f → demo-control-a", "small mono")
+    c.txt(450, top + 23, "Hy2 first hop · selected", "small muted")
+    c.txt(918, top + 23, "available", "small green")
+    c.txt(1192, top + 23, "WG counters not applicable", "small muted")
+    top += 43
+    c.line(24, top, 1562, top, kind="table-rule")
+    c.txt(48, top + 24, "History bars show the last valid probe in each hour. Variation is the 15m P95 − P50.", "small muted")
+    c.txt(1538, top + 24, "Shared endpoint TX · counted once", "small muted", "end")
+    bottom = top + 44
+    workspace_surface(c, 24, relay_y, 1538, bottom - relay_y, before=surface)
+    preview_menus(c, menus)
+    c.fit_height(bottom + 24)
     return c
 
 
@@ -1118,8 +1205,9 @@ def live_path_diagram(c: Canvas, scene: str, context: dict) -> None:
         c.add(f'<title>{escape(display_text("Previous route only; no current measurement" if historical else title))}</title>')
         c.add(f'<path d="M{left+29} 475H{right-31}" class="{"selected" if current else "dash"}"/>')
         c.txt((left + right)/2, 435, label, "tiny muted" if historical else "tiny blue", "middle")
-        c.txt((left + right)/2, 455, "Previous route" if historical else metric,
-              "small muted" if historical else "small amber" if right == 1382 or (lan or scene == "failed") and left == 134 else "small blue", "middle")
+        if not historical:
+            c.txt((left + right)/2, 455, metric,
+                  "small amber" if right == 1382 or (lan or scene == "failed") and left == 134 else "small blue", "middle")
         c.add('</g>')
     for x, name, role, icon, kind in (
         (134, context["name"], context["roles"], "icon-node" if context["roles"] == "access + forward" else "icon-phone", "device"),
@@ -1136,18 +1224,14 @@ def live_path_diagram(c: Canvas, scene: str, context: dict) -> None:
     c.add('</g>')
 
 
-def live_path_candidates(c: Canvas, scene: str, context: dict) -> None:
-    if scene in ("denied", "unassigned"):
-        c.txt(47, 754, "No authorized candidates", "section")
-        c.txt(47, 788, "This policy denies access to media." if scene == "denied" else "This device has no policy for private-app.", "body muted")
-        c.txt(47, 816, "No route or target probe is authorized for this device and service.", "small muted")
-        return
-    for x, title in ((47, "ROUTE"), (675, "TARGET RESULT"), (1138, "DEVICE SELECTION")):
-        c.txt(x, 737, title, "eyebrow muted")
-    c.line(24, 754, 1562, 754, kind="table-rule")
+def live_path_candidates(c: Canvas, scene: str, context: dict) -> int:
+    if scene == "unassigned":
+        c.txt(48, 744, "No authorized candidates", "section")
+        c.txt(48, 768, "A policy for private-app is required to access this service.", "body muted")
+        return 794
+    top = report_table_header(c, 708, ((48, "Route"), (675, "Target result"), (1138, "Device selection")))
     candidates = (
         (PATH_CONTEXT["candidate"], "WG relay", "demo-phone-f → demo-control-a → demo-egress-e → media.example", f"Target succeeded · {PATH_BUSINESS_SAMPLES[-1][1]} ms", f'HTTPS 200 · {PATH_CONTEXT["business_age"]}'),
-        ("demo-media-direct", "Direct · no managed nodes", "demo-phone-f → media.example", "Target succeeded · timing unknown", "Reported 25s ago"),
         ("demo-media-one-hop", "One hop · same final exit", "demo-phone-f → demo-egress-e → media.example", "Target unknown · entry unknown", "Entry report expired · details below"),
         ("demo-media-relay-hy2", "hy2 relay · same final exit", "demo-phone-f → demo-control-a → demo-egress-e → media.example", "Target unknown · hy2 unknown", "No current report for link-hy2"),
     )
@@ -1162,74 +1246,73 @@ def live_path_candidates(c: Canvas, scene: str, context: dict) -> None:
             ("demo-office-relay-wg", "WG relay · fixed LAN gateway", "demo-laptop → demo-control-a → demo-forward-c → 198.51.100.42", "Target unknown", "Shared link available · target unmeasured"),
             ("demo-office-one-hop", "One hop · fixed LAN gateway", "demo-laptop → demo-forward-c → 198.51.100.42", "Target unknown · entry unknown", "No matching first-hop or target observation"),
         )
-    top = 754
-    for index, (identity, name, chain, result, age) in enumerate(candidates):
+    for identity, name, chain, result, age in candidates:
         selected = scene in ("current", "failed", "direct") and identity == context["candidate"]
         if scene == "expired":
             result, age = "Target unknown", "No fresh target result for this route"
         c.add(f'<g data-ui="path-candidate" data-candidate="{identity}" data-selected="{str(selected).lower()}">')
         if selected:
-            c.rect(25, top, 1536, 80, "#EDF4FC", "none", 0)
-            c.rect(25, top, 3, 80, "#537FCC", "none", 0)
-        c.txt(47, top + 30, name, "body")
-        c.txt(47, top + 55, chain, "small muted")
-        if scene == "current" and index == 1:
-            c.add(f'<text class="ui body" x="675" y="{top+30}"><tspan class="green">Target succeeded</tspan><tspan class="amber"> · timing unknown</tspan></text>')
+            c.rect(25, top, 1536, TABLE_DETAIL_ROW_HEIGHT, "#EDF4FC", "none", 0)
+            c.rect(25, top, 3, TABLE_DETAIL_ROW_HEIGHT, "#537FCC", "none", 0)
+        c.txt(48, top + 22, name, "body")
+        c.txt(48, top + 41, chain, "small muted")
+        c.txt(675, top + 22, result, "body red" if selected and scene == "failed" else "body green" if selected and scene == "current" else "body amber")
+        c.txt(675, top + 41, age, "small muted")
+        c.txt(1138, top + 22, "Current" if selected else "Not selected" if scene in ("current", "failed", "direct") else "Unknown", "body blue" if selected else "body muted")
+        caption = "Confirmed by device · " + context["selection_age"] if selected else "Reported by the device" if scene in ("current", "failed", "direct") else "Waiting for a fresh selection report"
+        if scene == "current" and identity == "demo-media-relay-hy2":
+            flow_link(c, 1138, top + 41, "Inspect link-hy2 →", "/topology?link=demo-link-hy2&device=demo-phone-f&service=demo-video&policy=demo-policy")
         else:
-            c.txt(675, top + 30, result, "body red" if selected and scene == "failed" else "body green" if selected and scene == "current" else "body amber")
-        c.txt(675, top + 55, age, "small muted")
-        c.txt(1138, top + 30, "Current" if selected else "Not selected" if scene in ("current", "failed", "direct") else "Unknown", "body blue" if selected else "body muted")
-        caption = "Confirmed by device · " + context["selection_age"] if selected else "No comparable timing reported" if scene == "current" and index == 1 else "Reported by the device" if scene in ("current", "failed", "direct") else "Waiting for a fresh selection report"
-        if scene == "current" and index == 3:
-            flow_link(c, 1138, top + 55, "Inspect link-hy2 →", "/topology?link=demo-link-hy2&device=demo-phone-f&service=demo-video&policy=demo-policy")
-        else:
-            c.txt(1138, top + 55, caption, "small muted")
-        c.line(24, top + 80, 1562, top + 80, kind="table-rule")
+            c.txt(1138, top + 41, caption, "small muted")
+        top += TABLE_DETAIL_ROW_HEIGHT
+        c.line(24, top, 1562, top, kind="table-rule")
         c.add('</g>')
-        top += 80
-        if scene == "current" and index == 2:
+        if scene == "current" and identity == "demo-media-one-hop":
             c.add('<g data-ui="path-observation-detail" data-candidate="demo-media-one-hop">')
-            c.rect(25, top, 1536, 88, "#FFFCF5", "none", 0)
-            c.circle(50, top + 23, 4, "#D2A45B")
-            c.txt(65, top + 28, "Expired entry report", "body amber")
-            c.txt(65, top + 52, "Last successful entry check: 12m ago · android-phone → internet-exit.", "small")
-            c.txt(65, top + 73, "No fresh check for this device and entry. Current reachability remains unknown.", "small muted")
-            flow_link(c, 1540, top + 50, "View internet-exit resources →", "/devices/demo-egress-e?section=forwarding&fromDevice=demo-phone-f&service=demo-video&policy=demo-policy", anchor="end")
-            c.line(24, top + 88, 1562, top + 88, kind="table-rule")
+            c.rect(25, top, 1536, 68, "#FFFCF5", "none", 0)
+            c.circle(50, top + 15, 4, "#D2A45B")
+            c.txt(65, top + 20, "Expired entry report", "body amber")
+            c.txt(65, top + 38, "Last successful entry check: 12m ago · android-phone → internet-exit.", "small")
+            c.txt(65, top + 55, "No fresh check for this device and entry. Current reachability remains unknown.", "small muted")
+            flow_link(c, 1540, top + 38, "View internet-exit resources →", "/devices/demo-egress-e?section=forwarding&fromDevice=demo-phone-f&service=demo-video&policy=demo-policy", anchor="end")
+            top += 68
+            c.line(24, top, 1562, top, kind="table-rule")
             c.add('</g>')
-            top += 88
-    c.txt(47, top + 29, "Viewing candidates does not change device traffic. Only a fresh device report confirms its selection.", "small muted")
+    c.txt(48, top + 24, "Only a fresh device report confirms the current route.", "small muted")
+    return top + 44
 
 
-def live_path_history(c: Canvas, scene: str, context: dict) -> None:
+def live_path_history(c: Canvas, scene: str, context: dict) -> int:
     if scene not in ("current", "expired"):
-        c.txt(47, 755, "No matching target history in this view", "section")
+        c.txt(48, 744, "No matching target history in this view", "section")
         reason = {
             "failed": "No hourly history for workstation on this target yet. The latest request returned HTTP 503.",
             "direct": "The device reported its Direct selection, but no target samples have arrived.",
             "pending": "The new policy has no matching device selection or target samples yet.",
-            "denied": "Access is denied. Earlier results cannot establish current permission or reachability.",
-            "unassigned": "This device is not authorized for this service; no target samples are shown.",
+            "unassigned": "This device needs a policy for this service before it can report current target results.",
             "lan": "No observations for 198.51.100.42. Shared link measurements do not measure this LAN target.",
         }[scene]
-        c.txt(47, 790, reason, "body muted")
-        c.txt(47, 820, "History follows the device, service, target and route being inspected.", "small muted")
-        return
-    c.txt(47, 749, "Previous WG route · 24h before last report" if scene == "expired" else "Last 24 hours · WG relay", "section")
-    c.txt(1540, 749, context["device"] + " · " + context["probe"], "small mono muted", "end")
+        c.txt(48, 768, reason, "body muted")
+        return 794
+    c.txt(48, 744, "Previous WG route · 24h before last report" if scene == "expired" else "Last 24 hours · WG relay", "section")
+    c.txt(1538, 744, context["device"] + " · " + context["probe"], "small mono muted", "end")
+    c.line(24, 762, 1562, 762, kind="section-rule")
+    c.line(417, 762, 417, 994, kind="panel-section")
     succeeded = sum(state == "available" for state, _ in PATH_BUSINESS_SAMPLES)
     failed = sum(state == "unavailable" for state, _ in PATH_BUSINESS_SAMPLES)
     missing = sum(state == "unknown" for state, _ in PATH_BUSINESS_SAMPLES)
-    c.txt(47, 797, "HOURS WITH A RESULT", "eyebrow muted")
-    c.txt(47, 832, f"{succeeded+failed} / 24", "metric")
-    c.txt(47, 864, f"{succeeded} succeeded · {failed} failed", "body")
-    c.txt(47, 889, f"{missing} hours unknown", "small muted")
-    c.txt(47, 922, "This route · one sample per hour", "small muted")
-    for x, label, fill in ((47, "Success", "#64B88E"), (161, "Failed", "#C87171"), (259, "Unknown", "#FAFBFA")):
+    c.txt(48, 797, "Hours with a result", "column-label muted")
+    c.txt(48, 832, f"{succeeded+failed} / 24", "metric")
+    c.txt(48, 861, f"{succeeded} succeeded · {failed} failed", "body")
+    c.txt(48, 884, f"{missing} hours unknown", "small muted")
+    c.txt(48, 914, "This route · one sample per hour", "small muted")
+    for x, label, fill in ((48, "Success", "#64B88E"), (162, "Failed", "#C87171"), (259, "Unknown", "#FAFBFA")):
         c.rect(x, 951, 7, 12, fill, "#BFC9C2" if label == "Unknown" else fill, 1)
         c.txt(x + 15, 962, label, "tiny muted")
     business_history_chart(c, 457, 820, 1083, 100, as_of="12m ago" if scene == "expired" else "now")
-    c.txt(47, 1020, "Historical window ends at the last report, 12m ago. These samples do not establish current reachability." if scene == "expired" else "Last matching sample each hour · full HTTPS request time · not request totals or continuous uptime.", "small muted")
+    c.line(24, 994, 1562, 994, kind="section-rule")
+    c.txt(48, 1020, "Historical window ends at the last report, 12m ago. These samples do not establish current reachability." if scene == "expired" else "The last matching sample each hour shows the HTTPS result and full request time for success.", "small muted")
+    return 1048
 
 
 def path_workspace_filters(service: str) -> tuple[str, ...]:
@@ -1249,9 +1332,10 @@ def path_detail_fragment(scene: str, tab: str, origin: tuple[str, str] | None = 
 
 
 def live_path_view(scene: str) -> Canvas:
-    c = Canvas("live-paths", "Path detail", "Inspect this device's route, policy and observations for a specific target.", "network / paths", "live-paths", height=1224, show_status=False)
+    c = Canvas("live-paths", "Path detail", "Device selection, target result and route evidence.",
+               "network / paths", "live-paths", height=1072, show_status=False, heading_baselines=WORKSPACE_HEADING)
     c.role = "group"
-    workspace_surface(c, 24, 184, 1538, 1016)
+    surface = len(c.parts)
     context = dict(PATH_CONTEXT)
     context.update(name=context["device"], roles="access")
     record = next((r for r in PATH_ASSIGNMENTS if r["scene"] == scene), None)
@@ -1278,31 +1362,44 @@ def live_path_view(scene: str) -> Canvas:
         navigation = "-".join(origin) if origin else "default"
         c.add(f'<g class="path-origin-navigation path-origin-{navigation}" data-ui="path-return" data-service="{service}" data-filter="{group}">')
         target = "#paths-service-" + key + ("-" + group if group != "all" else "")
-        flow_link(c, 1562, 97, "← " + context["service"] + " devices", f"/routing?service={service}&filter={group}", anchor="end", href=target)
+        flow_link(c, 1562, 142, "← " + context["service"] + " devices", f"/routing?service={service}&filter={group}", anchor="end", href=target)
         c.add('</g>')
     c.add(f'<g data-ui="path-context" data-scene="{scene}" data-device="{device}" data-service="{service}" data-policy="{policy}">')
-    for x, label, value in ((48, "DEVICE", context["name"]), (358, "SERVICE", service)):
-        c.txt(x, 205, label, "eyebrow muted")
+    for x, label, value in ((48, "Device", context["name"]), (430, "Service", service)):
+        c.txt(x, 225, label, "column-label muted")
         c.add(f'<g data-ui="path-{label.lower()}-context">')
-        c.txt(x, 244, value, "section")
+        c.txt(x, 253, value, "section")
         c.add('</g>')
-    c.txt(712, 205, "POLICY FOR THIS DEVICE", "eyebrow muted")
+    for x in (406, 788, 1170):
+        c.line(x, 200, x, 282, kind="panel-column")
+    c.txt(812, 225, "Assigned policy", "column-label muted")
     if policy:
         policy_href = "06-policies-lan.svg" if scene == "lan" else "06-policies.svg" if scene in ("current", "expired") else ""
-        flow_link(c, 712, 244, policy + "  ↗", f"/policies/{policy}?{scope}", href=policy_href)
+        flow_link(c, 812, 253, policy + " ↗", f"/policies/{policy}?{scope}", href=policy_href, style="section green")
     else:
-        c.txt(712, 244, "None assigned", "body amber")
-    c.txt(1100, 205, "LAN ROUTING" if scene == "lan" else "SERVICE POLICY", "eyebrow muted")
-    reported = scene in ("current", "failed", "direct")
-    c.txt(1100, 244, "To fixed gateway" if scene == "lan" else policy if reported else "Unknown", "section")
-    c.txt(1305 if reported or scene == "lan" else 1210, 244, "Within allowed routes" if scene == "lan" else "Reported by device" if reported else "No current report", "small muted")
+        c.txt(812, 253, "None assigned", "body amber")
+    c.txt(1194, 225, "Fixed LAN gateway" if scene == "lan" else "Policy reported by device", "column-label muted")
+    if scene == "lan":
+        c.txt(1194, 253, "demo-forward-c", "section")
+    elif scene in ("current", "failed", "direct"):
+        c.txt(1194, 253, policy, "section")
+    elif scene == "unassigned":
+        c.txt(1194, 253, "No service access", "body muted")
+    else:
+        c.txt(1194, 250, "Unknown", "body amber")
+        c.txt(1194, 269, "Report expired" if scene == "expired" else "Awaiting policy confirmation", "small muted")
+    c.line(24, 282, 1562, 282, kind="section-rule")
     c.add(f'<g data-ui="path-policy-summary" data-policy="{policy}">')
-    c.txt(48, 294, "Access denied" if scene == "denied" else "Not authorized" if scene == "unassigned" else "Access allowed", "body red" if scene in ("denied", "unassigned") else "body green")
-    summary = "All paths and target probes are denied" if scene == "denied" else "Assign an access policy on this device to use private-app" if scene == "unassigned" else "Direct allowed · entry: unrestricted · transit: unrestricted · internet exit: only internet-exit" if scene in ("current", "expired", "failed") else "Direct only · no entry, transit or internet exit nodes" if scene in ("pending", "direct") else "Fixed gateway: relay-west · entry: unrestricted · transit: unrestricted"
-    c.txt(171, 294, summary, "small muted")
-    flow_link(c, 1538, 294, "Service details →", f"/services/{service}?{scope}", anchor="end", href="05-services-lan.svg" if scene == "lan" else "05-services.svg" if service == "demo-video" else "")
+    c.txt(48, 310, "Not authorized" if scene == "unassigned" else "Access allowed", "body amber" if scene == "unassigned" else "body green")
+    summary = {
+        "unassigned": "Assign an access policy on this device to use private-app",
+        "lan": "Entry and relay unrestricted",
+        "pending": "Direct from this device",
+        "direct": "Direct from this device",
+    }.get(scene, "Fixed exit: internet-exit · entry and relay unrestricted")
+    c.txt(171, 310, summary, "small muted")
+    flow_link(c, 1538, 310, "Service details →", f"/services/{service}?{scope}", anchor="end", href="05-services-lan.svg" if scene == "lan" else "05-services.svg" if service == "demo-video" else "")
     c.add('</g>')
-    c.line(24, 320, 1562, 320)
 
     title, status, tone, note = {
         "current": ("Current route", "Target succeeded · HTTPS 200 · media.example/health", "green", "Selected by android-phone · 8s ago"),
@@ -1310,33 +1407,31 @@ def live_path_view(scene: str) -> Canvas:
         "direct": ("Current route · target result unknown", "Direct selection confirmed · no business result for media.example/health", "amber", "Selected by new-phone · 15s ago"),
         "pending": ("Waiting for device confirmation", "Policy updated to direct-access · current route and target result unknown", "amber", "Policy assignment saved on control-a"),
         "expired": ("Current route unknown", "Device selection report expired · no fresh target result", "amber", "Last selection report · 12m ago"),
-        "denied": ("Access denied by policy", "media-access now denies this service · no authorized routes or target probes", "red", "Device application remains unknown"),
         "unassigned": ("No access policy for this service", "private-app is not assigned to android-phone", "amber", "Requested service is not authorized"),
         "lan": ("Current route unknown", "No device selection report · dashed path is an allowed candidate preview", "amber", "Specific target · 198.51.100.42"),
     }[scene]
-    c.txt(48, 355, title, "section")
-    c.txt(1538, 355, note, "small muted", "end")
+    workspace_section(c, 24, 328, 1538, title, "icon-path", note)
     c.circle(53, 388, 4, {"green": "#2AA875", "amber": "#D2A45B", "red": "#C87171"}[tone])
     c.txt(67, 393, status, "body " + tone)
     if scene in ("current", "failed", "lan"):
         flow_link(c, 1538, 393, "Open topology →", "/topology?link=" + ("demo-link-a-c" if scene == "lan" else "demo-link-wg") + "&" + scope, anchor="end", href="03-topology.svg" if scene == "current" else "")
     elif scene in ("pending", "expired"):
         c.txt(1538, 393, "Previous route · media-access · not current", "small muted", "end")
-    if scene in ("denied", "unassigned"):
+    if scene == "unassigned":
         c.icon("icon-lock", 47, 456, 30)
-        c.txt(102, 473, "Access is blocked by the current policy." if scene == "denied" else "Choose a policy on the device to grant access.", "section")
-        c.txt(102, 504, "Earlier successful checks do not establish current permission. Direct is not a fallback.", "small muted")
-        flow_link(c, 102, 536, "Review media-access →" if scene == "denied" else "Edit this device's policies →", f"/policies/{policy}?{scope}" if scene == "denied" else f"/devices/{device}?section=access&{scope}")
+        c.txt(102, 473, "Grant a policy for private-app on this device.", "section")
+        flow_link(c, 102, 509, "Edit this device's policies", f"/devices/{device}?section=access&{scope}")
     else:
         live_path_diagram(c, scene, context)
-    c.line(24, 567, 1562, 567)
-    c.txt(48, 594, "TARGET RESULT" if scene in ("lan", "denied", "unassigned") else "END-TO-END HTTPS", "eyebrow muted")
-    c.txt(48, 625, f"{PATH_BUSINESS_SAMPLES[-1][1]} ms" if scene == "current" else "HTTPS 503" if scene == "failed" else "Not authorized" if scene in ("denied", "unassigned") else "Unknown", "metric" if scene == "current" else "body red" if scene == "failed" else "body amber")
+    c.line(24, 567, 1562, 567, kind="section-rule")
+    c.line(924, 567, 924, 650, kind="panel-column")
+    c.txt(48, 594, "Target result" if scene in ("lan", "unassigned") else "End-to-end HTTPS", "column-label muted")
+    c.txt(48, 625, f"{PATH_BUSINESS_SAMPLES[-1][1]} ms" if scene == "current" else "HTTPS 503" if scene == "failed" else "Not authorized" if scene == "unassigned" else "Unknown", "metric" if scene == "current" else "body red" if scene == "failed" else "body amber")
     c.txt(218, 594, context["probe"] if scene != "lan" and service == "demo-video" else context["target"], "body mono")
     c.txt(218, 622, f'Measured on {device} · {context["business_age"]}' if scene in ("current", "failed") else "No target observation received" if scene == "direct" else "No applicable HTTPS target or actual business sample" if scene == "lan" else "Earlier samples cannot confirm the current result", "small muted")
-    c.txt(960, 594, "DEVICE RUNTIME", "eyebrow muted")
-    c.txt(960, 625, "Unknown", "body amber")
-    c.txt(1057, 625, "No fresh runtime report", "small muted")
+    c.txt(948, 594, "Device runtime", "column-label muted")
+    c.txt(948, 625, "Unknown", "body amber")
+    c.txt(1045, 625, "No fresh runtime report", "small muted")
     device_href = "02-nodes-detail.svg#detail-ssh-joined-overview" if scene in ("lan", "failed") else "02-nodes-detail.svg#detail-qr-joined-overview" if scene == "direct" else "02-nodes-detail.svg" if scene == "pending" else ""
     flow_link(c, 1538, 625, "View device →", f"/devices/{device}?section=overview&service={service}&policy={policy}", anchor="end", href=device_href)
     c.line(24, 650, 1562, 650)
@@ -1345,79 +1440,100 @@ def live_path_view(scene: str) -> Canvas:
     for origin in origins:
         navigation = "-".join(origin) if origin else "default"
         c.add(f'<g class="path-origin-navigation path-origin-{navigation}">')
-        for x, key, label, width in ((48, "candidates", "Candidate routes", 142), (225, "history", "History", 69)):
+        for x, key, label, width in ((48, "candidates", "Candidate routes", 154), (214, "history", "History", 78)):
             c.add(f'<a id="paths-{scene}-tab-{key}-{navigation}" class="path-tab path-tab-{key}" href="#{path_detail_fragment(scene, key, origin)}" data-ui="path-tab" data-tab="{key}">')
-            c.rect(x, 667, width, 38, "transparent", "none", 0)
-            c.txt(x + 4, 691, label, "body path-tab-label")
+            c.rect(x, 667, width, LIST_CONTROL_HEIGHT, "transparent", "none", 0)
+            c.txt(x + 8, 691, label, "body path-tab-label")
             c.add(f'<line class="path-tab-mark" x1="{x}" y1="706" x2="{x+width}" y2="706" stroke-width="2"/>')
             c.add('</a>')
         c.add('</g>')
-    counts = {"current": 4, "failed": 4, "direct": 1, "expired": 4, "pending": 1, "lan": 2, "denied": 0, "unassigned": 0}
+    counts = {"current": 3, "failed": 3, "direct": 1, "expired": 3, "pending": 1, "lan": 2, "unassigned": 0}
     count = counts[scene]
-    c.txt(1538, 691, f'{count} authorized candidate{"s" if count != 1 else ""} · read only', "small muted", "end")
+    c.txt(1538, 691, f'{count} authorized candidate{"s" if count != 1 else ""}', "small muted path-panel-candidates", "end")
     c.add('</g>')
-    c.line(24, 708, 1562, 708)
+    bottom = 708
     for key, draw in (("candidates", live_path_candidates), ("history", live_path_history)):
         c.add(f'<g id="paths-{scene}-panel-{key}" class="path-panel path-panel-{key}" data-ui="path-panel" data-tab="{key}">')
-        draw(c, scene, context)
+        bottom = max(bottom, draw(c, scene, context))
         c.add('</g>')
     c.add('</g>')
+    workspace_surface(c, 24, 200, 1538, bottom - 200, before=surface)
     return c
 
 
 def path_device_rows(c: Canvas, members: tuple[dict, ...], y: int, *, origin: tuple[str, str]) -> int:
-    for x, heading in ((386, "DEVICE"), (590, "POLICY"), (805, "CURRENT ROUTE"), (1140, "TARGET / UPDATED")):
-        c.txt(x, y, heading, "eyebrow muted")
-    top = y + 18
-    c.line(342, top, 1562, top)
+    top = y + TABLE_ROW_HEIGHT
+    c.rect(WORKSPACE_MAIN_X + 1, y, WORKSPACE_MAIN_W - 2, TABLE_ROW_HEIGHT, "#F4F8F5", "none", 0)
+    c.line(WORKSPACE_MAIN_X, y, WORKSPACE_RIGHT_EDGE, y, kind="table-rule")
+    for x, heading in ((WORKSPACE_LEFT, "Device"), (616, "Policy"), (828, "Current route"), (1140, "Target result")):
+        c.txt(x, y + 23, heading, "column-label muted")
+    c.line(WORKSPACE_MAIN_X, top, WORKSPACE_RIGHT_EDGE, top, kind="table-rule")
     for record in members:
         device, service, policy = (record[key] for key in ("device", "service", "policy"))
-        c.add(f'<a data-ui="path-device-row" data-device="{device}" data-service="{service}" data-policy="{policy}" data-scene="{record["scene"]}" href="#{path_detail_fragment(record["scene"], "candidates", origin)}">')
-        c.rect(343, top + 1, 1218, 82, "transparent", "none", 0)
-        c.txt(386, top + 31, record["name"], "body mono")
-        c.txt(386, top + 55, "Open path details →", "small green")
-        c.txt(590, top + 31, policy, "body mono")
+        label = escape(display_text(record["name"] + " path details"))
+        c.add(f'<a data-ui="path-device-row" data-device="{device}" data-service="{service}" data-policy="{policy}" data-scene="{record["scene"]}" href="#{path_detail_fragment(record["scene"], "candidates", origin)}" aria-label="{label}">')
+        c.rect(WORKSPACE_MAIN_X + 1, top + 1, WORKSPACE_MAIN_W - 2, TABLE_DETAIL_ROW_HEIGHT - 2, "transparent", "none", 0)
+        c.txt(WORKSPACE_LEFT, top + 33, record["name"], "body tab-current")
+        c.txt(616, top + 33, policy, "body mono")
         group = record["group"] if record["selection"] == "fresh" else "unconfirmed"
-        c.txt(805, top + 31, PATH_GROUPS[group]["label"], "body")
-        c.txt(805, top + 55, "Waiting for new policy confirmation" if record["selection"] == "pending" else "No device selection report" if record["selection"] != "fresh" else PATH_GROUPS[group]["caption"], "small muted")
+        c.txt(828, top + 22, PATH_GROUPS[group]["label"], "body")
+        c.txt(828, top + 41, "Waiting for new policy confirmation" if record["selection"] == "pending" else "No device selection report" if record["selection"] != "fresh" else PATH_GROUPS[group]["caption"], "small muted")
         tone = {"available": "green", "unavailable": "red", "unknown": "amber"}[record["target"]]
-        result = {"available": "Target succeeded", "unavailable": "Target failed", "unknown": "Target unknown"}[record["target"]]
-        c.txt(1140, top + 31, result, "body " + tone)
-        c.txt(1140, top + 55, record["reason"], "small muted")
-        c.txt(1540, top + 31, record["age"], "small muted", "end")
+        result = {"available": "Succeeded", "unavailable": "Failed", "unknown": "Unknown"}[record["target"]]
+        c.txt(1140, top + 22, result, "body " + tone)
+        c.txt(1244, top + 22, record["age"], "small muted numeric")
+        c.txt(1140, top + 41, record["reason"], "small muted")
+        c.txt(WORKSPACE_RIGHT, top + 33, "›", "section green", "end")
         c.add('</a>')
-        c.line(342, top + 84, 1562, top + 84, kind="table-rule")
-        top += 84
+        top += TABLE_DETAIL_ROW_HEIGHT
+        c.line(WORKSPACE_MAIN_X, top, WORKSPACE_RIGHT_EDGE, top, kind="table-rule")
     return top
+
+
+PATH_WORKSPACE_TOP = 200
+PATH_SERVICE_ROW_TOP, PATH_SERVICE_ROW_HEIGHT = 308, 80
+PATH_DEVICE_CONTROLS_Y = 279
+PATH_DEVICE_TABLE_Y = PATH_DEVICE_CONTROLS_Y + LIST_CONTROL_HEIGHT + 16
+PATH_WORKSPACE_BOTTOM = max(
+    PATH_SERVICE_ROW_TOP + len(PATH_SUMMARY_SERVICES) * PATH_SERVICE_ROW_HEIGHT + 20,
+    PATH_DEVICE_TABLE_Y + TABLE_ROW_HEIGHT
+    + max(len(path_members(service)) for _, service, _ in PATH_SUMMARY_SERVICES) * TABLE_DETAIL_ROW_HEIGHT + 50,
+)
 
 
 def path_service_navigation(c: Canvas, selected: str) -> None:
     c.add('<g data-ui="path-services-list" role="navigation" aria-label="Services">')
-    c.txt(44, 211, "Services", "section")
-    c.txt(306, 211, "Devices", "small muted", "end")
-    search_control(c, 44, 237, 262, "Find a service")
-    for index, (key, service, subtitle) in enumerate(PATH_SUMMARY_SERVICES):
-        top = 294 + index * 126
+    workspace_section(c, WORKSPACE_X, PATH_WORKSPACE_TOP, WORKSPACE_RAIL_W,
+                      "Services", "icon-service", "Devices", first=True)
+    search_control(c, 48, 258, 252, "Find a service", height=LIST_CONTROL_HEIGHT)
+    row_start, row_height = PATH_SERVICE_ROW_TOP, PATH_SERVICE_ROW_HEIGHT
+    for index, (key, service, _) in enumerate(PATH_SUMMARY_SERVICES):
+        top = row_start + index * row_height
         members = path_members(service)
         c.add(f'<a data-ui="path-service-select" data-service="{service}" data-devices="{"unknown" if key == "work" else len(members)}" aria-current="{str(key == selected).lower()}" href="#paths-service-{key}">')
-        c.rect(25, top + 1, 300, 124, "#EDF5F0" if key == selected else "transparent", "none", 0)
+        c.rect(WORKSPACE_X + 1, top, WORKSPACE_RAIL_W - 2, row_height, SELECTED_BG if key == selected else "transparent", "none", 0)
         if key == selected:
-            c.rect(25, top + 1, 3, 124, "#248F64", "none", 0)
-        c.txt(44, top + 30, service, "body")
-        c.txt(294, top + 30, "Unknown" if key == "work" else str(len(members)), "small amber" if key == "work" else "body", "end")
-        c.txt(44, top + 54, "LAN · relay-west" if key == "office" else "Service suspended" if key == "work" else "Internet", "small muted")
+            c.rect(WORKSPACE_X + 1, top, 3, row_height, ROUTE_BLUE, "none", 0)
+        c.line(WORKSPACE_X, top, WORKSPACE_RAIL_EDGE, top)
+        c.txt(48, top + 20, service, "body tab-current" if key == selected else "body")
+        c.txt(300, top + 20, "Unknown" if key == "work" else str(len(members)), "small amber" if key == "work" else "body numeric", "end")
+        c.txt(48, top + 36, "LAN via relay-west" if key == "office" else "Service suspended" if key == "work" else "Internet", "small muted")
         if members:
             failed = sum(r["target"] == "unavailable" for r in members)
             unknown = sum(r["target"] == "unknown" for r in members)
-            result = " · ".join(f"{count} {label}" for count, label in ((failed, "failed"), (unknown, "unknown")) if count) or "Targets succeeded"
-            c.txt(44, top + 78, result, "small red" if failed else "small amber" if unknown else "small green")
-            routes = " · ".join(f"{label} {len(path_members(service, group))}" for group, label in (("wg", "WG"), ("direct", "Direct"), ("unconfirmed", "Unconfirmed")) if path_members(service, group))
-            c.txt(44, top + 102, routes, "tiny muted")
+            routes = " · ".join(f"{len(path_members(service, group))} {label}" for group, label in (("wg", "WG"), ("direct", "Direct"), ("unconfirmed", "unconfirmed")) if path_members(service, group))
+            c.txt(48, top + 52, routes, "small muted")
+            if failed:
+                c.txt(48, top + 68, f"{failed} failed", "small red")
+            if unknown:
+                c.txt(108 if failed else 48, top + 68, f"{unknown} unknown", "small amber")
+            if not (failed or unknown):
+                c.txt(48, top + 68, "Targets succeeded", "small green")
         else:
-            c.txt(44, top + 78, "Conflicting changes" if key == "work" else "No devices assigned", "small amber" if key == "work" else "small muted")
-            c.txt(44, top + 102, "Projection suspended" if key == "work" else "No authorized observations", "tiny muted")
+            c.txt(48, top + 52, "Conflicting changes" if key == "work" else "No devices assigned", "small amber" if key == "work" else "small muted")
         c.add('</a>')
-        c.line(24, top + 126, 326, top + 126)
+    list_end = row_start + len(PATH_SUMMARY_SERVICES) * row_height
+    c.line(WORKSPACE_X, list_end, WORKSPACE_RAIL_EDGE, list_end)
     c.add('</g>')
 
 
@@ -1425,35 +1541,38 @@ def live_paths_workspace(key: str, group: str = "all") -> Canvas:
     _, service, subtitle = next(row for row in PATH_SUMMARY_SERVICES if row[0] == key)
     all_members = path_members(service)
     members = path_members(service, group)
-    c = Canvas("live-paths", "Live paths", "Choose a service to see its devices. Open a device for path details.", "network / paths", "live-paths", height=864, show_status=False)
+    c = Canvas("live-paths", "Live paths", "See the routes devices use and the latest target results.",
+               "network / paths", "live-paths", height=PATH_WORKSPACE_BOTTOM + 24, show_status=False,
+               heading_baselines=WORKSPACE_HEADING)
     c.role = "group"
     devices = {r["device"] for r in PATH_ASSIGNMENTS}
-    c.txt(1562, 97, f'{len(PATH_SUMMARY_SERVICES)} services · {len(devices)} devices in active services · {len(PATH_ASSIGNMENTS)} access records', "small muted", "end")
-    surfaces = len(c.parts)
-    workspace_surface(c, 24, 190, 302, 646, sidebar=True)
-    c.add('<g transform="translate(0 12)">')
+    c.txt(WORKSPACE_RIGHT_EDGE, 142, f'{len(PATH_SUMMARY_SERVICES)} services · {len(devices)} devices in active services · {len(PATH_ASSIGNMENTS)} access records', "small muted", "end")
+    height = PATH_WORKSPACE_BOTTOM - PATH_WORKSPACE_TOP
+    workspace_surface(c, WORKSPACE_X, PATH_WORKSPACE_TOP, WORKSPACE_RAIL_W, height, sidebar=True)
+    workspace_surface(c, WORKSPACE_MAIN_X, PATH_WORKSPACE_TOP, WORKSPACE_MAIN_W, height)
     path_service_navigation(c, key)
     c.add(f'<g data-ui="path-devices-list" data-service="{service}" data-filter="{group}">')
-    c.txt(366, 211, service, "metric")
     policies = {r["policy"] for r in all_members}
-    c.txt(1538, 211, "Assignment count unknown" if key == "work" else f'{len(all_members)} device{"s" if len(all_members) != 1 else ""} · {len(policies)} polic{"ies" if len(policies) != 1 else "y"}', "body", "end")
-    c.txt(366, 244, subtitle, "body muted")
-    c.line(342, 258, 1562, 258)
+    note = ("Assignment count unknown" if key == "work" else
+            f'{len(all_members)} assigned device{"s" if len(all_members) != 1 else ""} · {len(policies)} polic{"ies" if len(policies) != 1 else "y"}')
+    workspace_section(c, WORKSPACE_MAIN_X, PATH_WORKSPACE_TOP, WORKSPACE_MAIN_W, service, "icon-service", note, first=True)
     if not all_members:
-        c.txt(386, 318, "Service suspended" if key == "work" else "No devices assigned", "section")
-        c.txt(386, 356, "Two conflicting service changes prevent a current route projection." if key == "work" else "This service has no device policy assignments, so there are no access paths to inspect.", "body muted")
-        flow_link(c, 386, 399, "Review configuration conflict →" if key == "work" else "Manage service →", "/administration/configuration?target=demo-work" if key == "work" else "/services/demo-private", href="09-administration-configuration.svg#compare" if key == "work" else "")
+        c.txt(WORKSPACE_LEFT, 274, "Service suspended" if key == "work" else "No devices assigned", "section")
+        c.txt(WORKSPACE_LEFT, 301, "Resolve the conflicting service changes to see current routes." if key == "work" else "Assign a policy for this service to see its devices and paths.", "body muted")
+        flow_link(c, WORKSPACE_LEFT, 329, "Review configuration conflict" if key == "work" else "Manage service",
+                  "/administration/configuration?target=demo-work" if key == "work" else "/services?service=demo-private",
+                  href="09-administration-configuration.svg#compare" if key == "work" else "")
         c.add('</g>')
-        c.add('</g>')
-        workspace_surface(c, 342, 190, 1220, 248, before=surfaces)
         return c
-    search_control(c, 366, 276, 300, "Find a device")
-    label = "Target failures" if group == "failed" else "Unknown target results" if group == "unknown" else "All devices" if group == "all" else PATH_GROUPS[group]["label"]
-    c.txt(1538, 302, f"{label} · {len(members)} of {len(all_members)} devices", "small muted", "end")
-    filters = ((75, "all", "All"), (90, "failed", "Failed"), (124, "unknown", "Unknown"),
-               (330, "wg", "WG · control-a → internet-exit"), (106, "direct", "Direct"),
-               (230, "unconfirmed", "No confirmed route"))
-    x = 370
+    c.txt(WORKSPACE_LEFT, 265, subtitle, "body muted")
+    controls_y, search_width = PATH_DEVICE_CONTROLS_Y, 232
+    search_control(c, WORKSPACE_LEFT, controls_y, search_width, "Find a device", height=LIST_CONTROL_HEIGHT)
+    text_y = controls_y + LIST_CONTROL_HEIGHT // 2 + 5
+    c.txt(WORKSPACE_RIGHT, text_y, f"Showing {len(members)} of {len(all_members)} devices", "small muted", "end")
+    filters = ((62, "all", "All"), (80, "failed", "Failed"), (94, "unknown", "Unknown"),
+               (164, "wg", "WG via internet-exit"), (80, "direct", "Direct"),
+               (166, "unconfirmed", "No confirmed route"))
+    x = WORKSPACE_LEFT + search_width + LIST_CONTROL_GAP
     for width, value, title in filters:
         filtered = path_members(service, value)
         if value in PATH_GROUPS and not filtered:
@@ -1461,20 +1580,17 @@ def live_paths_workspace(key: str, group: str = "all") -> Canvas:
         fragment = f"paths-service-{key}" + ("-" + value if value != "all" else "")
         active = group == value
         c.add(f'<a data-ui="path-device-filter" data-filter="{value}" data-count="{len(filtered)}" aria-current="{str(active).lower()}" href="#{fragment}">')
-        c.rect(x - 8, 332, width, 36, "transparent", "none", 0)
-        c.txt(x, 356, f"{title} · {len(filtered)}", "small green" if active else "small muted")
-        if active:
-            c.add(f'<line x1="{x - 8}" y1="376" x2="{x + width - 8}" y2="376" stroke="#248F64" stroke-width="2"/>')
+        c.rect(x, controls_y, width, LIST_CONTROL_HEIGHT, SELECTED_BG if active else "#FFFFFF", "#B8CCED" if active else PANEL_BORDER, 5)
+        c.txt(x + width // 2, text_y, f"{title} · {len(filtered)}", "small tab-current" if active else "small muted", "middle")
         c.add('</a>')
-        x += width + (36 if value == "unknown" else 18)
-    bottom = path_device_rows(c, members, 407, origin=(key, group))
+        x += width + LIST_CONTROL_GAP
+    bottom = path_device_rows(c, members, PATH_DEVICE_TABLE_Y, origin=(key, group))
     if not members:
-        c.txt(386, bottom + 36, "No devices match this filter.", "body muted")
+        c.txt(WORKSPACE_LEFT, bottom + 26, "No devices match this filter.", "body muted")
     else:
-        c.txt(366, bottom + 37, "Target results apply to the observed target only. Missing device reports remain unknown.", "small muted")
+        c.txt(WORKSPACE_LEFT, bottom + 26, "Each result describes the measured target on that device’s reported route.", "small muted")
     c.add('</g>')
-    c.add('</g>')
-    workspace_surface(c, 342, 190, 1220, bottom - 116, before=surfaces)
+    c.add('<style>[data-ui="path-device-row"]:hover rect{fill:#F4F8F5}</style>')
     return c
 
 
@@ -1493,7 +1609,7 @@ def live_path_targets() -> dict[str, tuple[str, str, str]]:
         for group in path_workspace_filters(service):
             fragment = "paths-service-" + key + ("-" + group if group != "all" else "")
             targets[fragment] = ("04-live-paths", f"{key}-{group}", "")
-    for scene in ("current", "failed", "direct", "pending", "expired", "denied", "unassigned", "lan"):
+    for scene in ("current", "failed", "direct", "pending", "expired", "unassigned", "lan"):
         for origin in (None, *path_navigation_origins(scene)):
             for tab in ("candidates", "history"):
                 targets[path_detail_fragment(scene, tab, origin)] = ("04-live-paths-detail", scene, tab)
@@ -1523,8 +1639,9 @@ def live_paths(page: str = "04-live-paths") -> Canvas:
 
     c = draw(default_scene)
     c.name = page
-    default_parts = c.parts
+    default_parts = c.layout_parts()
     c.parts = []
+    c.body_start = None
     css = [
         ".path-scene { display:none; }",
         f"#paths-scene-{default_scene} {{ display:inline; }}",
@@ -1545,7 +1662,7 @@ def live_paths(page: str = "04-live-paths") -> Canvas:
                         f"{scope} .path-origin-{origin} {{ display:inline; }}"))
     for scene in dict.fromkeys(scene for scene, _ in local.values()):
         c.add(f'<g id="paths-scene-{scene}" class="path-scene">')
-        c.parts.extend(default_parts if scene == default_scene else draw(scene).parts)
+        c.parts.extend(default_parts if scene == default_scene else draw(scene).layout_parts())
         c.add('</g>')
     c.add('<style><![CDATA[' + "\n".join(css) + ']]></style>')
 
@@ -1561,24 +1678,41 @@ def live_paths(page: str = "04-live-paths") -> Canvas:
     return c
 
 
-def flow_canvas(name: str, title: str, subtitle: str, section: str, *, height: int = 992) -> Canvas:
-    return Canvas(name, title, subtitle, section, "nodes", height=height, content_x=353, show_status=False)
+FLOW_LEFT, FLOW_RIGHT = 353, 1233
+FLOW_X, FLOW_EDGE = FLOW_LEFT - 24, FLOW_RIGHT + 24
+FLOW_WIDTH = FLOW_RIGHT - FLOW_LEFT
+FLOW_TOP = 184
+FLOW_BODY_OFFSET = 32
 
 
-def flow_input(c: Canvas, x: int, y: int, w: int, value: str, *, dropdown: bool = False) -> None:
+def flow_canvas(name: str, title: str, subtitle: str, section: str) -> Canvas:
+    return Canvas(name, title, subtitle, section, "nodes", content_x=FLOW_X, show_status=False,
+                  heading_baselines=(94, 134, 162), body_offset=FLOW_BODY_OFFSET)
+
+
+def flow_surface(c: Canvas, bottom: int) -> None:
+    workspace_surface(c, FLOW_X, FLOW_TOP, FLOW_EDGE - FLOW_X, bottom - FLOW_TOP, before=c.body_start)
+    c.fit_height(bottom + 24)
+
+
+def flow_section(c: Canvas, y: int, label: str, icon: str, note: str = "", *, tone: str = "muted") -> None:
+    workspace_section(c, FLOW_X, y, FLOW_EDGE - FLOW_X, label, icon, note, tone=tone, first=y == FLOW_TOP)
+
+
+def flow_input(c: Canvas, x: int, y: int, w: int, value: str, *, dropdown: bool = False, height: int = 42) -> None:
     c.add('<g data-ui="input">')
-    c.rect(x, y, w, 42, "#FFFFFF", "#D8E0DA", 5)
-    c.txt(x + 14, y + 27, value, "body")
+    c.rect(x, y, w, height, "#FFFFFF", "#D8E0DA", 5)
+    c.txt(x + 14, y + height // 2 + 6, value, "body")
     if dropdown:
-        c.icon("icon-chevron", x + w - 29, y + 13)
+        c.icon("icon-chevron", x + w - 29, y + (height - 16) // 2)
     c.add('</g>')
 
 
-def flow_link(c: Canvas, x: int, y: int, label: str, route: str, *, anchor: str = "start", href: str = "") -> None:
+def flow_link(c: Canvas, x: int, y: int, label: str, route: str, *, anchor: str = "start", href: str = "", style: str = "small green") -> None:
     tag = 'a' if href else 'g'
     destination = f' href="{escape(href)}"' if href else ''
     c.add(f'<{tag} data-ui="navigation" data-route="{escape(route)}"{destination}>')
-    c.txt(x, y, label, "small green", anchor)
+    c.txt(x, y, label, style, anchor)
     c.add(f'</{tag}>')
 
 
@@ -1588,50 +1722,53 @@ def join_scope(c: Canvas, method: str, state: str) -> None:
     c.add(f'<g data-ui="join-context" data-device="{scene["device"]}" data-invite="{scene["invite"]}" data-method="{delivery}" data-state="{state}">')
 
 
-def invited_policies(c: Canvas, y: int, method: str) -> int:
+def invited_policies(c: Canvas, y: int, method: str, note: str, *, tone: str = "muted") -> int:
     policy_ids = JOIN_SCENES[method]["policies"]
-    c.txt(353, y, "Selected access policies", "section")
-    c.txt(1233, y, "Selection fixed when issued", "small muted", "end")
+    flow_section(c, y, "Invited access policies", "icon-signed", note, tone=tone)
     if not policy_ids:
-        c.txt(353, y + 38, "No access policies · this device has no access role", "body")
-        c.txt(353, y + 68, "Forwarding and exit permissions follow the authorized traffic of other devices.", "small muted")
-        return y + 98
-    for x, label in ((353, "POLICY"), (820, "SERVICE · FROM POLICY")):
-        c.txt(x, y + 39, label, "eyebrow muted")
-    c.line(353, y + 54, 1233, y + 54)
-    top = y + 54
+        c.txt(FLOW_LEFT, y + 76, "No access policies in this invitation", "body")
+        return y + 102
+    top = y + 84
+    for x, label in ((FLOW_LEFT, "Policy"), (821, "Service")):
+        c.txt(x, y + 68, label, "column-label muted")
     for policy in policy_ids:
         service = POLICY_FIXTURES[policy]["service"]
         c.add(f'<g data-ui="invited-policy" data-policy="{policy}" data-service="{service}" aria-readonly="true">')
-        c.txt(353, top + 28, policy, "body mono")
-        c.txt(353, top + 51, "Direct only" if policy == "demo-direct-policy" else "Allow · shared policy", "small muted")
-        c.txt(820, top + 28, service, "body mono")
-        target = "198.51.100.0/24 · relay-west" if service == "demo-office" else "media.example + .cdn.media.example"
-        c.txt(820, top + 51, target, "small muted")
-        c.line(353, top + 70, 1233, top + 70)
+        c.line(FLOW_X, top, FLOW_EDGE, top, kind="table-rule")
+        c.txt(FLOW_LEFT, top + 37, policy, "body mono")
+        c.txt(821, top + 26, service, "body mono")
+        c.txt(821, top + 47, SERVICE_FIXTURES[service]["target"], "small mono muted")
         c.add('</g>')
-        top += 70
-    c.txt(353, top + 27, "Shared rule updates apply to these policies, including before the device joins.", "small muted")
-    return top + 50
+        top += 64
+    return top
 
 
 def flow_actions(c: Canvas, y: int, primary: str, *, x: int = 353, w: int = 880,
                  secondary: str = "Cancel", meta: str = "", primary_w: int = 218,
-                 destructive: bool = False) -> None:
+                 destructive: bool = False, in_surface: bool = False, href: str = "", padding: int = 22) -> None:
     c.add('<g data-ui="form-actions">')
-    c.line(x, y, x + w, y)
+    if in_surface:
+        c.line(FLOW_X, y, FLOW_EDGE, y, kind="section-rule")
+    else:
+        c.line(x, y, x + w, y)
+    label_y = y + padding + 27
     if meta:
-        c.txt(x, y + 49, meta, "small muted")
+        c.txt(x, label_y, meta, "small muted")
     if secondary:
-        c.txt(x + w - primary_w - 28, y + 49, secondary, "body muted", "end")
-    fill = "#B44B45" if destructive else "#248F64"
-    c.rect(x + w - primary_w, y + 22, primary_w, 42, fill, fill, 6)
-    c.txt(x + w - primary_w // 2, y + 49, primary, "body white", "middle")
+        c.txt(x + w - primary_w - 28, label_y, secondary, "body muted", "end")
+    fill = "#B44B45" if destructive else ACTION_GREEN
+    if href:
+        c.add(f'<a href="{escape(href)}" aria-label="{escape(primary)}">')
+    c.rect(x + w - primary_w, y + padding, primary_w, 42, fill, fill, 6)
+    c.txt(x + w - primary_w // 2, label_y, primary, "body white", "middle")
+    if href:
+        c.add('</a>')
     c.add('</g>')
 
 
-def tag_selector(c: Canvas, x: int, y: int, w: int, items: tuple[tuple[str, str], ...], *, field: str, placeholder: str) -> int:
-    """Searchable multi-selection; chip identity is separate from its label."""
+def tag_selector(c: Canvas, x: int, y: int, w: int, items: tuple[tuple[str, str], ...], *, field: str,
+                 placeholder: str, multiple: bool = True, chevron: bool = True) -> int:
+    """Searchable selection with stable chip identities."""
     positions = []
     tx, ty = x + 10, y + 9
     for identity, label in items:
@@ -1644,7 +1781,7 @@ def tag_selector(c: Canvas, x: int, y: int, w: int, items: tuple[tuple[str, str]
     if tx + search_w > x + w - 29:
         tx, ty = x + 10, ty + 35
     height = ty - y + 35
-    c.add(f'<g data-ui="tag-selector" data-field="{field}" aria-multiselectable="true">')
+    c.add(f'<g data-ui="tag-selector" data-field="{field}" aria-multiselectable="{str(multiple).lower()}">')
     c.rect(x, y, w, height, "#FFFFFF", "#D8E0DA", 5)
     for identity, label, px, py, pw in positions:
         c.add(f'<g data-ui="selected-tag" data-value="{identity}">')
@@ -1654,20 +1791,28 @@ def tag_selector(c: Canvas, x: int, y: int, w: int, items: tuple[tuple[str, str]
         c.txt(px + pw - 12, py + 17, "×", "body muted", "middle")
         c.add('</g></g>')
     c.txt(tx + 3, ty + 18, placeholder, "small muted")
-    c.icon("icon-chevron", x + w - 24, y + 15)
+    if chevron:
+        c.icon("icon-chevron", x + w - 24, y + 15)
     c.add('</g>')
     return height
 
 
-def policy_picker(c: Canvas, y: int, policy_ids: tuple[str, ...], *, device: str) -> int:
-    """Node drafts edit PolicyIDs only; service and rule summaries are derived."""
+def policy_picker(c: Canvas, y: int, policy_ids: tuple[str, ...], *, device: str, band: bool = False) -> int:
+    """Draw the granted PolicyIDs with their derived service and rule summaries."""
     c.add(f'<g data-ui="policy-picker" data-device="{device}" data-submit-scope="policy-ids">')
-    c.txt(353, y, "Access policies", "section")
-    flow_link(c, 1233, y, "+ New policy", f"/policies?new=1&return_device={device}", anchor="end")
+    if band:
+        flow_section(c, y, "Access policies", "icon-signed")
+        heading_y, field_y = y + 27, y + 58
+        help_text = "The device chooses one granted policy per enabled service."
+    else:
+        c.txt(353, y, "Access policies", "section")
+        heading_y, field_y = y, y + 19
+        help_text = "Authorize available policies. The client chooses one for each service."
+    flow_link(c, 1233, heading_y, "+ New policy", f"/policies?new=1&return_device={device}", anchor="end")
     tags = tuple((policy, policy + " · " + POLICY_FIXTURES[policy]["service"]) for policy in policy_ids)
-    height = tag_selector(c, 353, y + 19, 880, tags, field="policy-ids", placeholder="Find a policy…")
-    c.txt(353, y + height + 45, "Authorize available policies. The client chooses one for each service.", "small muted")
-    top = y + height + 72
+    height = tag_selector(c, 353, field_y, 880, tags, field="policy-ids", placeholder="Find a policy…")
+    c.txt(353, field_y + height + 26, help_text, "small muted")
+    top = field_y + height + 53
     for policy in policy_ids:
         value = POLICY_FIXTURES[policy]
         service = value["service"]
@@ -1687,393 +1832,396 @@ def policy_picker(c: Canvas, y: int, policy_ids: tuple[str, ...], *, device: str
     return top
 
 
-def catalog_rail(c: Canvas, y: int, title: str, search: str, entries: tuple[tuple[str, str, str], ...], *, selected: str = "", service_filter: bool = False) -> None:
-    """One navigation surface with flat rows and a single selected background."""
+INTENT_TOP = 246
+
+
+def intent_section(c: Canvas, y: int, label: str, icon: str, note: str = "", *, tone: str = "muted") -> None:
+    workspace_section(c, WORKSPACE_MAIN_X, y, WORKSPACE_MAIN_W, label, icon, note,
+                      tone=tone, first=y == INTENT_TOP)
+
+
+def catalog_rail(c: Canvas, title: str, search: str, entries: tuple[tuple[str, str, str], ...],
+                 *, selected: str, footer: tuple[str, str, str], service_filter: bool = False) -> None:
+    left, right = WORKSPACE_X + 24, WORKSPACE_RAIL_EDGE - 24
+    search_y = INTENT_TOP + 58
+    filter_y = search_y + LIST_CONTROL_HEIGHT + LIST_CONTROL_GAP
+    row_start = (filter_y if service_filter else search_y) + LIST_CONTROL_HEIGHT + 16
+    row_height = 64
+    list_end = row_start + len(entries) * row_height
     c.add('<g data-ui="catalog-list">')
-    c.txt(44, y, title, "section")
-    c.txt(304, y, str(len(entries)), "small muted", "end")
-    search_control(c, 44, y + 20, 260, search)
+    workspace_surface(c, WORKSPACE_X, INTENT_TOP, WORKSPACE_RAIL_W, list_end - INTENT_TOP + 44, sidebar=True)
+    workspace_section(c, WORKSPACE_X, INTENT_TOP, WORKSPACE_RAIL_W, title, "icon-service", str(len(entries)), first=True)
+    search_control(c, left, search_y, right - left, search, height=LIST_CONTROL_HEIGHT)
     if service_filter:
-        flow_input(c, 44, y + 76, 260, "All services", dropdown=True)
+        flow_input(c, left, filter_y, right - left, "All services", dropdown=True, height=LIST_CONTROL_HEIGHT)
     destinations = {
         "demo-video": "05-services.svg", "demo-office": "05-services-lan.svg",
         "demo-work": "09-administration-configuration.svg#compare",
         "demo-policy": "06-policies.svg", "demo-lan-policy": "06-policies-lan.svg",
     }
-    for i, (name, detail, state) in enumerate(entries):
-        top = y + (136 if service_filter else 76) + i * 92
-        active = name == selected if selected else i == 0
-        if name in destinations:
-            c.add(f'<a href="{destinations[name]}" data-ui="catalog-navigation">')
+    for index, (name, detail, state) in enumerate(entries):
+        top = row_start + index * row_height
+        active = name == selected
+        destination = destinations.get(name)
+        if destination:
+            c.add(f'<a href="{destination}" data-ui="catalog-navigation" aria-current="{"page" if active else "false"}">')
         c.add(f'<g data-ui="catalog-item" data-object="{name}" aria-selected="{str(active).lower()}">')
+        if active or destination:
+            c.rect(WORKSPACE_X + 1, top, WORKSPACE_RAIL_W - 2, row_height,
+                   SELECTED_BG if active else "transparent", "none", 0)
         if active:
-            c.rect(25, top, 298, 92, "#EDF4FB", "none", 0)
-        c.rect(25, top, 3, 92, "#4D78D1" if active else "transparent", "none", 0)
-        c.txt(44, top + 28, name, "body")
-        c.txt(44, top + 52, detail, "small muted")
-        c.txt(44, top + 74, state, "small amber" if "Suspended" in state else "tiny muted")
-        c.line(24, top + 92, 324, top + 92)
+            c.rect(WORKSPACE_X + 1, top, 3, row_height, ROUTE_BLUE, "none", 0)
+        c.line(WORKSPACE_X, top, WORKSPACE_RAIL_EDGE, top)
+        c.txt(left, top + 20, name, "body tab-current" if active else "body")
+        c.txt(left, top + 36, detail, "small muted")
+        c.txt(left, top + 52, state, "small amber" if "Suspended" in state else "small muted")
         c.add('</g>')
-        if name in destinations:
+        if destination:
             c.add('</a>')
+    c.line(WORKSPACE_X, list_end, WORKSPACE_RAIL_EDGE, list_end)
+    label, route, href = footer
+    flow_link(c, left, list_end + 27, label, route, href=href)
     c.add('</g>')
+
+
+def service_range_editor(c: Canvas, y: int) -> int:
+    left, right = WORKSPACE_LEFT, WORKSPACE_RIGHT
+    c.add('<g id="traffic-range" data-ui="service-range">')
+    intent_section(c, y, "Traffic rules", "icon-path")
+    flow_link(c, right - 124, y + 27, "Review preset update", "/services#traffic-range", anchor="end")
+    flow_link(c, right, y + 27, "Export rules", "/services#traffic-range", anchor="end")
+    c.txt(left, y + 65, "Source", "small muted")
+    c.txt(left + 52, y + 65, "MetaCubeX demo-release", "body")
+    controls_y = y + 79
+    search_width, kind_width = 324, 142
+    search_control(c, left, controls_y, search_width, "Find a domain or address", height=LIST_CONTROL_HEIGHT)
+    kind_x = left + search_width + LIST_CONTROL_GAP
+    flow_input(c, kind_x, controls_y, kind_width, "All types", dropdown=True, height=LIST_CONTROL_HEIGHT)
+    flow_input(c, kind_x + kind_width + LIST_CONTROL_GAP, controls_y, 150, "All sources",
+               dropdown=True, height=LIST_CONTROL_HEIGHT)
+    type_x, source_x = left + 482, left + 730
+    for column, label in ((left, "Rule"), (type_x, "Type"), (source_x, "Source")):
+        c.txt(column, y + 141, label, "column-label muted")
+    c.txt(right, y + 141, "Action", "column-label muted", "end")
+    top = y + 154
+    for rule, kind, source in (
+        ("+.cdn.media.example", "Domain suffix", "Preset"),
+        ("api.media.example:443", "Exact endpoint", "Manual"),
+    ):
+        c.line(WORKSPACE_MAIN_X, top, WORKSPACE_RIGHT_EDGE, top, kind="table-rule")
+        c.txt(left, top + 23, rule, "body mono")
+        c.txt(type_x, top + 23, kind, "small")
+        c.txt(source_x, top + 23, source, "small muted")
+        c.txt(right, top + 23, "Remove", "small muted", "end")
+        top += TABLE_ROW_HEIGHT
+    c.line(WORKSPACE_MAIN_X, top, WORKSPACE_RIGHT_EDGE, top, kind="table-rule")
+    c.txt(left, top + 26, "+ Add rule", "small green")
+    c.txt(right, top + 26, "1–2 of 2", "small muted numeric", "end")
+    c.line(left, top + 43, right, top + 43)
+    c.txt(left, top + 69, "› Look up a device target", "body")
+    c.add('</g>')
+    return top + 91
 
 
 def services(*, lan: bool = False) -> Canvas:
-    c = Canvas("services-lan" if lan else "services", "Services", "Define what devices may access. Policies provide the access rules.", "access configuration", "services", height=1240, show_status=False)
-    intent_tabs(c, "Services")
-    c.button(1382, 106, 180, "+ Add service", True)
-    surfaces = len(c.parts)
-    workspace_surface(c, 24, 250, 300, 612, sidebar=True)
-    catalog_rail(c, 278, "Services", "Search name or destination", (
-        ("demo-video", "Internet · 2 target rules", "1 device · 2 policies"),
-        ("demo-work", "Internet · 2 conflicting changes", "Suspended · review conflict →"),
-        ("demo-private", "Internet · private.example", "No device assignments"),
-        ("demo-office", "Shared LAN · relay-west", "198.51.100.0/24 · 1 policy"),
-    ), selected="demo-office" if lan else "demo-video")
-    c.txt(44, 776, "Create a policy, then assign it", "small muted")
-    c.txt(44, 798, "to devices that need this service.", "small muted")
-    flow_link(c, 44, 834, "Manage policies →", "/policies", href="06-policies.svg")
-    left, right, width = 372, 1538, 1166
+    name = "Office network" if lan else "Media traffic"
     service = "demo-office" if lan else "demo-video"
+    c = Canvas("services-lan" if lan else "services", "Services", "Manage traffic ranges, shared LANs and probe URLs.",
+               "access configuration", "services", show_status=False, heading_baselines=WORKSPACE_HEADING)
+    intent_tabs(c, "Services")
+    c.button(1438, 114, 124, "+ Add service", True, height=40)
+    catalog_rail(c, "Service directory", "Name or probe URL", (
+        ("demo-video", "Internet range, 2 domain rules", "1 device, 2 policies"),
+        ("demo-work", "Internet range", "Suspended, review conflict"),
+        ("demo-private", "Internet range, private.example", "No device assignments"),
+        ("demo-default", "Default Internet", "Fallback when enabled on a device"),
+        ("demo-office", "Shared LAN, relay-west", "198.51.100.0/24, 1 policy"),
+    ), selected=service, footer=("Manage policies", "/policies", "06-policies.svg"))
+    left, right = WORKSPACE_LEFT, WORKSPACE_RIGHT
+    width = right - left
+    surface = len(c.parts)
     c.add(f'<g data-ui="service-editor" data-service="{service}">')
-    c.txt(left, 278, "Office network" if lan else "Media traffic", "section")
-    c.txt(right, 278, "Service ID · " + service, "small mono muted", "end")
-    c.txt(left, 306, "Shared LAN · fixed gateway" if lan else "Internet · domain and address rules", "small muted")
-    c.line(left, 326, right, 326)
-    c.txt(left, 361, "Display name", "body")
-    flow_input(c, left, 375, width, "Office network" if lan else "Media traffic")
+    intent_section(c, INTENT_TOP, name, "icon-service")
+    c.txt(right, INTENT_TOP + 27, "Service ID   " + service, "small mono muted", "end", literal=True)
     if lan:
         c.add('<g data-ui="lan-service-detail" data-service="demo-office" data-gateway="demo-forward-c">')
-        c.txt(left, 468, "Shared network", "section")
-        c.txt(left, 507, "GATEWAY", "eyebrow muted")
-        c.txt(left, 537, "demo-forward-c", "body mono")
-        flow_link(c, right, 537, "View gateway →", "/devices/demo-forward-c", anchor="end", href="02-nodes-detail.svg#detail-forwarding")
-        c.txt(left, 589, "ADDRESS USED BY DEVICES", "eyebrow muted")
-        c.txt(1040, 589, "NETWORK BEHIND THE GATEWAY", "eyebrow muted")
-        c.txt(left, 623, "198.51.100.0/24", "section mono")
-        c.txt(930, 623, "→", "body muted")
-        c.txt(1040, 623, "192.0.2.0/24", "section mono")
-        c.txt(left, 657, "Example: 198.51.100.42 → relay-west → 192.0.2.42", "small mono muted")
+        c.txt(left, 322, "Address mapping", "section")
+        flow_link(c, right, 322, "Related DNS record", "/services?tab=dns", anchor="end", href="05-services-dns.svg")
+        c.txt(left, 347, "Virtual prefix used by devices", "small muted")
+        c.txt(754, 347, "Local prefix behind the gateway", "small muted")
+        c.txt(1134, 347, "Fixed gateway", "small muted")
+        c.txt(left, 369, "198.51.100.0/24", "section mono")
+        c.add('<path d="M600 363H720" class="selected"/>')
+        c.txt(754, 369, "192.0.2.0/24", "section mono")
+        flow_link(c, 1134, 369, "demo-forward-c", "/devices/demo-forward-c", href="02-nodes-detail.svg#detail-forwarding")
         c.add('</g>')
     else:
-        c.add('<g data-ui="service-destinations">')
-        c.txt(left, 468, "Destinations", "section")
-        c.txt(right, 468, "2 target rules", "small muted", "end")
-        c.txt(left, 504, "DOMAIN OR ADDRESS", "eyebrow muted")
-        c.txt(1242, 504, "MATCH", "eyebrow muted")
-        for y, destination, match_type in ((522, "media.example", "Exact"), (578, ".cdn.media.example", "Suffix")):
-            flow_input(c, left, y, 850, destination)
-            flow_input(c, 1242, y, 208, match_type, dropdown=True)
-            c.txt(right, y + 27, "Remove", "small muted", "end")
-        c.txt(left, 653, "+ Add destination", "body green")
-        c.txt(right, 653, "Suffix example: .cdn.media.example", "small muted", "end")
+        c.add('<g data-ui="service-range-summary">')
+        c.txt(left, 322, "Traffic range", "section")
+        c.add('<a href="#traffic-range" aria-label="View traffic rules">')
+        c.button(right - 106, 300, 106, "View rules", height=LIST_CONTROL_HEIGHT)
+        c.add('</a>')
+        for x, label, value in (
+            (left, "Effective rules", "2 domain · 0 IPv4 · 0 IPv6"),
+            (754, "Preset source", "MetaCubeX demo-release"),
+            (1134, "Manual changes", "1 addition"),
+        ):
+            c.txt(x, 347, label, "small muted")
+            c.txt(x, 369, value, "body")
         c.add('</g>')
+
+    intent_section(c, 392, "Service settings", "icon-service")
+    c.txt(left, 458, "Display name", "column-label")
+    flow_input(c, left, 470, 400, name)
+    c.add('<g data-ui="service-probe-urls">')
+    c.txt(824, 458, "Probe URLs (optional)", "column-label")
+    c.rect(824, 470, right - 824, 60, "#FFFFFF", "#D8E0DA", 5)
+    c.txt(838, 495, "https://service.example/health" if lan else "https://media.example/health",
+          "body mono muted" if lan else "body mono")
+    c.txt(824, 551, "One HTTPS URL per line. View probe results in Live paths.", "small muted")
+    c.add('</g>')
     c.add('<g data-ui="service-change-impact">')
-    c.txt(left, 704, "Saving affects 1 policy · 0 assigned devices · 0 active invitations" if lan else "Saving affects 2 policies · 1 assigned device · 0 active invitations", "small muted")
-    flow_actions(c, 725, "Save service", x=left, w=width, secondary="Discard", meta="Service definition", primary_w=180)
+    save_y = 570
+    flow_link(c, left + 216, save_y + 43, "View references", "#service-references", href="#service-references")
+    flow_actions(c, save_y, "Save service", x=left, w=width, secondary="Discard", primary_w=132,
+                 meta="0 devices and 0 active invitations" if lan else "1 device and 0 active invitations", padding=16)
     c.add('</g>')
-    c.add(f'<g data-ui="service-policies" data-service="{service}">')
-    c.txt(left, 842, "Related policies", "section")
-    flow_link(c, right, 842, "+ New policy", f"/policies?new=1&service={service}", anchor="end")
-    c.line(left, 862, right, 862)
-    rows = (("demo-lan-policy", "Fixed LAN gateway", "0 devices", "06-policies-lan.svg"),) if lan else (
-        ("demo-policy", "Direct or internet-exit", "1 device", "06-policies.svg"),
-        ("demo-direct-policy", "Direct only", "0 devices", ""),
+
+    related_y = save_y + 74
+    if not lan:
+        related_y = service_range_editor(c, related_y)
+
+    c.add(f'<g id="service-references" data-ui="service-policies" data-service="{service}">')
+    intent_section(c, related_y, "Related policies", "icon-signed")
+    flow_link(c, right, related_y + 27, "+ New policy", f"/policies?new=1&service={service}", anchor="end",
+              href="06-policies-new.svg#new-policy-office" if lan else "06-policies-new.svg#new-policy-media")
+    for x, label in ((left, "Policy"), (left + 482, "Routing rule")):
+        c.txt(x, related_y + 64, label, "column-label muted")
+    c.txt(right, related_y + 64, "Devices", "column-label muted", "end")
+    rows = (("demo-lan-policy", "Fixed LAN gateway", "0", "06-policies-lan.svg"),) if lan else (
+        ("demo-policy", "Fixed exit: internet-exit", "1", "06-policies.svg"),
+        ("demo-direct-policy", "Fixed exit: Direct", "0", ""),
     )
-    for index, (policy, rule, usage, target) in enumerate(rows):
-        y = 898 + index * 56
+    top = related_y + 77
+    for policy, rule, usage, target in rows:
         c.add(f'<g data-ui="service-policy" data-policy="{policy}" data-service="{service}">')
-        flow_link(c, left, y, policy + " →", f"/policies?policy={policy}", href=target)
-        c.txt(818, y, rule, "body muted")
-        c.txt(right, y, usage, "small muted", "end")
-        c.line(left, y + 20, right, y + 20)
+        c.line(WORKSPACE_MAIN_X, top, WORKSPACE_RIGHT_EDGE, top, kind="table-rule")
+        flow_link(c, left, top + 23, policy, f"/policies?policy={policy}", href=target)
+        c.txt(left + 482, top + 23, rule, "body muted")
+        c.txt(right, top + 23, usage, "body numeric", "end")
         c.add('</g>')
+        top += TABLE_ROW_HEIGHT
     c.add('</g>')
-    detail_y = 990 if not lan else 934
-    c.add('<g data-ui="service-probe-readback" aria-readonly="true">')
-    c.txt(left, detail_y + 35, "Matching probe targets", "section")
-    flow_link(c, right, detail_y + 35, "Manage shared probe pool →", "/services?tab=probes", anchor="end", href="05-services-probes.svg")
-    c.txt(left, detail_y + 70, "No matching HTTPS target · business observation unknown" if lan else "https://media.example/health", "body muted" if lan else "body mono")
-    c.txt(left, detail_y + 98, "No device is assigned to this LAN service." if lan else "Current authorized device views · editing destinations does not change this readback until saved.", "small muted")
-    if lan:
-        flow_link(c, left, detail_y + 132, "Related DNS: demo-printer.loom → 198.51.100.42", "/services?tab=dns", href="05-services-dns.svg")
+    c.line(WORKSPACE_MAIN_X, top, WORKSPACE_RIGHT_EDGE, top, kind="panel-section")
+    c.txt(left, top + 32, "Delete service", "body red")
+    c.txt(left + 132, top + 32, "Withdraws access through this service’s policies.", "small muted")
     c.add('</g>')
-    bottom = detail_y + (174 if lan else 140)
-    c.line(left, bottom, right, bottom)
-    c.txt(left, bottom + 36, "Delete service", "body red")
-    c.txt(left + 146, bottom + 36, "Withdraws access through its policies. Devices do not switch services.", "small muted")
-    c.add('</g>')
-    c.fit_height(bottom + 72)
-    workspace_surface(c, 348, 250, 1214, c.height - 274, before=surfaces)
+    bottom = top + 56
+    workspace_surface(c, WORKSPACE_MAIN_X, INTENT_TOP, WORKSPACE_MAIN_W, bottom - INTENT_TOP, before=surface)
+    c.fit_height(bottom + 24)
     return c
 
 
 def services_dns() -> Canvas:
-    c = Canvas(
-        "services-dns", "Private DNS",
-        "Manage private names and their addresses. Service access is granted separately.",
-        "access configuration", "services", height=1400, show_status=False,
-    )
+    c = Canvas("services-dns", "Private DNS", "Manage exact private names and their IPv4 or IPv6 addresses.",
+               "access configuration", "services", show_status=False, heading_baselines=WORKSPACE_HEADING)
     intent_tabs(c, "Private DNS")
-    c.button(1382, 106, 180, "+ Add record", True)
-    search_control(c, 24, 265, 520, "Search a private name or address")
-    c.txt(1562, 290, "3 names · 1 system · 2 custom · 5 answers", "small muted", "end")
-    c.card(24, 333, 1538, 1035, "Private names", "Sources and editing permissions")
-    for x, label in ((47, "NAME"), (580, "ADDRESSES"), (1040, "SOURCE"), (1360, "ACTION")):
-        c.txt(x, 414, label, "eyebrow muted")
-    c.line(24, 432, 1562, 432, kind="table-rule")
+    c.button(1438, 114, 124, "+ Add record", True, height=40)
+    x, right_edge = WORKSPACE_X, WORKSPACE_RIGHT_EDGE
+    left, right = x + 24, WORKSPACE_RIGHT
+    width = right_edge - x
+    address_x, source_x = 548, 1050
+    surface = len(c.parts)
+    workspace_section(c, x, INTENT_TOP, width, "Private names", "icon-globe", "3 names · 5 answers", first=True)
+    search_y = INTENT_TOP + 58
+    search_control(c, left, search_y, 380, "Search name or address", height=LIST_CONTROL_HEIGHT)
+    c.txt(right, search_y + 23, "1 system name · 2 custom records", "small muted", "end")
+    header_y = search_y + LIST_CONTROL_HEIGHT + 16
+    c.rect(x + 1, header_y, width - 2, TABLE_ROW_HEIGHT, "#F4F8F5", "none", 0)
+    c.line(x, header_y, right_edge, header_y, kind="table-rule")
+    for column, label in ((left, "Name"), (address_x, "Addresses"), (source_x, "Source")):
+        c.txt(column, header_y + 23, label, "column-label muted")
+    c.txt(right, header_y + 23, "Action", "column-label muted", "end")
+    row = header_y + TABLE_ROW_HEIGHT
+    c.line(x, row, right_edge, row, kind="table-rule")
 
     c.add('<g data-ui="reserved-dns-record" data-name="control.loom" aria-readonly="true">')
-    c.icon("icon-lock", 47, 463)
-    c.txt(73, 477, "control.loom", "body mono")
-    c.txt(47, 510, "Serving private Web entries", "small muted")
-    for y, address, node in ((477, "192.0.2.10", "demo-control-a"), (510, "192.0.2.11", "demo-control-b")):
-        c.txt(580, y, address, "body mono")
-        c.txt(800, y, node, "small muted")
-    c.txt(1040, 477, "System generated", "body")
-    c.txt(1040, 510, "Reserved · read only", "small muted")
-    flow_link(c, 1360, 477, "View Web entries →", "/ssot?section=certificates", href="09-administration-certificates.svg")
+    c.icon("icon-lock", left, row + 8)
+    c.txt(left + 24, row + 22, "control.loom", "body mono")
+    c.txt(left, row + 41, "Serving private Web entries", "small muted")
+    for y, address, node in ((row + 22, "192.0.2.10", "demo-control-a"), (row + 41, "192.0.2.11", "demo-control-b")):
+        c.txt(address_x, y, address, "body mono")
+        c.txt(795, y, node, "small muted")
+    c.txt(source_x, row + 22, "System generated", "body")
+    c.txt(source_x, row + 41, "Reserved, read only", "small muted")
+    flow_link(c, right, row + 33, "View Web entries", "/ssot?section=certificates", anchor="end", href="09-administration-certificates.svg")
     c.add('</g>')
-    c.line(24, 539, 1562, 539, kind="table-rule")
+    row += TABLE_DETAIL_ROW_HEIGHT
+    c.line(x, row, right_edge, row, kind="table-rule")
 
     c.add('<g data-ui="dns-custom-record" data-name="demo-printer.loom" data-service="demo-office">')
-    c.txt(47, 576, "demo-printer.loom", "body mono")
-    c.txt(47, 610, "LAN service · office-network", "small muted")
-    c.txt(580, 576, "198.51.100.42", "body mono")
-    c.txt(1040, 576, "Custom record", "body")
-    c.txt(1040, 610, "1 IPv4", "small muted")
-    c.txt(1360, 576, "Edit", "small green")
-    flow_link(c, 1360, 610, "View LAN service →", "/services?service=demo-office", href="05-services-lan.svg")
+    c.txt(left, row + 22, "demo-printer.loom", "body mono")
+    c.txt(left, row + 41, "LAN service: office-network", "small muted")
+    c.txt(address_x, row + 33, "198.51.100.42", "body mono")
+    c.txt(source_x, row + 22, "Custom record", "body")
+    c.txt(source_x, row + 41, "1 IPv4", "small muted")
+    c.txt(right, row + 22, "Edit", "small green", "end")
+    flow_link(c, right, row + 41, "View LAN service", "/services?service=demo-office", anchor="end", href="05-services-lan.svg")
     c.add('</g>')
-    c.line(24, 636, 1562, 636, kind="table-rule")
+    row += TABLE_DETAIL_ROW_HEIGHT
 
-    c.rect(25, 637, 1536, 110, "#EDF4FB", "none", 0)
-    c.rect(25, 637, 3, 110, "#4D78D1", "none", 0)
     c.add('<g data-ui="dns-custom-record" data-name="demo-app.loom" aria-selected="true">')
-    c.txt(47, 675, "demo-app.loom", "body mono")
-    c.txt(47, 709, "Independent record", "small muted")
-    c.txt(580, 675, "192.0.2.42", "body mono")
-    c.txt(580, 709, "2001:db8::42", "body mono")
-    c.txt(1040, 675, "Custom record", "body")
-    c.txt(1040, 709, "1 IPv4 + 1 IPv6", "small muted")
-    c.txt(1360, 675, "Editing", "body")
-    c.txt(1360, 709, "Hide editor ⌃", "small green")
+    c.rect(x + 1, row, width - 2, TABLE_DETAIL_ROW_HEIGHT, SELECTED_BG, "none", 0)
+    c.rect(x + 1, row, 3, TABLE_DETAIL_ROW_HEIGHT, ROUTE_BLUE, "none", 0)
+    c.line(x, row, right_edge, row, kind="table-rule")
+    c.txt(left, row + 22, "demo-app.loom", "body mono")
+    c.txt(left, row + 41, "Independent record", "small muted")
+    c.txt(address_x, row + 22, "192.0.2.42", "body mono")
+    c.txt(address_x, row + 41, "2001:db8::42", "body mono")
+    c.txt(source_x, row + 22, "Custom record", "body")
+    c.txt(source_x, row + 41, "1 IPv4 + 1 IPv6", "small muted")
+    c.txt(right, row + 33, "Hide editor ⌃", "small green", "end")
     c.add('</g>')
-    c.line(24, 748, 1562, 748, kind="table-rule")
 
-    c.rect(25, 749, 1536, 618, "#F7F9F7", "none", 0)
     c.add('<g data-ui="dns-record-editor" data-name="demo-app.loom">')
-    c.txt(47, 792, "Edit custom record", "section")
-    c.txt(1538, 792, "Unsaved draft", "small muted", "end")
-    c.txt(47, 840, "Exact private name", "body")
-    flow_input(c, 47, 855, 710, "demo-app.loom")
-    c.txt(790, 840, "Related LAN service", "body")
-    flow_input(c, 790, 855, 748, "Independent record", dropdown=True)
-    c.txt(47, 942, "Addresses", "body")
+    edit_y = row + TABLE_DETAIL_ROW_HEIGHT
+    workspace_section(c, x, edit_y, width, "Edit custom record", "icon-service", "Unsaved draft", tone="amber")
+    c.txt(left, edit_y + 66, "Exact .loom name", "column-label")
+    flow_input(c, left, edit_y + 78, 440, "demo-app.loom")
+    c.txt(left, edit_y + 137, "Related LAN service", "column-label")
+    flow_input(c, left, edit_y + 149, 440, "Independent record", dropdown=True)
+    c.txt(address_x, edit_y + 66, "IPv4 and IPv6 addresses", "column-label")
     c.add('<g data-ui="dns-addresses" data-values="192.0.2.42 2001:db8::42">')
-    c.rect(47, 959, 1491, 91, "#FFFFFF", "#D8E0DA", 5)
-    c.txt(61, 989, "192.0.2.42", "body mono")
-    c.txt(61, 1020, "2001:db8::42", "body mono")
+    c.rect(address_x, edit_y + 78, 640, 113, "#FFFFFF", "#D8E0DA", 5)
+    c.txt(address_x + 14, edit_y + 104, "192.0.2.42", "body mono")
+    c.txt(address_x + 14, edit_y + 125, "2001:db8::42", "body mono")
     c.add('</g>')
-    c.txt(47, 1079, "One IPv4 or IPv6 address per line. Exact .loom names only; control.loom is reserved.", "small muted")
-    flow_actions(c, 1106, "Save record", x=47, w=1491, primary_w=180, secondary="Discard", meta="Changes name resolution")
-    c.line(47, 1204, 1538, 1204)
-    c.txt(47, 1239, "Resolution observation", "body")
-    c.txt(342, 1239, "Unknown · no current measurement", "body muted")
-    c.txt(47, 1274, "Resolving a name does not grant access to its address.", "small muted")
-    c.line(47, 1301, 1538, 1301)
-    c.txt(47, 1336, "Delete custom record", "body red")
+    c.txt(address_x, edit_y + 212, "Enter one address per line.", "small muted")
+    save_y = edit_y + 230
+    flow_actions(c, save_y, "Save record", x=left, w=right - left, primary_w=128, secondary="Discard", padding=16)
+    observation_y = save_y + 74
+    workspace_section(c, x, observation_y, width, "Resolution observation", "icon-events", "Saved record")
+    c.txt(left, observation_y + 68, "Unknown", "body amber")
+    c.txt(left + 104, observation_y + 68, "No current DNS measurement for app.loom.", "small muted")
+    c.line(x, observation_y + 90, right_edge, observation_y + 90, kind="panel-section")
+    c.txt(left, observation_y + 121, "Delete custom record", "body red")
     c.add('</g>')
-    return c
-
-
-def probe_targets() -> Canvas:
-    """Shared HTTPS pool, with editable SVG scenes for its normal actions."""
-    c = Canvas(
-        "services-probes", "Probe targets",
-        "Manage shared HTTPS targets. Each device uses only the targets allowed by its service and policy.",
-        "access configuration", "services", height=1120, show_status=False,
-    )
-    intent_tabs(c, "Probe targets")
-    c.add('<a href="#probes-new" data-ui="probe-target-create">')
-    c.button(1370, 106, 192, "+ Add probe target", True)
-    c.add('</a>')
-
-    fixtures = (
-        ("media", "demo-media-health", "https://media.example/health", "media", "1 device uses this service"),
-        ("private", "demo-private-health", "https://private.example/health", "private-app", "No devices use this service"),
-        ("unmatched", "demo-unmatched-health", "https://unmatched.example/health", "", "Kept in the shared pool"),
-    )
-    created_target = ("backup", "demo-media-backup", "https://media.example/backup-health", "media", "1 device uses this service")
-    all_targets = (*fixtures, created_target)
-    edit_fragments = {key: "probes-edit" if key == "media" else "probes-edit-" + key for key, *_ in all_targets}
-    delete_fragments = {key: "probes-delete" if key == "unmatched" else "probes-delete-" + key for key, *_ in all_targets}
-    scenes = {"probes-overview": ("overview", ""), "probes-new": ("new", ""), "probes-created": ("created", "")}
-    for key, *_ in all_targets:
-        scenes[edit_fragments[key]] = ("edit", key)
-        scenes[delete_fragments[key]] = ("delete", key)
-        scenes["probes-saved" if key == "media" else "probes-saved-" + key] = ("saved", key)
-        scenes["probes-deleted" if key == "unmatched" else "probes-deleted-" + key] = ("deleted", key)
-
-    css = [
-        ".probe-pool-scene { display:none; }",
-        "#probe-pool-scene-probes-overview { display:inline; }",
-        "svg:has(.probe-pool-target:target) #probe-pool-scene-probes-overview { display:none; }",
-        "a { cursor:pointer; }",
-    ]
-    for fragment in scenes:
-        c.add(f'<g id="{fragment}" class="probe-pool-target"/>')
-        css.append(f"svg:has(#{fragment}:target) #probe-pool-scene-{fragment} {{ display:inline; }}")
-
-    def action(x: int, y: int, width: int, label: str, fragment: str, *, primary: bool = False, destructive: bool = False) -> None:
-        c.add(f'<a href="#{fragment}" data-ui="probe-target-action">')
-        if destructive:
-            c.rect(x, y, width, 42, "#B44B45", "#B44B45", 6)
-            c.txt(x + width // 2, y + 27, label, "body white", "middle")
-        else:
-            c.button(x, y, width, label, primary, height=42)
-        c.add('</a>')
-
-    for fragment, (scene, target_key) in scenes.items():
-        c.add(f'<g id="probe-pool-scene-{fragment}" class="probe-pool-scene" data-ui="probe-pool" data-scene="{scene}">')
-        rows = [row for row in fixtures if not (scene == "deleted" and row[0] == target_key)]
-        if scene == "created" or target_key == "backup" and scene != "deleted":
-            rows.append(created_target)
-        search_control(c, 24, 261, 592, "Search target ID, URL or matching service")
-        c.txt(1562, 287, f"{len(rows)} shared targets · includes unused targets", "small muted", "end")
-        bottom = 446 + len(rows) * 76
-        top = bottom
-        panel_bottom = top + (340 if scene in ("new", "edit") else 278 if scene == "delete" else 216 if scene in ("created", "saved", "deleted") else 112)
-        c.card(24, 326, 1538, panel_bottom - 326, "Shared HTTPS pool", "Matching services do not grant access")
-        for x, label in ((48, "TARGET ID"), (330, "HTTPS URL"), (940, "MATCHING SERVICES"), (1390, "ACTIONS")):
-            c.txt(x, 403, label, "eyebrow muted")
-        c.line(24, 420, 1562, 420, kind="table-rule")
-        for index, (key, identity, url, service, usage) in enumerate(rows):
-            top = 420 + index * 76
-            if scene == "saved" and key == target_key:
-                url = url.removesuffix("/health") + "/ready"
-            selected = key == target_key and scene in ("edit", "delete", "saved")
-            if selected:
-                c.rect(25, top + 1, 1536, 74, "#EDF4FB", "none", 0)
-                c.rect(25, top + 8, 3, 60, "#4D78D1", "none", 0)
-            c.add(f'<g data-ui="probe-target-row" data-target="{identity}" data-service="{service}">')
-            c.txt(48, top + 29, identity, "body mono")
-            c.txt(48, top + 55, "Shared target", "small muted")
-            c.txt(330, top + 29, url, "body mono")
-            if service:
-                flow_link(c, 940, top + 29, service + " →", "/services/" + ("demo-video" if key in ("media", "backup") else "demo-private"), href="05-services.svg" if key in ("media", "backup") else "")
-            else:
-                c.txt(940, top + 29, "No matching service", "body muted")
-            c.txt(940, top + 55, usage, "small muted")
-            flow_link(c, 1390, top + 29, "Edit", "/services?tab=probes&target=" + identity, href="#" + edit_fragments[key])
-            c.add(f'<a href="#{delete_fragments[key]}" data-ui="probe-target-delete" data-target="{identity}">')
-            c.txt(1538, top + 29, "Delete", "small red", "end")
-            c.add('</a>')
-            c.line(24, top + 76, 1562, top + 76, kind="table-rule")
-            c.add('</g>')
-
-        top = bottom
-        if scene in ("new", "edit"):
-            editing = scene == "edit"
-            row = next((item for item in all_targets if item[0] == target_key), None)
-            identity = row[1] if row else "demo-media-backup"
-            current_url = row[2] if row else ""
-            draft_url = current_url.removesuffix("/health") + "/ready" if editing else "https://media.example/backup-health"
-            match = "media" if not row else (row[3] or "No matching service")
-            c.add(f'<g data-ui="probe-target-editor" data-target="{identity}" data-current="{current_url}" data-draft="{draft_url}">')
-            c.rect(25, top + 1, 1536, 330, "#F7F9F7", "none", 0)
-            c.txt(48, top + 32, "Edit probe target" if editing else "Add probe target", "section")
-            c.txt(1538, top + 31, "Draft · not saved", "small muted", "end")
-            c.line(24, top + 48, 1562, top + 48)
-            c.txt(48, top + 83, "CURRENT URL" if editing else "NEW TARGET", "eyebrow muted")
-            c.txt(330, top + 83, current_url if editing else "Not in the shared pool yet", "body mono" if editing else "body muted")
-            c.txt(48, top + 127, "Target ID · read only" if editing else "Target ID", "body")
-            c.txt(380, top + 127, "HTTPS URL · draft", "body")
-            if editing:
-                c.add('<g data-ui="probe-target-stable-id" aria-readonly="true">')
-                c.rect(48, top + 142, 308, 42, "#F4F6F4", "#D8E0DA", 5)
-                c.txt(62, top + 169, identity, "body mono muted")
-                c.icon("icon-lock", 326, top + 155, 14)
-                c.add('</g>')
-            else:
-                flow_input(c, 48, top + 142, 308, identity)
-            flow_input(c, 380, top + 142, 1158, draft_url)
-            c.txt(48, top + 214, "Matching services", "small muted")
-            c.txt(248, top + 214, match, "body" if match != "No matching service" else "body muted")
-            c.txt(48, top + 240, "Saving updates this shared target. Device access still follows its selected policy." if editing else "Adding a target does not grant device access.", "small muted")
-            c.line(48, top + 260, 1538, top + 260)
-            flow_link(c, 1280, top + 305, "Cancel", "/services?tab=probes", anchor="end", href="#probes-overview")
-            saved = "probes-saved" if target_key == "media" else "probes-saved-" + target_key
-            action(1318, top + 278, 220, "Save target" if editing else "Add target", saved if editing else "probes-created", primary=True)
-            c.add('</g>')
-        elif scene == "delete":
-            row = next(item for item in all_targets if item[0] == target_key)
-            c.add(f'<g data-ui="probe-target-delete-confirmation" data-target="{row[1]}">')
-            c.rect(25, top + 1, 1536, 268, "#F7F9F7", "none", 0)
-            c.txt(48, top + 32, "Delete probe target", "section")
-            c.txt(1538, top + 31, "Review shared pool change", "small muted", "end")
-            c.line(24, top + 48, 1562, top + 48)
-            c.txt(48, top + 86, row[1], "body mono")
-            c.txt(380, top + 86, row[2], "body mono")
-            c.txt(48, top + 128, "Future probes will stop using this target after the change reaches the device.", "body")
-            c.txt(48, top + 158, "Service destinations and selected policies keep their current values.", "small muted")
-            c.line(48, top + 192, 1538, top + 192)
-            flow_link(c, 1280, top + 237, "Cancel", "/services?tab=probes", anchor="end", href="#probes-overview")
-            deleted = "probes-deleted" if target_key == "unmatched" else "probes-deleted-" + target_key
-            action(1318, top + 210, 220, "Delete target", deleted, destructive=True)
-            c.add('</g>')
-        else:
-            if scene in ("created", "saved", "deleted"):
-                message = {"created": "Target added to the shared pool", "saved": "Target URL saved", "deleted": "Target removed from the shared pool"}[scene]
-                c.note(48, top, 1490, (message, "Device application and probe results are read separately."), "green")
-                top += 104
-            c.txt(48, top + 24, "Probe results", "section")
-            c.txt(48, top + 55, "Inspect results for a device, service and candidate in Live paths.", "body muted")
-            c.txt(48, top + 83, "An unused or unmatched target stays available here. Saving never grants device access.", "small muted")
-            flow_link(c, 1538, top + 24, "View Live paths →", "/routing", anchor="end", href="04-live-paths.svg")
-            if scene in ("created", "saved", "deleted"):
-                flow_link(c, 1538, top + 83, "Return to pool overview", "/services?tab=probes", anchor="end", href="#probes-overview")
-        c.add('</g>')
-    c.add('<style><![CDATA[' + "\n".join(css) + ']]></style>')
-    c.fit_height(1160)
+    bottom = observation_y + 145
+    workspace_surface(c, x, INTENT_TOP, width, bottom - INTENT_TOP, before=surface)
+    c.fit_height(bottom + 24)
     return c
 
 
 def node_lan_mapping() -> Canvas:
-    c = flow_canvas("node-lan-mapping", "Create shared LAN service", "Choose which network to share through demo-forward-c.", "devices / demo-forward-c / shared lan", height=1000)
-    c.txt(353, 218, "Gateway", "small muted")
-    c.txt(529, 218, "demo-forward-c", "body mono")
-    c.txt(1233, 218, "Draft · no access granted", "small muted", "end")
-    c.txt(353, 273, "Service name", "body")
-    flow_input(c, 353, 285, 880, "Office network")
-    c.txt(353, 371, "Reported local IPv4 prefix", "body")
-    flow_input(c, 353, 383, 880, "192.0.2.0/24", dropdown=True)
-    c.txt(353, 450, "Choose a network from this gateway's authenticated report.", "small muted")
-    c.line(353, 481, 1233, 481)
-    c.txt(353, 515, "Address mapping", "section")
-    c.txt(1233, 515, "Assigned automatically", "small muted", "end")
-    c.txt(353, 552, "Virtual prefix", "small muted")
-    c.txt(761, 552, "Gateway node", "small muted")
-    c.txt(353, 581, "198.51.100.0/24", "body mono")
-    c.txt(761, 581, "demo-forward-c", "body mono")
-    c.txt(353, 629, "Example access address", "small muted")
-    c.txt(916, 629, "LAN destination", "small muted")
-    c.txt(353, 660, "198.51.100.42", "section mono")
-    c.add('<path d="M645 654H873" class="selected"/>')
-    c.txt(916, 660, "192.0.2.42", "section mono")
-    c.txt(353, 693, "Host bits stay the same. LAN hosts may reply to admitted connections only.", "small muted")
-    c.line(353, 723, 1233, 723)
-    c.txt(353, 758, "Assign access after creating the service", "body")
-    c.txt(353, 786, "Create a policy for this LAN service, then select it on each device that needs access.", "small muted")
-    c.txt(353, 811, "The policy always uses demo-forward-c as its destination gateway.", "small muted")
-    c.txt(353, 845, "A prefix conflict disables the mapping; operator action follows at most three signed reallocation attempts.", "small muted")
-    flow_actions(c, 891, "Create LAN service", meta="Shared LAN · fixed gateway")
+    gateway = "demo-forward-c"
+    c = flow_canvas("node-lan-mapping", "Create shared LAN service",
+                    f"Choose which network to share through {gateway}.", f"devices / {gateway} / shared lan")
+    flow_section(c, FLOW_TOP, "Gateway and local network", "icon-topology", "Draft · no access granted", tone="amber")
+    c.txt(FLOW_LEFT, 256, "Service name", "body")
+    flow_input(c, FLOW_LEFT, 268, 424, "Office network")
+    c.txt(809, 256, "Fixed gateway", "small muted")
+    c.txt(809, 295, gateway, "body mono")
+    c.txt(FLOW_LEFT, 346, "Reported local IPv4 prefix", "body")
+    flow_input(c, FLOW_LEFT, 358, 424, "192.0.2.0/24", dropdown=True)
+    c.txt(809, 384, "From the gateway's authenticated LAN report.", "small muted")
+
+    flow_section(c, 426, "Address mapping", "icon-path", "Virtual prefix assigned automatically")
+    for x, label, prefix, address in (
+        (FLOW_LEFT, "Virtual prefix", "198.51.100.0/24", "198.51.100.42"),
+        (809, "Local prefix", "192.0.2.0/24", "192.0.2.42"),
+    ):
+        c.txt(x, 499, label, "small muted")
+        c.txt(x, 524, prefix, "section mono")
+        c.txt(x, 571, address, "body mono")
+    c.txt(FLOW_LEFT, 550, "Example access address", "small muted")
+    c.txt(809, 550, "LAN destination", "small muted")
+    c.add('<path d="M606 565H777" class="selected"/>')
+    c.txt(FLOW_LEFT, 610, "Host bits stay the same. LAN hosts may reply to admitted connections only.", "small muted")
+    c.txt(FLOW_LEFT, 635, "A conflict suspends the mapping. Review it if up to three signed reallocations leave a conflict.", "small muted")
+
+    flow_section(c, 661, "Grant access after creation", "icon-signed")
+    c.txt(FLOW_LEFT, 737, "Create a policy for this LAN service, then grant it to the devices that need access.", "body")
+    flow_actions(c, 765, "Create LAN service", in_surface=True)
+    flow_surface(c, 853)
     return c
 
 
+REPORT_LEFT, REPORT_RIGHT = WORKSPACE_X + 24, WORKSPACE_RIGHT_EDGE - 24
+REPORT_WIDTH = WORKSPACE_RIGHT_EDGE - WORKSPACE_X
+
+
+def report_section(c: Canvas, y: int, title: str, icon: str, note: str = "", *, first: bool = True) -> None:
+    workspace_section(c, WORKSPACE_X, y, REPORT_WIDTH, title, icon, note, first=first)
+
+
+def report_table_header(c: Canvas, y: int, columns: tuple[tuple[int, str], ...], *,
+                        x: int = WORKSPACE_X, edge: int = WORKSPACE_RIGHT_EDGE) -> int:
+    c.rect(x + 1, y, edge - x - 2, TABLE_ROW_HEIGHT, "#F4F8F5", "none", 0)
+    c.line(x, y, edge, y, kind="table-rule")
+    for column, label in columns:
+        c.txt(column, y + 23, label, "column-label muted")
+    c.line(x, y + TABLE_ROW_HEIGHT, edge, y + TABLE_ROW_HEIGHT, kind="table-rule")
+    return y + TABLE_ROW_HEIGHT
+
+
+PreviewMenu = tuple[str, int, int, int, tuple[str, ...]]
+
+
+def preview_select(c: Canvas, menus: list[PreviewMenu], key: str, x: int, y: int, width: int,
+                   options: tuple[str, ...]) -> None:
+    menus.append((key, x, y + LIST_CONTROL_HEIGHT + 8, width, options))
+    flow_input(c, x, y, width, options[0], dropdown=True, height=LIST_CONTROL_HEIGHT)
+    label = escape(display_text(options[0]))
+    for action, expanded, href in (("open", "false", key), ("close", "true", "menus-closed")):
+        c.add(f'<a id="{key}-{action}" href="#{href}" data-ui="preview-menu-trigger" '
+              f'aria-label="{action.capitalize()} {label} options" aria-expanded="{expanded}" '
+              f'aria-haspopup="listbox" aria-controls="{key}-options">')
+        c.rect(x + 1, y + 1, width - 2, LIST_CONTROL_HEIGHT - 2, "transparent", "none", 5)
+        c.add('</a>')
+
+
+def preview_menus(c: Canvas, menus: list[PreviewMenu]) -> None:
+    """Paint read-only menu examples above the finished page in SVG order."""
+    c.add('<g id="menus-closed" display="none"/>')
+    css = [
+        '[id$="-close"][data-ui="preview-menu-trigger"], .preview-menu { display:none; }',
+        '.preview-menu > rect:first-child { filter:drop-shadow(0 6px 10px #172d2524); }',
+    ]
+    for key, x, y, width, options in menus:
+        scope = f'svg:has(#{key}:target)'
+        css.append(f'{scope} #{key}-open {{ display:none; }}')
+        css.append(f'{scope} #{key}-close, {scope} #{key}-options {{ display:inline; }}')
+        c.add(f'<g id="{key}" class="preview-menu-target" display="none"/>')
+        c.add(f'<g id="{key}-options" class="preview-menu" data-ui="preview-menu" role="listbox" aria-label="{escape(display_text(options[0]))}">')
+        c.rect(x, y, width, 8 + len(options) * TABLE_ROW_HEIGHT, "#FFFFFF", "#CAD5CE", 5)
+        for index, label in enumerate(options):
+            top = y + 4 + index * TABLE_ROW_HEIGHT
+            c.add(f'<g role="option" aria-selected="{str(index == 0).lower()}">')
+            if index == 0:
+                c.rect(x + 4, top, width - 8, TABLE_ROW_HEIGHT, "#F0F7F3", "none", 3)
+                c.txt(x + width - 13, top + 23, "✓", "small green", "end")
+            c.txt(x + 14, top + 23, label, "small")
+            c.add('</g>')
+        c.add('</g>')
+    c.add('<style><![CDATA[' + "\n".join(css) + ']]></style>')
+
+
 def release_tabs(c: Canvas, selected: str) -> None:
-    tabs(c, ("Linux", "Android", "Windows", "Device versions"), selected, 219)
+    c.line(24, 221, 1562, 221)
+    x = 24
+    for label, target, width in (
+        ("Linux", "07-releases-linux.svg", 82), ("Android", "07-releases-android.svg", 94),
+        ("Windows", "07-releases-windows.svg", 104), ("Device versions", "07-releases-deployments.svg", 152),
+    ):
+        active = label == selected
+        c.add(f'<a href="{target}" aria-current="{"page" if active else "false"}">')
+        c.rect(x, 182, width, 39, "transparent", "none", 0)
+        c.txt(x + 14, 208, label, "body tab-current" if active else "body muted")
+        if active:
+            c.line(x, 221, x + width, 221, cls="intent-selected")
+        c.add('</a>')
+        x += width + 8
+    c.add(f'<style>.intent-selected{{stroke:{ACTION_GREEN};stroke-width:2}}</style>')
 
 
 # Exact-file fixtures shared by the platform and per-device readback drawings.
@@ -2084,33 +2232,32 @@ RELEASE_FILES = {
 }
 
 
-def release_catalog_context(c: Canvas, files: int) -> None:
+def release_catalog_context(c: Canvas, y: int) -> None:
     c.add('<style>.release-digest{font-size:11px;font-weight:400;fill:#79837d;user-select:text}.release-catalog-digest{font-size:10px}</style>')
-    c.txt(24, 275, "Catalog demo-42", "section")
-    c.circle(208, 270, 4, "#2AA875")
-    c.txt(222, 275, "Publisher signature verified", "body green")
-    c.txt(1562, 275, f"{files} exact files verified", "body green", "end")
-    c.add('<text class="ui small muted" x="24" y="304"><tspan class="mono release-digest release-catalog-digest">sha256:7e…</tspan> · verified with the publisher key from protected installation</text>')
-    c.txt(1562, 304, "Current pointer selects this catalog only", "small muted", "end")
+    c.txt(REPORT_LEFT, y, "Catalog demo-42", "body")
+    c.add(f'<text class="ui small green" x="156" y="{y}">Publisher signature verified<tspan dx="12" class="mono release-digest release-catalog-digest">sha256:7e…</tspan></text>')
 
 
 def deployments() -> Canvas:
-    c = Canvas("deployments", "Device versions", "Check whether each device is running its assigned software.", "releases / device versions", "deployments", height=1240, show_status=False)
+    c = Canvas("deployments", "Device versions", "Compare each device’s assigned and reported software.",
+               "releases / device versions", "deployments", show_status=False, heading_baselines=WORKSPACE_HEADING)
+    c.role = "group"
     release_tabs(c, "Device versions")
-    release_catalog_context(c, 9)
-    c.line(24, 326, 1562, 326)
-    for x, value, label, tone in ((24, "1", "matching target", "green"), (260, "1", "different file", "amber"), (496, "3", "unknown", "amber")):
-        c.txt(x, 366, value, "metric " + tone)
-        c.txt(x + 37, 366, label, "body muted")
-    c.txt(1562, 366, "5 devices · target and reported software", "small muted", "end")
-    search_control(c, 24, 397, 440, "Search device or component")
-    flow_input(c, 482, 395, 240, "All results", dropdown=True)
-    flow_input(c, 738, 395, 224, "All platforms", dropdown=True)
-    c.txt(1562, 421, "Linux packages →", "body green", "end")
-    c.card(24, 455, 1538, 761, "Software by device", "Compare the exact files for the same component and platform")
-    for x, label in ((47, "DEVICE / COMPONENT"), (562, "TARGET → REPORTED FILE"), (1160, "STATUS / DETAILS")):
-        c.txt(x, 535, label, "eyebrow muted")
-    c.line(24, 550, 1562, 550, kind="table-rule")
+    menus: list[PreviewMenu] = []
+    surface = len(c.parts)
+    report_section(c, 246, "Software by device", "icon-node", "5 devices")
+    release_catalog_context(c, 315)
+    for x, value, tone in ((1162, "1 matching", "green"), (1302, "1 different", "amber"), (1418, "3 unknown", "amber")):
+        c.txt(x, 315, value, "small numeric " + tone)
+    search_y = 332
+    search_control(c, REPORT_LEFT, search_y, 336, "Search device or component", height=LIST_CONTROL_HEIGHT)
+    preview_select(c, menus, "version-results", 396, search_y, 152, ("All results", "Matching", "Different", "Unknown"))
+    preview_select(c, menus, "version-platforms", 560, search_y, 152, ("All platforms", "Linux", "Android", "Windows"))
+    flow_link(c, REPORT_RIGHT, search_y + 23, "Linux packages", "/releases?platform=linux",
+              anchor="end", href="07-releases-linux.svg")
+    top = report_table_header(c, search_y + LIST_CONTROL_HEIGHT + 16, (
+        (REPORT_LEFT, "Device and component"), (470, "Assigned file"), (743, "Reported file"), (1045, "Result"),
+    ))
     rows = (
         ("demo-forward-c", "linux", "sha256:6b…", "Matching", "Recent report · exact file matches", "green"),
         ("demo-phone-f", "android", "unknown", "Unknown", "No recent device report", "amber"),
@@ -2118,41 +2265,39 @@ def deployments() -> Canvas:
         ("demo-control-a", "linux", "unknown", "Unknown", "Report does not identify the file", "amber"),
         ("demo-forward-b", "linux", "unknown", "Unknown", "Last report is too old", "amber"),
     )
-    top = 550
     for device, platform, reported, state, evidence, tone in rows:
         component, _, desired, _ = RELEASE_FILES[platform][0]
         selected = device == "demo-egress-e"
         c.add(f'<g data-ui="deployment-row" data-device="{device}" data-result="{state.lower()}">')
         if selected:
-            c.rect(25, top, 1536, 88, "#FFF8EC", "none", 0)
-            c.rect(25, top, 3, 88, "#D2A45B", "none", 0)
-        c.txt(47, top + 34, device, "body mono")
-        c.txt(47, top + 60, f"{platform.title()} · {component}", "small muted")
-        c.txt(562, top + 34, desired, "mono release-digest")
-        c.txt(803, top + 34, "→", "body muted")
-        c.txt(855, top + 34, reported, "body amber" if reported == "unknown" else "mono release-digest")
-        c.txt(562, top + 60, "Assigned target", "small muted")
-        c.txt(855, top + 60, "Reported by device", "small muted")
-        c.txt(1160, top + 34, {"Matching": "Matches target", "Different": "Differs from target", "Unknown": "Unknown"}[state], "body " + tone)
-        c.txt(1160, top + 60, evidence, "small muted")
-        c.txt(1538, top + 34, "⌃" if selected else "›", "body muted", "end")
-        top += 88
+            c.rect(25, top, 1536, TABLE_DETAIL_ROW_HEIGHT, SELECTED_BG, "none", 0)
+            c.rect(25, top, 3, TABLE_DETAIL_ROW_HEIGHT, ROUTE_BLUE, "none", 0)
+        c.txt(REPORT_LEFT, top + 22, device, "body mono")
+        c.txt(REPORT_LEFT, top + 41, f"{platform.title()} · {component}", "small muted")
+        c.txt(470, top + 33, desired, "mono release-digest")
+        c.txt(743, top + 33, reported, "body amber" if reported == "unknown" else "mono release-digest")
+        c.txt(1045, top + 22, {"Matching": "Matches target", "Different": "Differs from target", "Unknown": "Unknown"}[state], "body " + tone)
+        c.txt(1045, top + 41, evidence, "small muted")
+        c.txt(REPORT_RIGHT, top + 33, "⌃" if selected else "›", "body muted", "end")
+        top += TABLE_DETAIL_ROW_HEIGHT
         c.line(24, top, 1562, top, kind="table-rule")
         if selected:
             c.add('<g data-ui="deployment-detail">')
-            c.rect(25, top, 1536, 142, "#FFFCF6", "none", 0)
-            c.txt(66, top + 32, "Reported software does not match the target", "body amber")
-            c.txt(66, top + 60, "demo-egress-e reports a Linux agent file that differs from its assigned target.", "body")
-            c.txt(66, top + 87, "The cause and delivery status are unknown. Open the device report to investigate.", "small muted")
-            c.txt(66, top + 118, "View device report →", "small green")
-            c.txt(294, top + 118, "View target package →", "small green")
-            c.txt(1518, top + 118, "Hide details ⌃", "small green", "end")
+            c.rect(25, top, 1536, 92, "#FFFCF6", "none", 0)
+            c.txt(66, top + 24, "Reported software differs from the target", "body amber")
+            c.txt(66, top + 45, "internet-exit reports a different Linux agent file. Cause and delivery status are unknown.", "small muted")
+            c.txt(66, top + 71, "View device report", "small green")
+            flow_link(c, 246, top + 71, "View target package", "/releases?platform=linux", href="07-releases-linux.svg")
+            c.txt(REPORT_RIGHT, top + 71, "Hide details ⌃", "small green", "end")
             c.add('</g>')
-            top += 142
+            top += 92
             c.line(24, top, 1562, top, kind="table-rule")
         c.add('</g>')
-    c.txt(47, 1165, "A match requires a recent device report identifying the exact target file for the same component and platform.", "small muted")
-    c.txt(47, 1191, "Unknown means there is not enough recent information. Minimum compatibility applies only when specified by a signed release.", "small muted")
+    c.txt(REPORT_LEFT, top + 27, "A match requires a recent report of the exact file for the same component and platform.", "small muted")
+    bottom = top + 48
+    workspace_surface(c, WORKSPACE_X, 246, REPORT_WIDTH, bottom - 246, before=surface)
+    preview_menus(c, menus)
+    c.fit_height(bottom + 24)
     return c
 
 
@@ -2201,7 +2346,7 @@ def event_drawing_records(as_of: datetime) -> tuple[dict, ...]:
     return tuple(sorted(records, key=lambda record: (record["received"], record["id"])))
 
 
-def event_volume_chart(c: Canvas, records: tuple[dict, ...], as_of: datetime) -> None:
+def event_volume_chart(c: Canvas, records: tuple[dict, ...], as_of: datetime, top: int) -> int:
     start = as_of - timedelta(hours=72)
     bins = [[0] * len(EVENT_TYPES) for _ in range(432)]
     type_index = {kind: index for index, (kind, _, _) in enumerate(EVENT_TYPES)}
@@ -2212,15 +2357,15 @@ def event_volume_chart(c: Canvas, records: tuple[dict, ...], as_of: datetime) ->
     totals = [sum(bucket[index] for bucket in bins) for index in range(len(EVENT_TYPES))]
     limit = max(4, math.ceil(max(map(sum, bins)) / 4) * 4)
     c.add(f'<g data-ui="event-histogram" data-window-hours="72" data-bucket-minutes="10" data-bucket-count="432" data-total="{sum(totals)}" data-window-start="{start.isoformat()}" data-window-end="{as_of.isoformat()}" data-coverage="complete">')
-    c.txt(24, 328, "Events over time", "section")
-    c.txt(1562, 328, f"{sum(totals):,} events · last 72 hours", "small muted", "end")
-    for x, (kind, label, color), total in zip((24, 220, 436, 686, 880), EVENT_TYPES, totals):
+    surface = len(c.parts)
+    report_section(c, top, "Events over time", "icon-events", f"{sum(totals):,} events · last 72 hours")
+    for x, (kind, label, color), total in zip((48, 236, 440, 676, 879), EVENT_TYPES, totals):
         c.add(f'<g data-ui="event-legend" data-kind="{kind}" data-count="{total}">')
-        c.rect(x, 346, 10, 10, color, "none", 2)
-        c.txt(x + 19, 356, f"{label} · {total:,}", "small")
+        c.rect(x, top + 57, 10, 10, color, "none", 2)
+        c.txt(x + 19, top + 67, f"{label} · {total:,}", "small")
         c.add('</g>')
-    x, y, width, height = 72, 406, 1490, 160
-    c.txt(x, 386, "Events / 10 min", "tiny muted")
+    x, y, width, height = 72, top + 112, 1466, 144
+    c.txt(x, y - 15, "Events / 10 min", "tiny muted")
     for step in range(5):
         value = limit * step // 4
         yy = y + height - height * value / limit
@@ -2244,78 +2389,97 @@ def event_volume_chart(c: Canvas, records: tuple[dict, ...], as_of: datetime) ->
                    f" · {sum(counts)} events\n" + "\n".join(f"{label}: {count}" for (_, label, _), count in zip(EVENT_TYPES, counts)))
         c.add(f'<rect class="event-bin-hit" x="{x + index * pitch:.2f}" y="{y}" width="{pitch:.2f}" height="{height}" fill="transparent"><title>{escape(tooltip)}</title></rect>')
         c.add('</g>')
+    axis = y + height
     for index in range(7):
         tick = start + timedelta(hours=index * 12)
         xx = x + width * index / 6
         anchor = "start" if index == 0 else "end" if index == 6 else "middle"
-        c.txt(xx, 589, tick.strftime("%Y-%m-%d"), "tiny muted", anchor)
-        c.txt(xx, 607, tick.strftime("%H:%M"), "tiny muted", anchor)
-    c.txt(24, 631, "UTC · events received by demo-control-a · all 72 hours available · hover a bar for counts", "small muted")
+        c.txt(xx, axis + 21, tick.strftime("%Y-%m-%d"), "tiny muted", anchor)
+        c.txt(xx, axis + 37, tick.strftime("%H:%M"), "tiny muted", anchor)
+    c.txt(REPORT_LEFT, axis + 61, "UTC · received by demo-control-a · full window covered · hover a bar for counts", "small muted")
+    chart_bottom = axis + 80
+    workspace_surface(c, WORKSPACE_X, top, REPORT_WIDTH, chart_bottom - top, before=surface)
     c.add('</g>')
+    return chart_bottom
 
 
 def events() -> Canvas:
     records = event_drawing_records(EVENT_AS_OF)
     latest = tuple(reversed(records[-6:]))
     colors = {kind: color for kind, _, color in EVENT_TYPES}
-    c = Canvas("events", "Events", "Explore event activity and open a record to inspect its impact and current state.", "operations / history", "events", height=1552, show_status=False)
-    c.button(1384, 106, 178, "Export filtered")
-    c.txt(24, 214, "History received by demo-control-a", "body")
-    c.txt(1562, 214, EVENT_AS_OF.strftime("As of %Y-%m-%d %H:%M UTC"), "small muted", "end")
+    c = Canvas("events", "Events", "History received by demo-control-a",
+               "operations / history", "events", show_status=False, heading_baselines=WORKSPACE_HEADING)
+    c.role = "group"
+    c.button(1414, 114, 148, "Export filtered", height=40)
+    c.txt(1562, 170, EVENT_AS_OF.strftime("As of %Y-%m-%d %H:%M UTC"), "small muted numeric", "end")
     c.add('<g data-ui="event-filters" data-window-hours="72" data-bucket-minutes="10">')
-    search_control(c, 24, 246, 336, "Search events, devices or objects", height=42)
-    for x, width, label in ((376, 190, "All event types"), (582, 190, "All sources"), (788, 170, "All objects"),
-                            (974, 180, "Last 72 hours"), (1170, 166, "10 min buckets")):
-        flow_input(c, x, 246, width, label, dropdown=True)
-    c.button(1352, 246, 116, "Apply filters", True, height=42)
-    c.button(1484, 246, 78, "Clear", height=42)
+    controls_y, search_width = 201, 392
+    search_control(c, 24, controls_y, search_width, "Search events, devices or objects", height=LIST_CONTROL_HEIGHT)
+    menus: list[PreviewMenu] = []
+    x = 24 + search_width + LIST_CONTROL_GAP
+    for key, width, options in (
+        ("event-types", 190, ("All event types", *(label for _, label, _ in EVENT_TYPES))),
+        ("event-sources", 182, ("All sources", "demo-control-a", "demo-control-b", "demo-phone-f", "demo-forward-c")),
+        ("event-objects", 172, ("All objects", "demo-work", "demo-video", "demo-phone-f")),
+        ("event-window", 164, ("Last 72 hours", "Custom UTC range")),
+        ("event-buckets", 158, ("10 min buckets", "30 min buckets", "60 min buckets")),
+    ):
+        preview_select(c, menus, key, x, controls_y, width, options)
+        x += width + LIST_CONTROL_GAP
+    c.button(x, controls_y, 120, "Apply filters", True, height=LIST_CONTROL_HEIGHT)
+    c.button(x + 120 + LIST_CONTROL_GAP, controls_y, 76, "Clear", height=LIST_CONTROL_HEIGHT)
     c.add('</g>')
-    event_volume_chart(c, records, EVENT_AS_OF)
+    history_y = event_volume_chart(c, records, EVENT_AS_OF, controls_y + LIST_CONTROL_HEIGHT + 16) + 16
     c.add(f'<g data-ui="event-feed" data-scroll="page" data-loaded="{len(latest)}" data-total="{len(records)}">')
-    c.card(24, 650, 1538, 880, "Local history", "newest receipt first · no global order")
-    for x, label in ((47, "RECEIVED UTC"), (268, "EVENT / SOURCE"), (1130, "RESULT AT RECEIPT")):
-        c.txt(x, 730, label, "eyebrow muted")
-    c.line(24, 745, 1562, 745, kind="table-rule")
-    top = 745
-    for i, record in enumerate(latest):
+    surface = len(c.parts)
+    report_section(c, history_y, "Local history", "icon-events", "Newest receipt first")
+    top = report_table_header(c, history_y + 42, (
+        (REPORT_LEFT, "Received (UTC)"), (256, "Event and source"), (1090, "Result at receipt"),
+    ))
+    for index, record in enumerate(latest):
         subject, source, effect, detail, tone = record["display"]
         stamp = record["received"].strftime("%H:%M:%S")
+        selected = index == 3
         c.add(f'<g data-ui="event-row" data-event="{record["id"]}" data-kind="{record["kind"]}" data-received="{record["received"].isoformat()}">')
-        if i == 3:
-            c.rect(25, top, 1536, 88, "#FFF8EC", "none", 0)
-            c.rect(25, top, 3, 88, "#D2A45B", "none", 0)
-        c.txt(47, top + 35, stamp, "body mono")
-        c.txt(47, top + 60, record["received"].strftime("%Y-%m-%d"), "small muted")
-        c.circle(249, top + 29, 4, colors[record["kind"]])
-        c.txt(268, top + 34, subject, "body")
-        c.txt(268, top + 60, source, "small muted")
-        c.txt(1130, top + 34, effect, "body " + tone)
-        c.txt(1130, top + 60, detail, "small muted")
-        c.txt(1538, top + 34, "⌃" if i == 3 else "›", "body muted", "end")
-        top += 88
+        if selected:
+            c.rect(25, top, 1536, TABLE_DETAIL_ROW_HEIGHT, SELECTED_BG, "none", 0)
+            c.rect(25, top, 3, TABLE_DETAIL_ROW_HEIGHT, ROUTE_BLUE, "none", 0)
+        c.txt(REPORT_LEFT, top + 22, stamp, "body mono")
+        c.txt(REPORT_LEFT, top + 41, record["received"].strftime("%Y-%m-%d"), "small muted")
+        c.circle(240, top + 17, 4, colors[record["kind"]])
+        c.txt(256, top + 22, subject, "body")
+        c.txt(256, top + 41, source, "small muted")
+        c.txt(1090, top + 22, effect, "body " + tone)
+        c.txt(1090, top + 41, detail, "small muted")
+        c.txt(REPORT_RIGHT, top + 33, "⌃" if selected else "›", "body muted", "end")
+        top += TABLE_DETAIL_ROW_HEIGHT
         c.line(24, top, 1562, top, kind="table-rule")
-        if i == 3:
+        if selected:
             c.add('<g data-ui="event-detail">')
-            c.rect(25, top, 1536, 148, "#FFFCF6", "none", 0)
-            c.txt(66, top + 32, "What happened at 10:24:46", "body amber")
-            c.txt(66, top + 62, "Two incompatible changes paused demo-work. The service had no active destinations or eligible routes.", "body")
-            c.txt(66, top + 90, "This is the result recorded at receipt. Open current state to inspect the conflicting facts and resolve the target.", "small muted")
+            c.rect(25, top, 1536, 97, "#FFFCF6", "none", 0)
+            c.txt(66, top + 23, "What happened at 10:24:46", "body amber")
+            c.txt(66, top + 45, "Two incompatible service changes paused the projection of work-apps.", "body")
+            c.txt(66, top + 69, "Open current state to review the conflicting facts and the latest result.", "small muted")
             c.add('<a href="09-administration-configuration.svg#compare" data-ui="configuration-conflict-link">')
-            c.txt(66, top + 124, "Inspect current conflict →", "body green")
+            c.txt(958, top + 69, "Inspect current conflict", "small green")
             c.add('</a>')
-            c.txt(1518, top + 124, "Hide details ⌃", "small green", "end")
+            c.txt(REPORT_RIGHT, top + 69, "Hide details ⌃", "small green", "end")
             c.add('</g>')
-            top += 148
+            top += 97
             c.line(24, top, 1562, top, kind="table-rule")
         c.add('</g>')
-    c.txt(47, top + 32, "History records verified changes and authenticated reports. An earlier result does not establish current device or service state.", "small muted")
-    c.line(24, top + 53, 1562, top + 53, kind="table-rule")
-    c.txt(47, top + 84, f"{len(latest)} of {len(records):,} events loaded", "small muted")
+    c.txt(REPORT_LEFT, top + 26, "History records verified changes and authenticated reports at their time of receipt.", "small muted")
+    c.line(24, top + 42, 1562, top + 42, kind="table-rule")
+    c.txt(REPORT_LEFT, top + 68, f"{len(latest)} of {len(records):,} events loaded", "small muted")
     c.add('<g data-ui="event-load-more" data-trigger="scroll" data-state="loading" role="status" aria-live="polite">')
-    c.circle(1320, top + 79, 7, "none", "#D8E0DA")
-    c.add(f'<path d="M1320 {top+72}a7 7 0 0 1 7 7" fill="none" stroke="#248F64" stroke-width="2" stroke-linecap="round"/>')
-    c.txt(1337, top + 84, "Loading earlier events…", "small muted")
+    c.circle(1365, top + 63, 7, "none", "#D8E0DA")
+    c.add(f'<path d="M1365 {top+56}a7 7 0 0 1 7 7" fill="none" stroke="#248F64" stroke-width="2" stroke-linecap="round"/>')
+    c.txt(1382, top + 68, "Loading earlier events…", "small muted")
     c.add('</g></g>')
+    bottom = top + 88
+    workspace_surface(c, WORKSPACE_X, history_y, REPORT_WIDTH, bottom - history_y, before=surface)
+    preview_menus(c, menus)
+    c.fit_height(bottom + 24)
     return c
 
 
@@ -2329,421 +2493,583 @@ def add_device(method: str = "ssh") -> Canvas:
     if method not in allowed_methods:
         raise ValueError("delivery must follow the selected roles")
 
-    left, right, width = 353, 1233, 880
-    service_y = {"ssh": 638, "script": 514, "qr": 492}[method]
-    c = Canvas(name, "Add device", "Choose roles, then set up how the device joins.", "devices / add", "nodes", content_x=left)
+    left, right, width = FLOW_LEFT, FLOW_RIGHT, FLOW_WIDTH
+    next_section = {"ssh": 870, "script": 548, "qr": 534}[method]
+    c = flow_canvas(name, "Add device", "Choose roles, then set up how the device joins.", "devices / add")
     c.role = "group"
     c.add(f'<g data-ui="join-draft" data-name="{scene["name"]}" data-method="{method}">')
-
-    def input_box(x: int, y: int, w: int, value: str, *, dropdown: bool = False) -> None:
-        c.add('<g data-ui="input">')
-        c.rect(x, y, w, 42, "#FFFFFF", "#D8E0DA", 5)
-        c.txt(x + 14, y + 27, value, "body")
-        if dropdown:
-            c.icon("icon-chevron", x + w - 29, y + 13)
-        c.add('</g>')
-
-    c.txt(left, 218, "Device name", "body")
-    c.txt(right, 218, "Unsaved · no invitation issued", "small muted", "end")
-    input_box(left, 230, width, scene["name"])
-    c.txt(left, 310, "Roles", "body")
-    c.txt(right, 310, "Select one or more", "small muted", "end")
-    for index, role in enumerate(("access", "forward", "internet_egress", "control")):
-        x = left + index * 220
+    flow_section(c, FLOW_TOP, "Device and roles", "icon-node", "Draft · no invitation issued")
+    c.txt(left, 256, "Device name", "body")
+    flow_input(c, left, 268, 544, scene["name"])
+    c.txt(left, 343, "Roles", "body")
+    c.txt(right, 343, "Select one or more", "small muted", "end")
+    for index, (role, label, description) in enumerate((
+        ("access", "Access", "Use network services"),
+        ("forward", "Forward", "Relay traffic"),
+        ("internet_egress", "Internet egress", "Provide internet access"),
+        ("control", "Control", "Coordinate this network"),
+    )):
+        x = left + index * (width // 4)
         selected = role in roles
         c.add(f'<g data-ui="role-choice" data-role="{role}" aria-checked="{str(selected).lower()}" aria-disabled="false">')
-        c.rect(x, 328, 18, 18, "#248F64" if selected else "#FFFFFF", "#248F64" if selected else "#BCC8C0", 3)
+        c.rect(x, 356, 18, 18, ACTION_GREEN if selected else "#FFFFFF", ACTION_GREEN if selected else "#BCC8C0", 3)
         if selected:
-            c.txt(x + 9, 342, "✓", "small white", "middle")
-        c.txt(x + 29, 342, role, "body")
+            c.txt(x + 9, 370, "✓", "small white", "middle")
+        c.txt(x + 28, 370, label, "body")
+        c.txt(x + 28, 392, description, "small muted")
         c.add('</g>')
 
-    c.txt(left, 388, "Add using", "body")
+    flow_section(c, 416, "Installation", "icon-terminal", "QR · access only" if pure_access else "")
     if pure_access:
         c.add('<g data-ui="delivery-choice" data-method="qr" aria-checked="true">')
-        c.icon("icon-qr", left, 407, 20)
-        c.txt(left + 31, 423, "QR invitation", "body")
-        c.txt(left, 451, "Generate an invitation to scan or import in Loom.", "small muted")
+        c.icon("icon-qr", left, 483, 20)
+        c.txt(left + 31, 499, "QR invitation", "body")
+        c.txt(left + 164, 499, "Scan or import the invitation in Loom on the device you are adding.", "small muted")
         c.add('</g>')
     else:
-        c.rect(left, 404, 320, 40, "#EFF3F0", "none", 6)
+        c.rect(left, 480, 320, 40, "#EFF3F0", "none", 6)
         for index, key in enumerate(allowed_methods):
             x = left + index * 160
             selected = key == method
             c.add(f'<g data-ui="delivery-choice" data-method="{key}" aria-checked="{str(selected).lower()}">')
             if selected:
-                c.rect(x + 3, 407, 154, 34, "#FFFFFF", "#CFDBD3", 4)
-            c.icon("icon-terminal" if key == "ssh" else "icon-code", x + 30, 416, 16, "nav-active" if selected else "nav-icon")
-            c.txt(x + 58, 429, "SSH" if key == "ssh" else "sh script", "body" if selected else "body muted")
+                c.rect(x + 3, 483, 154, 34, "#FFFFFF", "#CFDBD3", 4)
+            c.icon("icon-terminal" if key == "ssh" else "icon-code", x + 30, 492, 16, "nav-active" if selected else "nav-icon")
+            c.txt(x + 58, 505, "SSH" if key == "ssh" else "sh script", "body" if selected else "body muted")
             c.add('</g>')
-        c.txt(left, 470, "Connect to the target and install Loom." if method == "ssh" else "Generate a script to run on the target device.", "small muted")
+        help_text = ("Check the connection before installing Loom over SSH."
+                     if method == "ssh" else "Generate an install command to run on the target device.")
+        c.txt(left + 344, 505, help_text, "small muted")
+
     if method == "ssh":
-        c.txt(left, 514, "SSH target", "body")
-        input_box(left, 526, 702, "demo-new-host", dropdown=True)
+        flow_section(c, 544, "SSH connection", "icon-lock", "From control-a")
+        for x, w, label, value in (
+            (left, 360, "IP address", SSH_TARGET[0]),
+            (729, 100, "Port", SSH_TARGET[1]),
+            (845, 192, "SSH user", SSH_TARGET[2]),
+        ):
+            c.txt(x, 614, label, "body")
+            flow_input(c, x, 626, w, value)
         c.add('<g data-ui="check-target">')
-        c.rect(right - 162, 526, 162, 42, "#FFFFFF", "#D8E0DA", 5)
-        c.txt(right - 81, 553, "Check target", "body", "middle")
+        c.button(right - 180, 626, 180, "Check connection", height=42)
         c.add('</g>')
-        c.circle(left + 7, 591, 6, "#248F64")
-        c.txt(left + 7, 595, "✓", "micro white", "middle")
-        c.txt(left + 24, 596, "Linux / amd64 · Roles supported · No existing Loom identity found", "small green")
+        c.add('<g data-ui="ssh-install-key">')
+        c.txt(left, 707, "Control SSH public key", "body")
+        c.button(right - 152, 684, 152, "Copy public key", height=30)
+        c.rect(left, 720, width, 42, "#F4F7F5", PANEL_BORDER, 5)
+        c.txt(left + 14, 747, "ssh-ed25519 demo-installation-public-key", "body mono")
+        c.txt(left, 785, "Add this key to the target user's authorized_keys.", "small muted")
+        c.txt(right, 785, "SHA256:demo-install-key", "small mono muted", "end")
+        c.add('</g>')
+        c.add('<g data-ui="ssh-target-readback">')
+        c.rect(left, 806, width, 42, "#ECF7F0", "none", 5)
+        c.circle(left + 20, 827, 7, ACTION_GREEN)
+        c.txt(left + 20, 831, "✓", "micro white", "middle")
+        c.txt(left + 36, 832, "Linux / amd64 · Roles supported · No existing Loom identity found", "small green")
+        c.txt(right - 16, 832, "Target checked", "small green", "end")
+        c.add('</g>')
 
-    settings_y = service_y
+    settings_y = next_section
     if "access" in roles:
-        end = policy_picker(c, service_y, policy_ids, device=scene["device"])
-        settings_y = end + 32
+        settings_y = policy_picker(c, next_section, policy_ids, device=scene["device"], band=True)
 
-    c.line(left, settings_y, right, settings_y)
     c.add('<g data-ui="invitation-settings" aria-expanded="false">')
+    c.line(FLOW_X, settings_y, FLOW_EDGE, settings_y, kind="section-rule")
     c.txt(left, settings_y + 32, "›", "section muted")
     c.txt(left + 25, settings_y + 31, "Invitation settings", "body")
     c.txt(right, settings_y + 31, "24 hours · demo-control-a", "small muted", "end")
     c.add('</g>')
-    c.line(left, settings_y + 71, right, settings_y + 71)
+    actions_y = settings_y + 50
     c.add('<g data-ui="form-actions">')
+    c.line(FLOW_X, actions_y, FLOW_EDGE, actions_y, kind="section-rule")
     count = len(policy_ids)
-    scope = (f"{count} {'policy' if count == 1 else 'policies'} · {count} {'service' if count == 1 else 'services'}"
+    services = len({POLICY_FIXTURES[policy]["service"] for policy in policy_ids})
+    scope = (f"{count} {'policy' if count == 1 else 'policies'} · {services} {'service' if services == 1 else 'services'}"
              if count else "No access policies")
-    c.txt(left, settings_y + 119, f"{len(roles)} role" + ("s" if len(roles) != 1 else "") + " · " + scope, "small muted")
-    c.txt(right - 245, settings_y + 119, "Cancel", "body muted", "end")
+    c.txt(left, actions_y + 49, f"{len(roles)} role" + ("s" if len(roles) != 1 else "") + " · " + scope, "small muted")
+    c.txt(right - 246, actions_y + 49, "Cancel", "body muted", "end")
     c.add(f'<a href="{JOIN_FILES[method]}" data-ui="submit-add" data-submit-scope="policy-ids" data-next-route="/devices/invites/{scene["invite"]}" aria-label="{action}">')
-    c.rect(right - 218, settings_y + 93, 218, 42, "#248F64", "#248F64", 6)
-    c.txt(right - 109, settings_y + 120, action, "body white", "middle")
+    c.rect(right - 218, actions_y + 22, 218, 42, ACTION_GREEN, ACTION_GREEN, 6)
+    c.txt(right - 109, actions_y + 49, action, "body white", "middle")
     c.add('</a></g></g>')
-    c.fit_height(settings_y + 175)
+    flow_surface(c, actions_y + 88)
     return c
 
 
 def release_platform(platform: str) -> Canvas:
     title = platform.title()
     examples = RELEASE_FILES[platform]
-    c = Canvas(f"releases-{platform}", f"{title} releases", "Download installation files and check the software reported by your devices.", "releases", f"releases-{platform}", height=1150 if platform != "windows" else 1060, show_status=False)
+    c = Canvas(f"releases-{platform}", f"{title} releases", "Download installation files and check device application.",
+               "releases", f"releases-{platform}", show_status=False, heading_baselines=WORKSPACE_HEADING)
+    c.role = "group"
     release_tabs(c, title)
-    release_catalog_context(c, len(examples))
-    c.card(24, 334, 1538, 498, f"{title} files", "Download a file or open its details")
-    for x, label in ((47, "FILE / VERSION / DIGEST"), (770, "AUDIENCE / DISTRIBUTION"), (1180, "VERIFICATION"), (1374, "DOWNLOAD")):
-        c.txt(x, 418, label, "eyebrow muted")
-    c.line(24, 432, 1562, 432, kind="table-rule")
-    top = 432
-    for i, (component, version, digest, audience) in enumerate(examples):
-        c.add(f'<g data-ui="release-file" data-component="{component}" aria-selected="{str(i == 0).lower()}">')
-        if i == 0:
-            c.rect(25, top, 1536, 80, "#EDF4FB", "none", 0)
-            c.rect(25, top, 3, 80, "#4D78D1", "none", 0)
-        c.txt(47, top + 31, component, "body mono")
-        c.add(f'<text class="ui small mono muted" x="47" y="{top + 57}">{escape(display_text(f"{version} · {title} · "))}<tspan class="release-digest">{escape(digest)}</tspan></text>')
-        c.txt(690, top + 31, "Hide details ⌃" if i == 0 else "Details ⌄", "small green", "end")
-        c.txt(770, top + 31, audience, "body")
-        c.txt(770, top + 57, "Public distribution permitted" if audience == "Generic public" else "Authenticated distribution only", "small muted")
-        c.circle(1184, top + 26, 4, "#2AA875")
-        c.txt(1198, top + 31, "Verified file", "body green")
-        c.txt(1180, top + 57, "Catalog signature + exact bytes", "small muted")
+    file_surface = len(c.parts)
+    report_section(c, 246, f"{title} files", "icon-release", f"{len(examples)} verified files")
+    release_catalog_context(c, 315)
+    top = report_table_header(c, 332, ((REPORT_LEFT, "File and version"), (555, "Distribution"),
+                                       (886, "Verification"), (1252, "Actions")))
+    download_width, copy_width = 170, 104
+    copy_x = REPORT_RIGHT - copy_width
+    download_x = copy_x - LIST_CONTROL_GAP - download_width
+    for index, (component, version, digest, audience) in enumerate(examples):
+        selected = index == 0
+        c.add(f'<g data-ui="release-file" data-component="{component}" aria-selected="{str(selected).lower()}">')
+        if selected:
+            c.rect(25, top, 1536, TABLE_DETAIL_ROW_HEIGHT, SELECTED_BG, "none", 0)
+            c.rect(25, top, 3, TABLE_DETAIL_ROW_HEIGHT, ROUTE_BLUE, "none", 0)
+        c.txt(REPORT_LEFT, top + 22, component, "body mono")
+        c.add(f'<text class="ui small mono muted" x="{REPORT_LEFT}" y="{top + 41}">{escape(display_text(f"{version} · {title} · "))}<tspan class="release-digest">{escape(digest)}</tspan></text>')
+        c.txt(504, top + 33, "Hide details ⌃" if selected else "Details ⌄", "small green", "end")
+        c.txt(555, top + 22, audience, "body")
+        c.txt(555, top + 41, "Public distribution permitted" if audience == "Generic public" else "Authenticated distribution only", "small muted")
+        c.circle(890, top + 17, 4, "#2AA875")
+        c.txt(904, top + 22, "Verified file", "body green")
+        c.txt(886, top + 41, "Catalog signature + exact bytes", "small muted")
         download_label = {"demo-linux-agent": "Download package", "demo-android-apk": "Download APK",
                           "demo-windows-installer": "Download installer", "demo-windows-portable": "Download portable"}.get(component, "Download")
-        c.add(f'<g data-ui="release-download" data-component="{component}" data-source="verified-release-file" data-auth-required="{str(audience != "Generic public").lower()}">')
-        c.button(1374, top + 10, 164, download_label, True)
-        c.add('</g>')
-        c.add(f'<g data-ui="release-copy-link" data-component="{component}" data-source="verified-release-file" data-auth-required="{str(audience != "Generic public").lower()}">')
-        c.txt(1456, top + 65, "Copy link", "small green", "middle")
-        c.add('</g>')
-        top += 80
-        c.line(24, top, 1562, top, kind="table-rule")
-        if i == 0:
-            c.add('<g data-ui="release-file-detail">')
-            c.rect(25, top, 1536, 118, "#F8FAFC", "none", 0)
-            c.txt(66, top + 30, "FILE TRUST", "eyebrow muted")
-            c.txt(770, top + 30, "MINIMUM COMPATIBLE VERSION", "eyebrow muted")
-            c.txt(66, top + 60, "Publisher key pinned by protected installation", "body")
-            c.txt(770, top + 60, "Not declared for this component", "body muted")
-            c.txt(66, top + 91, "Immutable file · bytes match the signed digest above", "small muted")
-            c.txt(770, top + 91, "No minimum-version conclusion is inferred from the file name.", "small muted")
+        actions = (("download", download_x, download_width, download_label, True),
+                   ("copy-link", copy_x, copy_width, "Copy link", False))
+        for kind, x, width, label, primary in actions:
+            c.add(f'<g data-ui="release-{kind}" data-component="{component}" data-source="verified-release-file" data-auth-required="{str(audience != "Generic public").lower()}">')
+            c.button(x, top + 10, width, label, primary, height=LIST_CONTROL_HEIGHT)
             c.add('</g>')
-            top += 118
+        top += TABLE_DETAIL_ROW_HEIGHT
+        c.line(24, top, 1562, top, kind="table-rule")
+        if selected:
+            c.add('<g data-ui="release-file-detail">')
+            c.rect(25, top, 1536, 84, "#F7F9FC", "none", 0)
+            c.txt(66, top + 22, "File trust", "column-label muted")
+            c.txt(808, top + 22, "Minimum compatible version", "column-label muted")
+            c.txt(66, top + 44, "Publisher key pinned by protected installation", "body")
+            c.txt(808, top + 44, "Not declared for this component", "body muted")
+            c.txt(66, top + 65, "Immutable file · bytes match the signed digest above", "small muted")
+            c.add('</g>')
+            top += 84
             c.line(24, top, 1562, top, kind="table-rule")
         c.add('</g>')
-    c.txt(47, 815, "Only files signed for public distribution have public links. Other downloads require authentication.", "small muted")
+    c.txt(REPORT_LEFT, top + 27, "Public distribution requires a signed public audience. Other downloads require authentication.", "small muted")
+    file_bottom = top + 46
+    workspace_surface(c, WORKSPACE_X, 246, REPORT_WIDTH, file_bottom - 246, before=file_surface)
 
-    c.card(24, 848, 1538, 278 if platform != "windows" else 188, "Device application", f"Selected file · {examples[0][0]} / {title}")
+    application_y = file_bottom + 16
+    application_surface = len(c.parts)
+    report_section(c, application_y, "Device application", "icon-node", f"Selected file · {examples[0][0]} / {title}")
     if platform == "windows":
         c.add('<g data-ui="no-deployment-target">')
-        c.icon("icon-node", 47, 929, 28)
-        c.txt(95, 945, "No enrolled Windows target", "section")
-        c.txt(95, 976, "Desired file: none · applied readback: unknown", "body muted")
-        c.txt(95, 1006, "Enroll a device before there is a target to compare with this release.", "small muted")
-        c.txt(1538, 945, "View devices →", "body green", "end")
+        c.icon("icon-node", REPORT_LEFT, application_y + 66, 24)
+        c.txt(88, application_y + 83, "No enrolled Windows target", "section")
+        c.txt(88, application_y + 110, "Enroll a Windows device to compare its software with this release.", "small muted")
+        flow_link(c, REPORT_RIGHT, application_y + 83, "View devices", "/devices", anchor="end", href="02-nodes.svg")
         c.add('</g>')
-        return c
-
-    target = {"linux": "demo-forward-c", "android": "demo-phone-f"}[platform]
-    matching = platform == "linux"
-    c.txt(47, 939, "Device", "small muted")
-    flow_input(c, 135, 912, 366, target, dropdown=True)
-    c.txt(1538, 939, "View device versions →", "body green", "end")
-    for x, label in ((47, "DESIRED FILE"), (564, "REPORTED APPLIED"), (1120, "COMPARISON")):
-        c.txt(x, 989, label, "eyebrow muted")
-    c.txt(47, 1022, examples[0][2], "mono release-digest")
-    c.txt(47, 1048, "Signed intent · selected component and platform", "small muted")
-    c.txt(564, 1022, examples[0][2] if matching else "unknown", "mono release-digest" if matching else "section amber")
-    c.txt(564, 1048, "Fresh device report · scope matches" if matching else "No fresh report for this component and platform", "small muted")
-    c.txt(1120, 1022, "Matching" if matching else "Unknown", "section green" if matching else "section amber")
-    c.txt(1120, 1048, "Exact desired file is reported applied" if matching else "Application is not confirmed", "small muted")
-    c.line(24, 1071, 1562, 1071, kind="panel-section")
-    c.txt(47, 1103, "This result belongs to the selected device. Catalog verification alone does not confirm application.", "small muted")
-    c.txt(1538, 1103, "View device →", "small green", "end")
+        bottom = application_y + 134
+    else:
+        options = {"linux": ("demo-forward-c", "demo-control-a", "demo-forward-b", "demo-egress-e"), "android": ("demo-phone-f",)}[platform]
+        target = options[0]
+        matching = platform == "linux"
+        controls_y = application_y + 58
+        menus: list[PreviewMenu] = []
+        c.txt(REPORT_LEFT, controls_y + 23, "Device", "column-label")
+        preview_select(c, menus, "application-device", 110, controls_y, 300, options)
+        flow_link(c, REPORT_RIGHT, controls_y + 23, "View device versions", "/deployments",
+                  anchor="end", href="07-releases-deployments.svg")
+        c.line(24, application_y + 108, 1562, application_y + 108, kind="table-rule")
+        for x, label in ((REPORT_LEFT, "Desired file"), (555, "Reported applied"), (1054, "Comparison")):
+            c.txt(x, application_y + 133, label, "column-label muted")
+        c.txt(REPORT_LEFT, application_y + 158, examples[0][2], "mono release-digest")
+        c.txt(REPORT_LEFT, application_y + 179, "Signed intent · selected component and platform", "small muted")
+        c.txt(555, application_y + 158, examples[0][2] if matching else "Unknown", "mono release-digest" if matching else "section amber")
+        c.txt(555, application_y + 179, "Fresh device report · scope matches" if matching else "No fresh report for this component and platform", "small muted")
+        c.txt(1054, application_y + 158, "Matching" if matching else "Unknown", "section green" if matching else "section amber")
+        c.txt(1054, application_y + 179, "Exact desired file is reported applied" if matching else "Application is not confirmed", "small muted")
+        c.line(24, application_y + 198, 1562, application_y + 198, kind="table-rule")
+        c.txt(REPORT_LEFT, application_y + 225, "Application is based on the selected device’s report.", "small muted")
+        flow_link(c, REPORT_RIGHT, application_y + 225, "View device", f"/devices/{target}",
+                  anchor="end", href="02-nodes-detail.svg" if matching else "")
+        bottom = application_y + 246
+    workspace_surface(c, WORKSPACE_X, application_y, REPORT_WIDTH, bottom - application_y, before=application_surface)
+    if platform != "windows":
+        preview_menus(c, menus)
+    c.fit_height(bottom + 24)
     return c
 
 
 def guest_entry() -> Canvas:
-    c = Canvas("guest-entry", "Loom private control center", "This private site is reachable from an enrolled access device.", "private entry", "overview", height=760)
+    c = Canvas("guest-entry", "Loom private control center", "", "private entry", "overview")
     c.parts.clear()
+    c.body_start = None
     compound, transform = logo_geometry()
-    c.add('<rect width="1586" height="760" fill="#FCFDFC"/>')
+    c.add(f'<rect width="1586" height="{c.height}" fill="{PAGE_BG}"/>')
     c.add('<rect width="1586" height="58" fill="#FFFFFF"/>')
     c.line(0, 57, 1586, 57)
     c.add(f'<svg x="18" y="8" width="39" height="39" viewBox="127 112 1000 1000"><g transform="{transform}"><path d="{compound}" fill="#252927" fill-rule="evenodd" clip-rule="evenodd"/></g></svg>')
     c.txt(65, 36, "LOOM", "section")
-    c.txt(1546, 35, "PRIVATE SITE", "eyebrow muted", "end")
-    c.icon("icon-lock", 353, 143, 32)
-    c.txt(353, 224, "Private site reached", "title")
-    c.txt(353, 257, "https://control.loom/", "body mono muted")
-    c.txt(353, 302, "Install your admin certificate to open the control center.", "body")
-    c.line(353, 337, 1233, 337)
-    c.txt(353, 384, "1", "section muted")
-    c.txt(392, 383, "Receive the admin package", "section")
-    c.txt(392, 414, "Control creates admin.p12 and a separate password file.", "body muted")
-    c.txt(392, 441, "Retrieve them through the protected operator channel.", "body muted")
-    c.txt(353, 497, "2", "section muted")
-    c.txt(392, 496, "Import the certificate into your browser", "section")
-    c.txt(392, 528, "Select the admin certificate when prompted, then reload this private address.", "body muted")
-    flow_actions(c, 580, "Reload with certificate", secondary="", primary_w=238)
-    c.txt(353, 686, "Device lists and management data are available only after admin authentication.", "small muted")
+    c.txt(1546, 35, "Private site", "small muted", "end")
+    c.txt(FLOW_X, 129, "Private site reached", "title")
+    c.txt(FLOW_X, 158, "https://control.loom/", "body mono muted")
+    c.txt(FLOW_X, 189, "Install your administrator certificate to open the control center.", "body")
+    workspace_surface(c, FLOW_X, 216, FLOW_EDGE - FLOW_X, 276)
+    workspace_section(c, FLOW_X, 216, FLOW_EDGE - FLOW_X, "Administrator access", "icon-lock", first=True)
+    c.txt(FLOW_LEFT, 287, "1", "body muted")
+    c.txt(FLOW_LEFT + 30, 287, "Retrieve the administrator package", "section")
+    c.txt(FLOW_LEFT + 30, 313, "Retrieve admin.p12 and its separate password file through the protected operator channel.", "small muted")
+    c.line(FLOW_X, 337, FLOW_EDGE, 337, kind="section-rule")
+    c.txt(FLOW_LEFT, 368, "2", "body muted")
+    c.txt(FLOW_LEFT + 30, 368, "Import the certificate into your browser", "section")
+    c.txt(FLOW_LEFT + 30, 394, "Reload this private address and select the administrator certificate when prompted.", "small muted")
+    flow_actions(c, 418, "Reload with certificate", secondary="", primary_w=238, in_surface=True, padding=16,
+                 meta="Administrator authentication is required to view management data.")
+    c.fit_height(540)
     return c
+
+
+def access_grant_change(c: Canvas, y: int, *, draft: bool = False) -> int:
+    prior, updated = ACCESS_GRANT_CHANGE
+    service = POLICY_FIXTURES[updated]["service"]
+    status = f"{service} · unsaved" if draft else service
+    flow_section(c, y, "Grant change", "icon-path", status, tone="amber" if draft else "muted")
+    for x, label, policy, description in (
+        (FLOW_LEFT, "Currently granted" if draft else "Previously granted", prior, "Fixed exit via internet-exit"),
+        (821, "Grant after save" if draft else "Granted on control-a", updated, "Direct only"),
+    ):
+        c.txt(x, y + 70, label, "small muted")
+        c.txt(x, y + 98, policy, "section mono")
+        c.txt(x, y + 122, description, "small muted")
+    c.add(f'<path d="M635 {y + 92}H785" class="selected"/>')
+    return y + 148
 
 
 def operations() -> Canvas:
     device = ACCESS_EDIT_DEVICE
-    c = flow_canvas("operations", "Device access saved", "demo-forward-c · saved on control-a; device application is still unknown.", "devices / demo-forward-c / save result", height=1040)
-    c.add(f'<g data-ui="access-result" data-device="{device}" data-policy="demo-direct-policy" data-state="accepted">')
-    c.circle(360, 215, 6, "#248F64")
-    c.txt(360, 219, "✓", "micro white", "middle")
-    c.txt(378, 220, "Saved on control-a", "body green")
-    c.txt(1233, 220, "Applied on device · unknown", "body amber", "end")
-    c.line(353, 251, 1233, 251)
-    c.txt(353, 287, "media · selected policy changed", "section")
-    c.txt(353, 325, "Previous shared policy", "small muted")
-    c.txt(845, 325, "Selected existing policy", "small muted")
-    c.txt(353, 358, "demo-policy", "section mono")
-    c.txt(845, 358, "demo-direct-policy", "section mono")
-    c.add('<path d="M670 351H797" class="selected"/>')
-    c.txt(353, 388, "Direct or routes through Loom", "small muted")
-    c.txt(845, 388, "Direct only", "small muted")
-    c.txt(353, 427, "Both policies keep their rules. Only relay-west's selection for media changed.", "small muted")
-    c.line(353, 459, 1233, 459)
-    c.txt(353, 494, "Save and application results", "section")
+    _, policy = ACCESS_GRANT_CHANGE
+    c = flow_canvas("operations", "Device access saved", device,
+                    f"devices / {device} / save result")
+    c.role = "group"
+    c.add(f'<g data-ui="access-result" data-device="{device}" data-policy="{policy}" data-state="accepted">')
+    flow_section(c, FLOW_TOP, "Save status", "icon-signed")
+    c.line(793, 226, 793, 314, kind="panel-column")
+    c.txt(FLOW_LEFT, 255, "Local acceptance", "small muted")
+    c.txt(FLOW_LEFT, 285, "Saved on control-a", "section green")
+    c.txt(821, 255, "Device application", "small muted")
+    c.txt(821, 285, "Unknown", "section amber")
+
+    readbacks = access_grant_change(c, 314)
+    flow_section(c, readbacks, "Save and application readback", "icon-events")
+    for x, label in ((FLOW_LEFT, "Readback"), (619, "Evidence"), (FLOW_RIGHT, "Result")):
+        c.txt(x, readbacks + 68, label, "column-label muted", "end" if x == FLOW_RIGHT else "start")
+    top = readbacks + 84
     for index, (key, label, detail, result, tone) in enumerate((
-        ("policy", "Selected policy", "direct-access · already saved and reusable", "Existing", "muted"),
-        ("authorization", "Device access", "relay-west selects direct-access · service media", "Saved", "green"),
-        ("replication", "Other controls", "No confirmation of these changes yet", "Unknown", "amber"),
-        ("configuration", "Device configuration", "No matching report of the saved configuration", "Unknown", "amber"),
-        ("runtime", "Runtime", "No fresh runtime report for this configuration", "Unknown", "amber"),
-        ("business", "media availability", "No business result for this policy selection", "Unknown", "amber"),
+        ("policy", "Granted policy", f"{policy} · reusable shared policy", "Existing", "muted"),
+        ("authorization", "Device authorization", "Grant accepted by control-a", "Saved", "green"),
+        ("replication", "Other controls", "No peer confirmation yet", "Unknown", "amber"),
+        ("configuration", "Device configuration", "No report matches the saved configuration", "Unknown", "amber"),
+        ("runtime", "Runtime", "No fresh report for this configuration", "Unknown", "amber"),
+        ("business", "media availability", "No business result for this grant", "Unknown", "amber"),
     )):
-        y = 539 + index * 61
+        y = top + index * 48
         c.add(f'<g data-ui="save-readback" data-field="{key}" data-result="{result.lower()}">')
-        c.txt(353, y, label, "body")
-        c.txt(619, y, detail, "small muted")
-        c.txt(1233, y, result, "small " + tone, "end")
-        c.line(353, y + 23, 1233, y + 23)
+        c.line(FLOW_X, y, FLOW_EDGE, y, kind="table-rule")
+        c.txt(FLOW_LEFT, y + 29, label, "body")
+        c.txt(619, y + 29, detail, "small muted")
+        c.txt(FLOW_RIGHT, y + 29, result, "small " + tone, "end")
         c.add('</g>')
-    c.txt(353, 910, "The policy selection is saved. Device and business reports must confirm their own results.", "small muted")
     c.add(f'<g data-ui="navigation" data-route="/devices/{device}">')
-    flow_actions(c, 945, "Back to device", secondary="")
+    actions_y = top + 6 * 48
+    flow_actions(c, actions_y, "Back to device", secondary="", in_surface=True,
+                 href="02-nodes-detail.svg#detail-access")
     c.add('</g></g>')
+    flow_surface(c, actions_y + 88)
     return c
 
 
+POLICY_CONTROL_X = 620
+POLICY_NODE_PICKER_WIDTH = 704
+
+
+def node_menu_trigger(c: Canvas, y: int, height: int) -> None:
+    right = POLICY_CONTROL_X + POLICY_NODE_PICKER_WIDTH
+    for expanded, action, target in (
+        (True, "close", "entry-nodes-collapsed"),
+        (False, "open", "entry-nodes-expanded"),
+    ):
+        c.add(f'<a id="entry-nodes-{action}" href="#{target}" aria-label="{action.capitalize()} eligible nodes" '
+              f'aria-controls="entry-node-options" aria-expanded="{str(expanded).lower()}">')
+        c.rect(right - 44, y + 1, 43, height - 2, "transparent", "none", 4)
+        if expanded:
+            c.add(f'<g transform="rotate(180 {right - 16} {y + 23})">')
+        c.icon("icon-chevron", right - 24, y + 15)
+        if expanded:
+            c.add('</g>')
+        c.add('</a>')
+
+
+def entry_node_options(c: Canvas, y: int, nodes: tuple[str, ...]) -> None:
+    x, width = POLICY_CONTROL_X, POLICY_NODE_PICKER_WIDTH
+    options = (("demo-control-a", "control + forward"), ("demo-egress-e", "internet_egress"))
+    c.add('<g id="entry-nodes-expanded" display="none"/><g id="entry-nodes-collapsed" display="none"/>')
+    c.add("""<style>
+    #entry-nodes-open { display:none; }
+    svg:has(#entry-nodes-collapsed:target) #entry-nodes-open { display:inline; }
+    svg:has(#entry-nodes-collapsed:target) #entry-nodes-close,
+    svg:has(#entry-nodes-collapsed:target) #entry-node-options { display:none; }
+    #entry-node-options > rect:first-child { filter:drop-shadow(0 6px 10px #172d2524); }
+    </style>""")
+    c.add('<g id="entry-node-options" data-ui="policy-node-options" role="listbox" aria-label="Entry node" '
+          'aria-multiselectable="true" data-close-on-select="false">')
+    c.rect(x, y, width, 32 + len(options) * TABLE_ROW_HEIGHT, "#FFFFFF", "#CAD5CE", 5)
+    c.txt(x + 16, y + 21, "Eligible nodes", "column-label muted")
+    c.txt(x + width - 16, y + 21, f"{len(nodes)} selected · select one or more", "small muted", "end")
+    for index, (node, description) in enumerate(options):
+        row_y = y + 32 + index * TABLE_ROW_HEIGHT
+        selected = node in nodes
+        c.add(f'<g data-ui="policy-node-option" role="option" data-value="{node}" aria-selected="{str(selected).lower()}">')
+        if selected:
+            c.rect(x + 8, row_y, width - 16, TABLE_ROW_HEIGHT - 2, "#F0F7F3", "none", 3)
+        c.rect(x + 16, row_y + 9, 17, 17, "#248F64" if selected else "#FFFFFF", "#248F64" if selected else "#BCC8C0", 3)
+        if selected:
+            c.txt(x + 25, row_y + 22, "✓", "small white", "middle")
+        c.txt(x + 44, row_y + 23, node, "body")
+        c.txt(x + width - 16, row_y + 23, description, "small muted", "end")
+        c.add('</g>')
+    c.add('</g>')
+
+
 def policy_range(c: Canvas, y: int, label: str, field: str, *, mode: str = "any",
-                 nodes: tuple[str, ...] = (), picker_options: tuple[tuple[str, str], ...] = ()) -> int:
+                 nodes: tuple[str, ...] = (), preview_menu: bool = False) -> tuple[int, int | None]:
+    x, width = POLICY_CONTROL_X, POLICY_NODE_PICKER_WIDTH
+    menu_y = None
     c.add(f'<g data-ui="policy-range" data-field="{field}" data-mode="{mode}" data-options="any only none">')
-    c.txt(372, y + 25, label, "body")
+    c.txt(WORKSPACE_LEFT, y + 22, label, "body")
     c.add(f'<g data-ui="policy-range-mode" role="radiogroup" aria-label="{escape(label)}">')
-    for x, value, title in ((740, "any", "Unrestricted"), (946, "only", "Selected nodes"), (1170, "none", "None")):
+    for offset, value, title in ((8, "any", "Unrestricted"), (158, "only", "Selected nodes"), (330, "none", "None")):
+        center = x + offset
         selected = mode == value
         c.add(f'<g role="radio" data-value="{value}" aria-checked="{str(selected).lower()}">')
-        c.circle(x, y + 20, 8, "#FFFFFF", "#248F64" if selected else "#BCC8C0")
+        c.circle(center, y + 17, 8, "#FFFFFF", "#248F64" if selected else "#BCC8C0")
         if selected:
-            c.circle(x, y + 20, 4, "#248F64")
-        c.txt(x + 21, y + 25, title, "body green" if selected else "body")
+            c.circle(center, y + 17, 4, "#248F64")
+        c.txt(center + 20, y + 22, title, "body green" if selected else "body")
         c.add('</g>')
     c.add('</g>')
     if mode == "only":
-        top = y + 41
-        c.add(f'<g data-ui="policy-node-picker" aria-expanded="{str(bool(picker_options)).lower()}">')
-        top += tag_selector(c, 732, top, 806, tuple((node, node) for node in nodes), field=field, placeholder="Search nodes…")
-        if picker_options:
-            top += 6
-            c.add(f'<g data-ui="policy-node-options" role="listbox" aria-label="{escape(label)}" aria-multiselectable="true" data-close-on-select="false">')
-            c.rect(732, top, 806, 34 + len(picker_options) * 42, "#FFFFFF", "#D8E0DA", 5)
-            c.txt(763, top + 22, "ELIGIBLE NODES", "eyebrow muted")
-            c.txt(1518, top + 22, f"{len(nodes)} selected · select one or more", "small muted", "end")
-            for index, (node, description) in enumerate(picker_options):
-                row_y = top + 34 + index * 42
-                selected = node in nodes
-                c.add(f'<g data-ui="policy-node-option" role="option" data-value="{node}" aria-selected="{str(selected).lower()}">')
-                if selected:
-                    c.rect(750, row_y, 778, 40, "#F0F7F3", "none", 3)
-                c.rect(764, row_y + 11, 17, 17, "#248F64" if selected else "#FFFFFF", "#248F64" if selected else "#BCC8C0", 3)
-                if selected:
-                    c.txt(773, row_y + 24, "✓", "small white", "middle")
-                c.txt(793, row_y + 25, node, "body")
-                c.txt(1518, row_y + 25, description, "small muted", "end")
-                c.add('</g>')
-            top += 34 + len(picker_options) * 42
-            c.add('</g>')
+        field_y = y + 35
+        c.add('<g data-ui="policy-node-picker">')
+        height = tag_selector(c, x, field_y, width, tuple((node, node) for node in nodes), field=field,
+                              placeholder="Search nodes…", chevron=not preview_menu)
+        field_end = field_y + height
+        if preview_menu:
+            node_menu_trigger(c, field_y, height)
+            menu_y = field_end + 8
         c.add('</g>')
-        c.txt(732, top + 25, "Select at least one node. Selection order does not define a route.", "small muted")
-        bottom = top + 25
+        bottom = field_end + 22
+        c.txt(x, bottom, "Select at least one node. Selection order does not define a route.", "small muted")
     else:
         hint = "All current and future eligible nodes." if mode == "any" else (
             "No intermediate nodes; a one-hop path may still be allowed." if field == "forwarding-nodes"
             else "No managed paths." if field == "data-entries" else "No managed internet exits.")
-        c.txt(732, y + 53, hint, "small muted")
-        bottom = y + 53
+        bottom = y + 44
+        c.txt(x, bottom, hint, "small muted")
     c.add('</g>')
-    return bottom + 26
+    return bottom + 17, menu_y
 
 
-def policies(*, lan: bool = False, new: bool = False) -> Canvas:
-    policy = "demo-private-access" if new else "demo-lan-policy" if lan else "demo-policy"
-    service = "demo-private" if new else POLICY_FIXTURES[policy]["service"]
+def policies(*, lan: bool = False, new_for: str = "") -> Canvas:
+    new = bool(new_for)
+    if new:
+        policy, name = {
+            "demo-private": ("demo-private-access", "Private access"),
+            "demo-video": ("demo-media-policy", "Media via managed exit"),
+            "demo-office": ("demo-office-policy", "Office access"),
+        }[new_for]
+        service = new_for
+        lan = service == "demo-office"
+    else:
+        policy, name = ("demo-lan-policy", "Office LAN access") if lan else ("demo-policy", "Media access")
+        service = POLICY_FIXTURES[policy]["service"]
+    managed = not lan and service == "demo-video"
+    target = SERVICE_FIXTURES[service]["target"]
     c = Canvas("policies-new" if new else "policies-lan" if lan else "policies", "Access policies",
-               "Choose how a service may be accessed. Devices select a policy to receive access.",
-               "access configuration", "policies", height=1500, show_status=False)
+               "Define how devices with a policy may reach its service.",
+               "access configuration", "policies", show_status=False, heading_baselines=WORKSPACE_HEADING)
     intent_tabs(c, "Policies")
-    c.add('<a href="06-policies-new.svg" data-ui="new-policy">')
-    c.button(1382, 106, 180, "+ New policy", True)
-    c.add('</a>')
-    surfaces = len(c.parts)
-    workspace_surface(c, 24, 250, 300, 606, sidebar=True)
-    catalog_rail(c, 278, "Policies", "Search policy or service", (
-        ("demo-policy", "media · allow", "Direct or internet-exit · 1 device"),
-        ("demo-direct-policy", "media · allow", "Direct only · no devices"),
-        ("demo-lan-policy", "office-network · allow", "Fixed gateway · no devices"),
-    ), selected="new-draft" if new else policy, service_filter=True)
-    c.txt(44, 744, "Each device selects one policy", "small muted")
-    c.txt(44, 766, "per service. Shared edits affect", "small muted")
-    c.txt(44, 788, "every device using the policy.", "small muted")
-    flow_link(c, 44, 826, "Assign from device details →", "/devices/demo-forward-c", href="02-nodes-detail.svg#detail-access")
-    left, right, width = 372, 1538, 1166
+    if not new:
+        href = "06-policies-new.svg#new-policy-office" if lan else "06-policies-new.svg"
+        c.add(f'<a href="{href}" data-ui="new-policy">')
+        c.button(1438, 114, 124, "+ New policy", True, height=40)
+        c.add('</a>')
+    catalog_rail(c, "Policy directory", "Policy or service", (
+        ("demo-policy", "Media traffic", "Fixed exit, 1 device"),
+        ("demo-direct-policy", "Media traffic", "Direct, no devices"),
+        ("demo-lan-policy", "Office network", "Fixed gateway, no devices"),
+    ), selected="" if new else policy, service_filter=True,
+        footer=("Assign from device details", "/devices/demo-forward-c", "02-nodes-detail.svg#detail-access"))
+
+    left, right = WORKSPACE_LEFT, WORKSPACE_RIGHT
+    width = right - left
+    surface = len(c.parts)
     c.add(f'<g data-ui="policy-editor" data-policy="{policy}" data-service="{service}" data-state="{"new-draft" if new else "shared-edit"}">')
-    c.txt(left, 278, "New policy" if new else "Office LAN access" if lan else "Media access", "section")
-    c.txt(right, 278, "New draft" if new else "Policy ID · " + policy, "small mono muted", "end")
-    c.line(left, 306, right, 306)
-    c.txt(left, 347, "Service", "body")
+    intent_section(c, INTENT_TOP, "New policy" if new else name, "icon-signed",
+                   "Unsaved draft" if new else "", tone="amber")
+    if not new:
+        c.txt(right, INTENT_TOP + 27, "Policy ID   " + policy, "small mono muted", "end", literal=True)
+        c.txt(left, 315, "Display name", "column-label")
+        flow_input(c, left, 327, 400, name)
+
+    second_column = 824
+    service_x = left if new else second_column
     c.add(f'<g data-ui="policy-service" data-service="{service}" aria-readonly="{str(not new).lower()}">')
+    c.txt(service_x, 315, "Service", "column-label")
     if new:
-        flow_input(c, 732, 322, 806, service, dropdown=True)
+        flow_input(c, left, 327, 400, service, dropdown=True)
+        c.txt(second_column, 315, "LAN mapping" if lan else "Traffic range", "column-label muted")
     else:
-        c.txt(732, 347, service, "body")
-        flow_link(c, right, 347, "View service →", f"/services?service={service}", anchor="end", href="05-services-lan.svg" if lan else "05-services.svg")
-    c.txt(left, 384, SERVICE_FIXTURES[service]["target"], "small mono muted")
+        c.txt(service_x, 342, service, "body")
+        flow_link(c, right, 315, "View service", f"/services?service={service}", anchor="end", href="05-services-lan.svg" if lan else "05-services.svg")
+    c.txt(second_column, 354 if new else 364, target, "body mono muted" if new else "small mono muted")
     c.add('</g>')
-    c.txt(left, 425, "Policy ID" if new else "Display name", "body")
+
     if new:
-        flow_input(c, left, 440, 350, policy)
-        c.txt(744, 425, "Display name", "body")
-        flow_input(c, 744, 440, 794, "Private access")
-    else:
-        flow_input(c, left, 440, width, "Office LAN access" if lan else "Media access")
-    c.line(left, 511, right, 511)
-    c.txt(left, 550, "Access to this service", "section")
+        c.txt(left, 388, "Policy ID", "column-label")
+        flow_input(c, left, 400, 400, policy)
+        c.txt(second_column, 388, "Display name", "column-label")
+        flow_input(c, second_column, 400, 400, name)
+
+    y = 464 if new else 391
+    intent_section(c, y, "LAN destination" if lan else "Internet exit",
+                   "icon-topology" if lan else "icon-path")
     c.add('<g data-ui="policy-effect" data-value="allow" aria-readonly="true">')
-    c.txt(right, 550, "Allowed", "body green", "end")
+    c.txt(right, y + 27, "Access allowed", "small green", "end")
     c.add('</g>')
-    c.txt(left, 582, "This policy defines allowed access. Remove its authorization to withdraw access.", "small muted")
     if lan:
         c.add('<g data-ui="fixed-lan-gateway" data-node="demo-forward-c" aria-readonly="true">')
-        c.txt(left, 635, "Destination gateway", "body")
-        c.txt(732, 635, "demo-forward-c · fixed by office-network", "body mono")
+        c.txt(left, y + 65, "Virtual prefix", "small muted")
+        c.txt(left, y + 88, "198.51.100.0/24", "section mono")
+        c.txt(second_column, y + 65, "Fixed gateway", "small muted")
+        c.txt(second_column, y + 88, "demo-forward-c", "body mono")
+        flow_link(c, right, y + 88, "View address mapping", "/services?service=demo-office", anchor="end", href="05-services-lan.svg")
         c.add('</g>')
+        y += 111
     else:
-        c.add('<g data-ui="allow-direct" aria-checked="true">')
-        c.rect(left, 617, 18, 18, "#248F64", "#248F64", 3)
-        c.txt(left + 9, 631, "✓", "small white", "middle")
-        c.txt(left + 29, 631, "Allow Direct", "body")
-        c.txt(732, 631, "Device connects to the destination itself", "body muted")
+        c.add('<g data-ui="exit-mode" role="radiogroup" aria-label="Internet exit">')
+        choices = ((left, "direct", "Direct from device"), (left + 192, "managed", "Managed exit"))
+        if not managed:
+            choices += ((left + 354, "auto", "Auto"),)
+        for x, mode, label in choices:
+            selected = mode == ("managed" if managed else "direct")
+            c.add(f'<g role="radio" data-value="{mode}" aria-checked="{str(selected).lower()}" aria-disabled="false">')
+            c.circle(x + 8, y + 66, 8, "#FFFFFF", ACTION_GREEN if selected else "#BCC8C0")
+            if selected:
+                c.circle(x + 8, y + 66, 4, ACTION_GREEN)
+            c.txt(x + 28, y + 71, label, "body green" if selected else "body")
+            c.add('</g>')
         c.add('</g>')
-    c.txt(left, 687, "Paths through Loom", "section")
-    c.txt(right, 687, "" if lan else "To require a managed exit, turn off Direct.", "small muted", "end")
-    y = policy_range(c, 712, "Entry · first managed node", "data-entries", mode="only" if lan else "any",
-                     nodes=("demo-control-a",) if lan else (),
-                     picker_options=(("demo-control-a", "control + forward"),
-                                     ("demo-egress-e", "internet_egress")) if lan else ())
-    y = policy_range(c, y + 12, "Intermediate forwarding nodes", "forwarding-nodes")
-    if not lan:
-        y = policy_range(c, y + 12, "Internet exit · final managed node", "internet-exits", mode="any" if new else "only",
-                         nodes=() if new else ("demo-egress-e",))
-    else:
-        c.txt(left, y + 6, "Final destination", "body")
-        c.txt(732, y + 6, "Fixed LAN gateway · relay-west", "body muted")
-        y += 45
-    c.add('<g data-ui="advanced-policy-rules" aria-expanded="false">')
-    c.line(left, y + 6, right, y + 6)
-    c.txt(left, y + 43, "› Advanced restrictions", "body")
-    c.txt(right, y + 43, "No additional node limit" if lan else "No additional node limit · no local egress devices", "small muted", "end")
-    c.add('</g>')
-    y += 78
-    c.line(left, y, right, y)
-    c.txt(left, y + 36, "Access summary · draft" if lan or new else "Access summary", "section")
+        if managed:
+            c.add('<g data-ui="policy-range" data-field="internet-exits" data-mode="only">')
+            c.txt(left, y + 117, "Fixed managed exit", "column-label")
+            tag_selector(c, POLICY_CONTROL_X, y + 91, 560, (("demo-egress-e", "demo-egress-e"),),
+                         field="internet-exits", placeholder="Select an exit", multiple=False)
+            c.add('</g>')
+            c.txt(right, y + 71, "This traffic range requires one fixed exit.", "small muted", "end")
+            y += 152
+        else:
+            c.txt(right, y + 71, "Auto is available for this single endpoint.", "small muted", "end")
+            y += 95
+
+    entry_menu_y = None
+    entry_nodes = ("demo-control-a",) if lan and not new else ()
+    if lan or managed:
+        intent_section(c, y, "Paths through Loom", "icon-path")
+        y, entry_menu_y = policy_range(c, y + 45, "Entry node", "data-entries",
+                                       mode="only" if entry_nodes else "any", nodes=entry_nodes,
+                                       preview_menu=bool(entry_nodes))
+        c.line(left, y, right, y)
+        y, _ = policy_range(c, y + 8, "Relay nodes", "forwarding-nodes")
+        c.add('<g data-ui="advanced-policy-rules" aria-expanded="false">')
+        c.line(WORKSPACE_MAIN_X, y, WORKSPACE_RIGHT_EDGE, y, kind="section-rule")
+        c.txt(left, y + 27, "› Advanced restrictions", "body")
+        c.txt(right, y + 27, "No additional node limit", "small muted", "end")
+        c.add('</g>')
+        y += 44
+
+    intent_section(c, y, "Rule preview", "icon-signed", "Draft" if new or lan else "")
     if lan:
-        c.txt(left, y + 72, "Entry control-a → transit unrestricted → fixed LAN gateway relay-west", "body mono")
-        c.txt(left, y + 103, "Only the entry restriction is an unsaved change. The LAN destination stays 198.51.100.0/24.", "small muted")
-    elif new:
-        c.txt(left, y + 72, "Direct, or any eligible entry → transit → internet exit → private.example", "body mono")
-        c.txt(left, y + 103, "No path restrictions. Creating the policy does not assign it to any device.", "small muted")
+        entry = "Eligible entry" if new else "Entry control-a"
+        preview = entry + " → optional relay → fixed LAN gateway relay-west"
+    elif managed:
+        preview = "Eligible entry → optional relay → internet-exit"
     else:
-        c.txt(left, y + 72, "Direct, or eligible entry → transit → internet-exit → media.example", "body mono")
-        c.txt(left, y + 103, "Direct and one-hop managed routes are both allowed. Availability is shown in Live paths.", "small muted")
-    y += 140
+        preview = "Direct → private.example:443"
+    c.txt(left, y + 68, preview, "body mono")
     if new:
-        c.txt(left, y + 20, "After saving, select this policy when adding a device or editing its access.", "small muted")
-        flow_actions(c, y + 44, "Create policy", x=left, w=width, secondary="Cancel", meta="No device assignment", primary_w=180)
-        bottom = y + 150
+        c.txt(left, y + 93, "Assign this policy from a device or an invitation after saving.", "small muted")
+        flow_actions(c, y + 111, "Create policy", x=left, w=width, secondary="Cancel",
+                     meta="No device assignments", primary_w=180, padding=16)
+        bottom = y + 185
     else:
         c.add(f'<g data-ui="policy-assignments" data-policy="{policy}">')
-        c.txt(left, y + 20, "Shared change affects 0 devices · 0 active invitations" if lan else "Shared change affects 1 device · 0 active invitations", "small muted")
+        c.txt(left, y + 93, "Shared change affects 0 devices and 0 active invitations" if lan else
+              "Shared change affects 1 device and 0 active invitations", "small muted")
         if not lan:
-            flow_link(c, right, y + 20, "View android-phone →", "/devices/demo-phone-f", anchor="end")
+            flow_link(c, right, y + 93, "View android-phone", "/devices/demo-phone-f", anchor="end")
         c.add('</g>')
-        flow_actions(c, y + 44, "Save shared policy", x=left, w=width, secondary="Discard", meta="All references use these rules", primary_w=210)
-        c.txt(left, y + 146, "To change one device, assign another policy or save a copy.", "small muted")
-        flow_link(c, right, y + 146, "Copy policy →", f"/policies?copy={policy}", anchor="end")
-        c.line(left, y + 178, right, y + 178)
-        c.txt(left, y + 213, "Delete policy", "body red")
-        c.txt(left + 152, y + 213, "Withdraws its access. Devices do not switch to another policy.", "small muted")
-        bottom = y + 250
+        flow_actions(c, y + 111, "Save shared policy", x=left, w=width, secondary="Discard", primary_w=210, padding=16)
+        c.txt(left, y + 195, "Save a copy to assign these rules separately to a device.", "small muted")
+        flow_link(c, right, y + 195, "Copy policy", f"/policies?copy={policy}", anchor="end")
+        c.line(WORKSPACE_MAIN_X, y + 215, WORKSPACE_RIGHT_EDGE, y + 215, kind="section-rule")
+        c.txt(left, y + 245, "Delete policy", "body red")
+        c.txt(left + 136, y + 245, "Withdraws access granted by this policy.", "small muted")
+        bottom = y + 270
+    # Draw the menu above the completed form. Only the trigger contributes to its row height.
+    if entry_menu_y is not None:
+        entry_node_options(c, entry_menu_y, entry_nodes)
     c.add('</g>')
-    c.fit_height(bottom)
-    workspace_surface(c, 348, 250, 1214, c.height - 274, before=surfaces)
+    workspace_surface(c, WORKSPACE_MAIN_X, INTENT_TOP, WORKSPACE_MAIN_W, bottom - INTENT_TOP, before=surface)
+    c.fit_height(bottom + 24)
     return c
+
+
+def new_policy() -> Canvas:
+    drafts = {key: policies(new_for=service) for key, service in (
+        ("private", "demo-private"), ("media", "demo-video"), ("office", "demo-office"),
+    )}
+    canvas = drafts["media"]
+    height = max(draft.height for draft in drafts.values())
+    parts = [f'<rect width="1586" height="{height}" fill="{PAGE_BG}"/>']
+    rules = ['.new-policy-draft {display:none}', '#new-policy-draft-media {display:inline}',
+             'svg:has(.new-policy-target:target) #new-policy-draft-media {display:none}']
+    for key, draft in drafts.items():
+        parts.append(f'<g id="new-policy-{key}" class="new-policy-target"/>')
+        rules.append(f'svg:has(#new-policy-{key}:target) #new-policy-draft-{key} {{display:inline}}')
+        parts.extend((f'<g id="new-policy-draft-{key}" class="new-policy-draft">', *draft.layout_parts(), '</g>'))
+    parts.append('<style><![CDATA[' + "\n".join(rules) + ']]></style>')
+    canvas.parts = parts
+    canvas.body_start = None
+    canvas.height = height
+    return canvas
 
 
 def device_access_edit() -> Canvas:
     device = ACCESS_EDIT_DEVICE
-    c = flow_canvas("device-access-edit", "Edit access policies", "demo-forward-c · choose the policies this device uses.", "devices / demo-forward-c / access", height=936)
-    c.add(f'<g data-ui="access-edit" data-device="{device}" data-state="draft" data-source-policy="demo-policy" data-policy="demo-direct-policy">')
-    c.txt(353, 218, "Linux / amd64 · access + forward", "small muted")
-    c.txt(1233, 218, "Unsaved changes", "small amber", "end")
-    end = policy_picker(c, 270, ("demo-direct-policy",), device=device)
-    c.line(353, end + 20, 1233, end + 20)
-    c.txt(353, end + 56, "Change for media", "section")
-    c.txt(353, end + 93, "media-access → direct-access", "body mono")
-    c.txt(353, end + 124, "Replaces the selected policy for this service. Both shared policies keep their existing rules.", "small muted")
+    prior, policy = ACCESS_GRANT_CHANGE
+    c = flow_canvas("device-access-edit", "Edit access policies", f"{device} · Linux / amd64 · access + forward",
+                    f"devices / {device} / access")
+    c.role = "group"
+    c.add(f'<g data-ui="access-edit" data-device="{device}" data-state="draft" data-source-policy="{prior}" data-policy="{policy}">')
+    end = policy_picker(c, FLOW_TOP, (policy,), device=device, band=True)
+    actions_y = access_grant_change(c, end, draft=True)
     c.add(f'<g data-ui="submit-access" data-device="{device}" data-submit-scope="policy-ids" data-next-route="/devices/{device}/access/result">')
-    flow_actions(c, end + 163, "Save device access", meta="1 policy · 1 service")
+    flow_actions(c, actions_y, "Save device access", meta="1 policy · 1 service", in_surface=True,
+                 href="02-nodes-access-result.svg")
     c.add('</g></g>')
-    c.fit_height(end + 257)
+    flow_surface(c, actions_y + 88)
     return c
+
+
+DETAIL_RAIL_WIDTH = 270
+DETAIL_TOP = 186
+DETAIL_X = 24 + DETAIL_RAIL_WIDTH + 24
+DETAIL_EDGE = 1562
+DETAIL_LEFT, DETAIL_RIGHT = DETAIL_X + 24, DETAIL_EDGE - 24
+DETAIL_HEADER_END = DETAIL_TOP + 48
 
 
 def device_detail_frame(device: str, name: str, subtitle: str, sections: tuple, *, context: str = "", joined: bool = True) -> Canvas:
@@ -2754,6 +3080,12 @@ def device_detail_frame(device: str, name: str, subtitle: str, sections: tuple, 
     c = Canvas("device-detail", name, subtitle, "devices / detail", "nodes",
                height=1040, show_status=False)
     c.role = "group"
+    flow_link(c, 24, 80, "← All devices", "/devices", href="02-nodes.svg")
+    if joined:
+        flow_link(c, DETAIL_EDGE, 110, "View in topology", f"/topology?device={device}", anchor="end")
+    else:
+        c.txt(DETAIL_EDGE, 110, "Pending join · not authorized", "small muted", "end")
+    c.body_start = len(c.parts)
     # Same-file fragment links switch presentation only; no script or new state.
     css = [
         f"{scope}.detail-panel {{ display:none; }} #{prefix}panel-overview {{ display:inline; }}",
@@ -2782,27 +3114,44 @@ def device_detail_frame(device: str, name: str, subtitle: str, sections: tuple, 
         classes = target_class + (" " + target_class + "-" + context if context else "")
         c.add(f'<g id="{prefix}{key}" class="{classes}"/>')
     c.add(f'<g data-ui="device-detail" data-device="{device}" data-route="/devices/{device}">')
-    c.txt(24, 228, "Device sections", "section")
     c.add('<g data-ui="device-section-navigation" role="navigation" aria-label="Device sections">')
+    top = DETAIL_TOP + 60
+    row_height = 70
+    workspace_surface(c, 24, DETAIL_TOP, DETAIL_RAIL_WIDTH, top - DETAIL_TOP + len(sections) * row_height + 8, sidebar=True)
+    c.txt(44, DETAIL_TOP + 31, "Device sections", "section")
+    c.line(24, DETAIL_HEADER_END, 24 + DETAIL_RAIL_WIDTH, DETAIL_HEADER_END, kind="panel-header")
     for index, (key, label, description) in enumerate(sections):
-        y = 254 + index * 94
+        y = top + index * row_height
         c.add(f'<a id="{prefix}nav-{key}" class="detail-nav" href="#{prefix}{key}" data-ui="device-section-link" data-section="{key}" aria-label="{escape(label)}" aria-controls="{prefix}panel-{key}">')
-        c.add(f'<rect class="detail-nav-bg" x="24" y="{y}" width="336" height="80" rx="4" stroke="none"/>')
-        c.add(f'<rect class="detail-nav-mark" x="24" y="{y + 10}" width="3" height="60"/>')
-        c.txt(42, y + 31, label, "body detail-nav-label")
-        c.txt(42, y + 58, description, "small muted")
-        c.txt(343, y + 31, "›", "body muted", "end")
+        c.add(f'<rect class="detail-nav-bg" x="36" y="{y}" width="{DETAIL_RAIL_WIDTH - 24}" height="62" rx="5" stroke="none"/>')
+        c.add(f'<rect class="detail-nav-mark" x="36" y="{y + 10}" width="3" height="42"/>')
+        c.txt(52, y + 24, label, "body detail-nav-label")
+        c.txt(52, y + 45, description, "small muted")
+        c.txt(24 + DETAIL_RAIL_WIDTH - 24, y + 24, "›", "body muted", "end")
         c.add('</a>')
     c.add('</g>')
-    bottom = 254 + len(sections) * 94 + 28
-    c.line(24, bottom, 360, bottom)
-    if joined:
-        flow_link(c, 24, bottom + 36, "View in topology →", f"/topology?device={device}")
-    else:
-        c.txt(24, bottom + 36, "Pending join · not authorized", "small muted")
-    flow_link(c, 24, bottom + 71, "← All devices", "/devices", href="02-nodes.svg")
-    c.line(396, 208, 396, 1008)
     return c
+
+
+def device_detail_panel(c: Canvas, prefix: str, key: str, label: str, bottom: int) -> None:
+    c.add(f'<g id="{prefix}panel-{key}" class="detail-panel" data-ui="device-section" data-section="{key}" role="region" aria-label="{escape(label)}">')
+    workspace_surface(c, DETAIL_X, DETAIL_TOP, DETAIL_EDGE - DETAIL_X, bottom - DETAIL_TOP)
+    c.txt(DETAIL_LEFT, DETAIL_TOP + 31, label, "section")
+
+
+def device_detail_subsection(c: Canvas, y: int, label: str, icon: str, note: str = "", *, tone: str = "muted") -> None:
+    workspace_section(c, DETAIL_X, y, DETAIL_EDGE - DETAIL_X, label, icon, note, tone=tone)
+
+
+def device_detail_metrics(c: Canvas, y: int, metrics: tuple[tuple[str, str, str], ...]) -> None:
+    width = (DETAIL_EDGE - DETAIL_X) // len(metrics)
+    for index, (label, value, tone) in enumerate(metrics):
+        edge = DETAIL_X + index * width
+        if index:
+            c.line(edge, y - 16, edge, y + 46, kind="panel-column")
+        x = edge + 24
+        c.txt(x, y, label, "small muted")
+        c.txt(x, y + 33, value, "metric " + tone)
 
 
 def current_device_detail() -> Canvas:
@@ -2814,132 +3163,119 @@ def current_device_detail() -> Canvas:
         ("identity", "Identity & actions", "Joining, execution and permissions"),
     )
     c = device_detail_frame(device, device, "Linux · amd64 · access + forward", sections)
-    left, right = 446, 1514
+    left, right = DETAIL_LEFT, DETAIL_RIGHT
 
-    def panel(key: str, label: str) -> None:
-        c.add(f'<g id="detail-panel-{key}" class="detail-panel" data-ui="device-section" data-section="{key}" role="region" aria-label="{escape(label)}">')
-        c.txt(left, 228, label, "section")
-
-    panel("overview", "Overview")
-    c.txt(right, 228, "Authorization saved on control-a", "small green", "end")
-    for x, label, value, tone in ((left, "Authorization", "Effective", "green"),
-                                  (806, "Configuration", "Unknown", "amber"),
-                                  (1166, "Runtime", "Unknown", "amber")):
-        c.txt(x, 278, label, "small muted")
-        c.txt(x, 312, value, "metric " + tone)
-    c.txt(left, 355, "Waiting for the device to report the saved configuration and its current runtime.", "small muted")
-    flow_link(c, right, 355, "View runtime report →", f"/devices/{device}/runtime", anchor="end")
-    c.line(left, 385, right, 385)
-    c.txt(left, 429, "Interface traffic", "section")
-    c.txt(right, 429, "Last 24 hours · observed counters", "small muted", "end")
+    device_detail_panel(c, "detail-", "overview", "Overview", 982)
+    c.txt(right, DETAIL_TOP + 31, "Authorization saved on control-a", "small green", "end")
+    device_detail_subsection(c, DETAIL_HEADER_END, "Device status", "icon-node")
+    device_detail_metrics(c, 305, (("Authorization", "Effective", "green"),
+                                   ("Configuration", "Unknown", "amber"),
+                                   ("Runtime", "Unknown", "amber")))
+    c.txt(left, 375, "Waiting for the device to report the saved configuration and its current runtime.", "small muted")
+    flow_link(c, right, 375, "View runtime report →", f"/devices/{device}/runtime", anchor="end")
+    device_detail_subsection(c, 397, "Interface traffic", "icon-path", "Last 24 hours · observed counters")
     rx = traffic_series(device=device, direction="rx")
     tx = traffic_series(device=device)
-    for x, label, value in ((left, "Observed RX", byte_size(traffic_total(rx))),
-                            (806, "Observed TX", byte_size(traffic_total(tx))),
-                            (1166, "Hours with deltas", "22 / 24")):
-        c.txt(x, 474, label, "small muted")
-        c.txt(x, 511, value, "metric")
-    c.rect(left, 550, 8, 8, "#8CCCB0", "none", 2)
-    c.txt(left + 16, 558, "RX", "tiny muted")
-    c.rect(left + 60, 550, 8, 8, "#5D89C5", "none", 2)
-    c.txt(left + 76, 558, "TX", "tiny muted")
-    c.txt(right, 558, "Dashed columns · unknown", "tiny muted", "end")
-    traffic_chart(c, left + 24, 604, 1044, 168, ((rx, "#8CCCB0"), (tx, "#5D89C5")))
-    c.txt(left, 831, "Invalid counter intervals are excluded. Historical traffic does not confirm the current runtime.", "small muted")
-    c.line(left, 865, right, 865)
-    c.txt(left, 900, "Latest access change", "body")
+    device_detail_metrics(c, 467, (("Observed RX", byte_size(traffic_total(rx)), "numeric"),
+                                   ("Observed TX", byte_size(traffic_total(tx)), "numeric"),
+                                   ("Hours with deltas", "22 / 24", "numeric")))
+    c.rect(left, 534, 8, 8, "#8CCCB0", "none", 2)
+    c.txt(left + 16, 542, "RX", "tiny muted")
+    c.rect(left + 60, 534, 8, 8, "#5D89C5", "none", 2)
+    c.txt(left + 76, 542, "TX", "tiny muted")
+    c.txt(right, 542, "Dashed columns · unknown", "tiny muted", "end")
+    traffic_chart(c, left + 24, 581, right - left - 24, 168, ((rx, "#8CCCB0"), (tx, "#5D89C5")))
+    c.txt(left, 805, "Invalid counter intervals are excluded. Historical traffic does not confirm the current runtime.", "small muted")
+    device_detail_subsection(c, 830, "Latest access change", "icon-events")
     c.add('<a href="#detail-access" data-ui="detail-shortcut" aria-label="View access policies">')
-    c.txt(right, 900, "View access policies →", "small green", "end")
+    c.txt(right, 857, "View access policies →", "small green", "end")
     c.add('</a>')
-    c.txt(left, 937, "media-access → direct-access · service media", "body mono")
-    c.txt(left, 971, "Policy selection saved. Configuration and business results are still unknown.", "small muted")
+    c.txt(left, 909, "media-access → direct-access · service media", "body mono")
+    c.txt(left, 944, "Access grants saved. Configuration and business results are still unknown.", "small muted")
     c.add('</g>')
 
-    panel("access", "Access policies")
+    device_detail_panel(c, "detail-", "access", "Access policies", 774)
     c.add(f'<g data-ui="navigation" data-route="/devices/{device}/access">')
-    c.button(1312, 204, 202, "Edit access policies", True)
+    c.button(right - 202, 193, 202, "Edit access policies", True, height=34)
     c.add('</g>')
-    c.txt(left, 275, "These policies control this device's own access to their services.", "small muted")
+    device_detail_subsection(c, DETAIL_HEADER_END, "Authorized policies", "icon-signed")
+    c.txt(left, 305, "The client chooses from these policies for each enabled service.", "small muted")
     c.add('<g data-ui="service-access" data-role="access" data-policy="demo-direct-policy" data-service="demo-video">')
-    for x, label in ((left, "POLICY"), (786, "SERVICE"), (1206, "BUSINESS")):
-        c.txt(x, 326, label, "eyebrow muted")
-    c.line(left, 345, right, 345, kind="table-rule")
-    c.txt(left, 382, "demo-direct-policy", "body mono")
-    c.txt(786, 382, "demo-video", "body mono")
-    c.txt(1206, 382, "unknown", "body amber")
-    c.txt(left, 414, "Direct only · existing shared policy", "small muted")
-    c.txt(786, 414, "media.example + .cdn.media.example", "small mono muted")
-    c.line(left, 442, right, 442, kind="table-rule")
-    flow_link(c, left, 479, "Change policy →", f"/devices/{device}/access")
-    flow_link(c, right, 479, "View shared policy →", "/policies/demo-direct-policy", anchor="end")
-    c.txt(left, 517, "The device selection is saved on control-a. Shared policy rules have not changed.", "small muted")
-    c.line(left, 552, right, 552)
-    c.txt(left, 595, "Current media path", "section")
-    c.txt(right, 595, "Service policy · media-access", "small muted", "end")
-    c.txt(left, 641, "Unknown · no current selected path", "body amber")
-    c.txt(left, 675, "Awaiting path and business results for the current configuration.", "small muted")
-    flow_link(c, left, 717, "View live paths →", f"/routing?device={device}&service=demo-video")
-    c.line(left, 752, right, 752)
-    flow_link(c, left, 794, "+ Assign another policy", f"/devices/{device}/access")
-    c.txt(left, 829, "Authorize available policies. Adding an option preserves the client’s current selection.", "small muted")
+    for x, label in ((left, "Policy"), (726, "Service"), (1214, "Business")):
+        c.txt(x, 346, label, "column-label muted")
+    c.line(DETAIL_X, 363, DETAIL_EDGE, 363, kind="table-rule")
+    c.txt(left, 400, "demo-direct-policy", "body mono")
+    c.txt(726, 400, "demo-video", "body mono")
+    c.txt(1214, 400, "unknown", "body amber")
+    c.txt(left, 430, "Direct only · existing shared policy", "small muted")
+    c.txt(726, 430, "media.example + .cdn.media.example", "small mono muted")
+    c.line(DETAIL_X, 451, DETAIL_EDGE, 451, kind="table-rule")
+    flow_link(c, left, 485, "Change policy →", f"/devices/{device}/access")
+    flow_link(c, right, 485, "View shared policy →", "/policies/demo-direct-policy", anchor="end")
+    c.txt(left, 521, "Access grants are saved on control-a. Shared policy rules have not changed.", "small muted")
+    flow_link(c, right, 521, "+ Assign another policy", f"/devices/{device}/access", anchor="end")
+    c.txt(left, 550, "Adding an option preserves the client’s current selection.", "small muted")
+    device_detail_subsection(c, 574, "Current media path", "icon-path", "Service · media")
+    c.txt(left, 654, "Unknown · no current selected path", "body amber")
+    c.txt(left, 688, "Awaiting path and business results for the current configuration.", "small muted")
+    flow_link(c, left, 731, "View live paths →", f"/routing?device={device}&service=demo-video")
     c.add('</g></g>')
 
-    panel("forwarding", "Forwarding & LAN")
-    c.txt(right, 228, "Role · forward", "small muted", "end")
+    device_detail_panel(c, "detail-", "forwarding", "Forwarding & LAN", 773)
+    c.txt(right, DETAIL_TOP + 31, "Role · forward", "small muted", "end")
     c.add('<g data-ui="forwarding" data-role="forward">')
-    c.txt(left, 275, "Resources and relay links", "body")
-    c.rows(left, 319, (205, 310, 400, 153), ("Type", "Resource / LinkID", "Evidence", "Result"), [
+    device_detail_subsection(c, DETAIL_HEADER_END, "Resources and relay links", "icon-topology")
+    c.rows(left, 310, (196, 330, 462, 208), ("Type", "Resource / LinkID", "Evidence", "Result"), [
         ("WG resource", "demo-wg-forward-c", "Current transport action", "available"),
         ("Relay link", "demo-link-c-cb", "No report for new spec", "unknown"),
-    ], 62, True)
-    c.txt(left, 497, "Each resource and link has its own observation; service access is checked separately.", "small muted")
-    c.line(left, 530, right, 530)
-    c.txt(left, 575, "LAN services provided", "section")
-    flow_link(c, right, 575, "+ Create LAN service", f"/devices/{device}/lan/new", anchor="end")
-    c.txt(left, 624, "demo-office", "body mono")
-    c.txt(right, 624, "Fixed gateway · this device", "small muted", "end")
+    ], 62, True, edges=(DETAIL_X, DETAIL_EDGE))
+    c.txt(left, 486, "Each resource and link has its own observation. Service access is checked separately.", "small muted")
+    device_detail_subsection(c, 510, "LAN services provided", "icon-service")
+    flow_link(c, right, 537, "+ Create LAN service", f"/devices/{device}/lan/new", anchor="end")
+    c.txt(left, 585, "demo-office", "body mono")
+    c.txt(right, 585, "Fixed gateway · this device", "small muted", "end")
     for x, label, value in ((left, "Reported local prefix", "192.0.2.0/24"),
-                            (806, "Virtual prefix", "198.51.100.0/24"),
-                            (1166, "Gateway node", device)):
-        c.txt(x, 673, label, "small muted")
-        c.txt(x, 708, value, "body mono")
-    c.txt(left, 753, "Other devices select a policy for this LAN service to access the network behind this gateway.", "small muted")
-    flow_link(c, left, 795, "Open office-network in Services →", "/services/demo-office")
+                            (756, "Virtual prefix", "198.51.100.0/24"),
+                            (1170, "Gateway node", device)):
+        c.txt(x, 629, label, "small muted")
+        c.txt(x, 661, value, "body mono")
+    c.txt(left, 702, "Other devices select a policy for this LAN service to access the network behind this gateway.", "small muted")
+    flow_link(c, left, 739, "Open office-network in Services →", "/services/demo-office")
     c.add('</g></g>')
 
-    panel("identity", "Identity & actions")
-    for y, label, value in ((282, "Device ID", device), (324, "Platform", "Linux · amd64")):
+    device_detail_panel(c, "detail-", "identity", "Identity & actions", 917)
+    device_detail_subsection(c, DETAIL_HEADER_END, "Device identity", "icon-node")
+    for y, label, value in ((308, "Device ID", device), (350, "Platform", "Linux · amd64")):
         c.txt(left, y, label, "small muted")
-        c.txt(746, y, value, "body mono" if y == 282 else "body")
-    c.txt(left, 367, "Roles", "small muted")
+        c.txt(690, y, value, "body mono" if label == "Device ID" else "body")
+    c.txt(left, 394, "Roles", "small muted")
     c.add('<g data-ui="device-roles">')
-    c.pill(746, 346, 99, "access", h=28)
-    c.pill(857, 346, 105, "forward", h=28)
+    c.pill(690, 376, 99, "access", h=28)
+    c.pill(801, 376, 105, "forward", h=28)
     c.add('</g>')
-    flow_link(c, right, 367, "Edit roles →", f"/devices/{device}/roles", anchor="end")
-    c.line(left, 402, right, 402)
-    c.txt(left, 443, "Joining & execution", "section")
-    flow_link(c, right, 443, "View history →", f"/devices/{device}/history", anchor="end")
-    c.txt(left, 484, "Installation", "body")
-    c.txt(746, 484, "Unknown · no retained execution result", "small muted")
-    c.txt(left, 524, "Device identity", "body")
-    c.txt(746, 524, "Bound · device key registered", "small green")
-    c.txt(left, 564, "Joining", "body")
-    c.txt(746, 564, "Completed · invitation consumed", "small green")
-    c.txt(left, 601, "Current configuration and runtime are shown in Overview. Joining stays completed.", "small muted")
-    c.line(left, 630, right, 630)
-    c.txt(left, 671, "Revoke authorization", "section")
-    c.txt(left, 707, "Remove this device's permissions while retaining its identity.", "small muted")
+    flow_link(c, right, 394, "Edit roles →", f"/devices/{device}/roles", anchor="end")
+    device_detail_subsection(c, 425, "Joining & execution", "icon-events")
+    flow_link(c, right, 452, "View history →", f"/devices/{device}/history", anchor="end")
+    c.txt(left, 505, "Installation", "body")
+    c.txt(690, 505, "Unknown · no retained execution result", "small muted")
+    c.txt(left, 545, "Device identity", "body")
+    c.txt(690, 545, "Bound · device key registered", "small green")
+    c.txt(left, 585, "Joining", "body")
+    c.txt(690, 585, "Completed · invitation consumed", "small green")
+    c.txt(left, 622, "Current configuration and runtime are shown in Overview. Joining stays completed.", "small muted")
+    device_detail_subsection(c, 648, "Device actions", "icon-lock")
+    c.txt(left, 728, "Revoke authorization", "body tab-current")
+    c.txt(left, 758, "Remove this device's permissions while retaining its identity.", "small muted")
     c.add(f'<g data-ui="device-action" data-action="review-revocation" data-device="{device}">')
-    c.txt(right, 671, "Review revocation →", "small red", "end")
+    c.txt(right, 728, "Review revocation →", "small red", "end")
     c.add('</g>')
-    c.line(left, 738, right, 738)
-    c.txt(left, 779, "Delete device identity", "section")
-    c.txt(left, 815, "Remove the device and its authorization. This identity cannot join again.", "small muted")
+    c.line(DETAIL_X, 782, DETAIL_EDGE, 782, kind="table-rule")
+    c.txt(left, 820, "Delete device identity", "body tab-current")
+    c.txt(left, 850, "Remove the device and its authorization. This identity cannot join again.", "small muted")
     c.add(f'<g data-ui="device-action" data-action="review-deletion" data-device="{device}">')
-    c.txt(right, 779, "Review deletion →", "small red", "end")
+    c.txt(right, 820, "Review deletion →", "small red", "end")
     c.add('</g>')
-    c.txt(left, 849, "If the identity is lost, delete this node and use Add Device.", "small muted")
+    c.txt(left, 880, "If the identity is lost, delete this node and use Add Device.", "small muted")
     c.add('</g></g>')
     return c
 
@@ -2974,16 +3310,16 @@ def join_device_detail(context: str, method: str, state: str) -> Canvas:
     c = device_detail_frame(device, scene["name"], platform + " · " + " + ".join(roles), tuple(sections), context=context, joined=joined)
     join_scope(c, method, state)
     prefix = "detail-" + context + "-"
-    left, right = 446, 1514
+    left, right = DETAIL_LEFT, DETAIL_RIGHT
+    value_x = 690
     runtime_failed = context == "script-joined"
     install_failed = context == "ssh-failed"
     join_label = "Joined" if joined else "Waiting for signatures" if method == "control" else "Waiting for device"
     install = ("Completed" if joined else "Failed" if install_failed else "Unknown") if method == "ssh" else "Not reported"
     runtime = "Failed" if runtime_failed else "Unknown"
 
-    def panel(key: str, label: str) -> None:
-        c.add(f'<g id="{prefix}panel-{key}" class="detail-panel" data-ui="device-section" data-section="{key}" role="region" aria-label="{escape(label)}">')
-        c.txt(left, 228, label, "section")
+    def panel(key: str, label: str, bottom: int) -> None:
+        device_detail_panel(c, prefix, key, label, bottom)
 
     def local_link(y: int, label: str, section: str, *, x: int = left, anchor: str = "start") -> None:
         flow_link(c, x, y, label, f"/devices/{device}#{section}", href=f"#{prefix}{section}", anchor=anchor)
@@ -3009,21 +3345,24 @@ def join_device_detail(context: str, method: str, state: str) -> Canvas:
         else:
             if method == "qr":
                 flow_link(c, left, y, "Review re-adding →", f"/devices/{device}/rejoin")
-            actions = ((1110, "member-removal", "Review member removal →"), (right, "deletion", "Review node deletion →")) if method == "control" else ((1110, "revocation", "Review revocation →"), (right, "deletion", "Review deletion →"))
-            for x, action, label in actions:
+            actions = (("member-removal", "Review member removal →"), ("deletion", "Review node deletion →")) if method == "control" else (("revocation", "Review revocation →"), ("deletion", "Review deletion →"))
+            for x, (action, label) in zip((right - 190, right), actions):
                 c.add(f'<g data-ui="device-action" data-action="review-{action}" data-device="{device}">')
                 c.txt(x, y, label, "small red", "end")
                 c.add('</g>')
             c.txt(left, y + 36, "Invitation consumed · it is no longer offered for another identity.", "small muted")
             c.txt(left, y + 66, "Member removal keeps other roles; node deletion removes them all. Both need a majority certificate." if method == "control" else "Reconnect with the existing identity. Re-adding is only for replacing a lost identity." if method == "qr" else "If the identity is lost, delete this node and use Add Device. Otherwise reconnect with the existing identity.", "small muted")
 
-    panel("overview", "Overview")
-    c.txt(right, 228, "Joined · authorization verified" if joined else "Pending join · no active authorization", "small green" if joined else "small muted", "end")
-    for x, label, value, tone in ((left, "Joining", join_label, "green" if joined else "amber"),
-                                  (806, "Authorization", "Effective" if joined else "Not granted", "green" if joined else "muted"),
-                                  (1166, "Runtime", runtime, "red" if runtime_failed else "amber")):
-        c.txt(x, 278, label, "small muted")
-        c.txt(x, 312, value, "metric " + tone)
+    waiting_for_control = method == "control" and not joined
+    panel("overview", "Overview", 914 if waiting_for_control else 969)
+    if joined:
+        c.txt(right, DETAIL_TOP + 31, "Joined · authorization verified", "small green", "end")
+    device_detail_subsection(c, DETAIL_HEADER_END, "Device status", "icon-node")
+    device_detail_metrics(c, 305, (
+        ("Joining", join_label, "green" if joined else "amber"),
+        ("Authorization", "Effective" if joined else "Not granted", "green" if joined else "muted"),
+        ("Runtime", runtime, "red" if runtime_failed else "amber"),
+    ))
     captions = {
         "qr-waiting": "Scan the invitation in Loom on new-phone. No join request has reached control-a yet.",
         "script-waiting": "Run the generated script on new-relay. No join request has reached control-a yet.",
@@ -3035,23 +3374,21 @@ def join_device_detail(context: str, method: str, state: str) -> Canvas:
         "ssh-joined": "SSH installation and joining completed. The device has not reported its current runtime yet.",
         "control-joined": "The majority certificate is verified. The requested roles are active; runtime is still unknown.",
     }
-    c.txt(left, 355, captions[context], "small muted")
-    c.line(left, 385, right, 385)
-    if method == "control" and not joined:
-        c.txt(left, 429, "Member signatures", "section")
-        c.txt(right, 429, "1 of 2 required", "body amber", "end")
+    c.txt(left, 375, captions[context], "small muted")
+    if waiting_for_control:
+        device_detail_subsection(c, 399, "Member signatures", "icon-signed", "1 of 2 required", tone="amber")
         c.txt(left, 469, "Current members sign the same change automatically. No second administrator approval is needed.", "small muted")
         for y, member, result, tone in ((526, "demo-control-a", "Received", "green"), (590, "demo-control-b", "Pending", "amber")):
             c.txt(left, y, member, "body mono")
             c.txt(right, y, result, "body " + tone, "end")
-            c.line(left, y + 24, right, y + 24)
+            c.line(DETAIL_X, y + 24, DETAIL_EDGE, y + 24, kind="table-rule")
         c.txt(left, 657, "No device configuration or temporary membership is granted while signatures are pending.", "small muted")
         local_link(704, "View joining & execution →", "identity")
-        c.line(left, 743, right, 743)
-        recovery(792)
+        device_detail_subsection(c, 732, "Joining actions", "icon-lock")
+        recovery(809)
     else:
-        c.txt(left, 429, "Latest results" if joined else "This addition", "section")
-        local_link(429, "View joining & execution →", "identity", x=right, anchor="end")
+        device_detail_subsection(c, 399, "Latest results" if joined else "This addition", "icon-events")
+        local_link(426, "View joining & execution →", "identity", x=right, anchor="end")
         if joined:
             facts = (("Joining", "Completed", "Member certificate verified" if method == "control" else "Device authorization verified", "green"),
                      ("Configuration", "Received" if runtime_failed else "Unknown", "Reported by this device" if runtime_failed else "No configuration receipt", "green" if runtime_failed else "amber"),
@@ -3063,39 +3400,39 @@ def join_device_detail(context: str, method: str, state: str) -> Canvas:
         for index, (label, value, evidence, tone) in enumerate(facts):
             y = 482 + index * 68
             c.txt(left, y, label, "body")
-            c.txt(730, y, value, "body " + tone)
+            c.txt(value_x, y, value, "body " + tone)
             c.txt(right, y, evidence, "small muted", "end")
-            c.line(left, y + 26, right, y + 26)
+            c.line(DETAIL_X, y + 26, DETAIL_EDGE, y + 26, kind="table-rule")
         if not joined:
-            recovery(699)
+            device_detail_subsection(c, 664, "Invitation actions", "icon-lock")
+            recovery(737)
         else:
             local_link(699, "Inspect the reported runtime failure →" if runtime_failed else "View this addition's record →", "identity")
             c.txt(left, 737, "Joining stays completed even when runtime fails or a report is missing.", "small muted")
-        c.line(left, 810, right, 810)
-        c.txt(left, 854, "Interface traffic", "section")
-        c.txt(right, 854, "No samples", "body muted", "end")
+        device_detail_subsection(c, 825, "Interface traffic", "icon-path", "No samples")
         c.txt(left, 894, "No valid counter history has been received for this device. Missing samples are not zero traffic.", "small muted")
         c.txt(left, 929, "Service availability is measured separately after joining.", "small muted")
     c.add('</g>')
 
     if "access" in roles:
-        panel("access", "Access policies")
-        c.txt(right, 228, "Authorized selections" if joined else "Selected for joining · not active", "small green" if joined else "small muted", "end")
-        c.txt(left, 276, "Services come from the selected policies. Shared rules are managed in Policies.", "small muted")
-        for x, label in ((left, "POLICY"), (790, "SERVICE"), (1210, "ACCESS / BUSINESS")):
-            c.txt(x, 323, label, "eyebrow muted")
-        c.line(left, 343, right, 343)
+        footer = 415 + len(scene["policies"]) * 96
+        panel("access", "Access policies", footer + 75)
+        c.txt(right, DETAIL_TOP + 31, "Authorized selections" if joined else "Selected for joining · not active", "small green" if joined else "small muted", "end")
+        device_detail_subsection(c, DETAIL_HEADER_END, "Authorized policies" if joined else "Invitation policies", "icon-signed")
+        c.txt(left, 307, "Services come from the selected policies. Shared rules are managed in Policies.", "small muted")
+        for x, label in ((left, "Policy"), (726, "Service"), (1214, "Access / business")):
+            c.txt(x, 346, label, "column-label muted")
+        c.line(DETAIL_X, 363, DETAIL_EDGE, 363, kind="table-rule")
         for index, policy in enumerate(scene["policies"]):
             fixture = POLICY_FIXTURES[policy]
-            y = 383 + index * 96
+            y = 400 + index * 96
             c.add(f'<g data-ui="service-access" data-policy="{policy}" data-service="{fixture["service"]}" aria-readonly="true">')
             c.txt(left, y, policy, "body mono")
-            c.txt(790, y, fixture["service"], "body mono")
-            c.txt(1210, y, "Allowed · business unknown" if joined else "Not authorized yet", "small amber" if joined else "small muted")
+            c.txt(726, y, fixture["service"], "body mono")
+            c.txt(1214, y, "Allowed · business unknown" if joined else "Not authorized yet", "small amber" if joined else "small muted")
             c.txt(left, y + 29, fixture["summary"], "small muted")
-            c.line(left, y + 54, right, y + 54)
+            c.line(DETAIL_X, y + 54, DETAIL_EDGE, y + 54, kind="table-rule")
             c.add('</g>')
-        footer = 415 + len(scene["policies"]) * 96
         if joined:
             flow_link(c, left, footer, "Edit selected policies →", f"/devices/{device}/access")
             c.txt(left, footer + 39, "Replacing a selection changes only this device; editing a shared policy affects its other users.", "small muted")
@@ -3105,29 +3442,27 @@ def join_device_detail(context: str, method: str, state: str) -> Canvas:
         c.add('</g>')
 
     if "forward" in roles or "internet_egress" in roles:
-        panel("forwarding", "Forwarding & LAN")
-        c.txt(right, 228, "Authorized · observations pending" if joined else "Requested roles · not active", "small green" if joined else "small muted", "end")
-        c.txt(left, 291, "Resources and relay links", "section")
-        c.txt(left, 338, "Unknown · no current resource or link report" if joined else "Available after this device joins", "body amber" if joined else "body muted")
-        c.txt(left, 378, "Authorization does not prove that a listener, transport or relay path is available.", "small muted")
-        c.line(left, 416, right, 416)
-        c.txt(left, 463, "LAN services provided", "section")
-        c.txt(left, 508, "No LAN service assigned to this gateway", "body muted")
-        c.txt(left, 548, "Forwarding or internet egress does not automatically share a local network.", "small muted")
+        panel("forwarding", "Forwarding & LAN", 626 if joined else 568)
+        c.txt(right, DETAIL_TOP + 31, "Authorized · observations pending" if joined else "Requested roles · not active", "small green" if joined else "small muted", "end")
+        device_detail_subsection(c, DETAIL_HEADER_END, "Resources and relay links", "icon-topology")
+        c.txt(left, 329, "Unknown · no current resource or link report" if joined else "Available after this device joins", "body amber" if joined else "body muted")
+        c.txt(left, 366, "Authorization does not prove that a listener, transport or relay path is available.", "small muted")
+        device_detail_subsection(c, 397, "LAN services provided", "icon-service")
+        c.txt(left, 486, "No LAN service assigned to this gateway", "body muted")
+        c.txt(left, 526, "Forwarding or internet egress does not automatically share a local network.", "small muted")
         if joined:
-            c.txt(left, 599, "Create a LAN service after the device has reported an eligible local prefix.", "small muted")
+            c.txt(left, 574, "Create a LAN service after the device has reported an eligible local prefix.", "small muted")
         c.add('</g>')
 
-    panel("identity", "Identity & actions")
-    for y, label, value in ((279, "Device ID" if bound else "Reserved device ID", device),
-                            (317, "Roles" if joined else "Requested roles", " + ".join(roles)),
-                            (355, "Platform", platform), (393, "Invitation", scene["invite"]),
-                            (431, "Added using", ("sh script" if method == "control" else "QR code" if method == "qr" else "sh script" if method == "script" else "SSH · target new-host") + " · issued by control-a")):
+    panel("identity", "Identity & actions", 996)
+    device_detail_subsection(c, DETAIL_HEADER_END, "Device identity", "icon-node")
+    for y, label, value in ((305, "Device ID" if bound else "Reserved device ID", device),
+                            (341, "Roles" if joined else "Requested roles", " + ".join(roles)),
+                            (377, "Platform", platform), (413, "Invitation", scene["invite"]),
+                            (449, "Added using", ("sh script" if method == "control" else "QR code" if method == "qr" else "sh script" if method == "script" else "SSH · target new-host") + " · issued by control-a")):
         c.txt(left, y, label, "small muted")
-        c.txt(748, y, value, "body mono" if y in (279, 393) else "body")
-    c.line(left, 464, right, 464)
-    c.txt(left, 507, "Joining & execution", "section")
-    c.txt(right, 507, "This device · this invitation", "small muted", "end")
+        c.txt(value_x, y, value, "body mono" if y in (305, 413) else "body")
+    device_detail_subsection(c, 475, "Joining & execution", "icon-events", "This device · this invitation")
     install_evidence = ("SSH executor confirmed installation" if joined else "SSH executor: target disk is full" if install_failed else "SSH disconnected before the result arrived") if method == "ssh" else "No installer output was reported to control-a"
     first_entry = ("QR invitation", "Consumed" if joined else "Ready to scan", "Claimed by this device" if joined else "Open the invitation in Loom on the intended device", "green" if joined else "muted") if method == "qr" else ("Installation", install, install_evidence, "green" if method == "ssh" and joined else "red" if install_failed else "muted")
     entries = (first_entry,
@@ -3135,36 +3470,39 @@ def join_device_detail(context: str, method: str, state: str) -> Canvas:
                ("Joining", "Completed" if joined else "1 / 2 signatures" if method == "control" else "Pending", "Majority certificate verified" if joined and method == "control" else "Device authorization verified" if joined else "Both roles wait for the member certificate" if method == "control" else "Invitation issued; no active device authorization", "green" if joined else "amber"),
                ("Runtime", runtime, "Device report: configured runtime process exited" if runtime_failed else "No current runtime report", "red" if runtime_failed else "amber"))
     for index, (label, value, evidence, tone) in enumerate(entries):
-        y = 550 + index * 65
+        y = 556 + index * 65
         c.add(f'<g data-ui="join-result-row" data-fact="{label.lower().replace(" ", "-")}" data-state="{escape(value.lower())}">')
         c.txt(left, y, label, "body")
-        c.txt(748, y, value, "body " + tone)
-        c.txt(748, y + 24, evidence, "small muted")
-        c.line(left, y + 42, right, y + 42)
+        c.txt(value_x, y, value, "body " + tone)
+        c.txt(value_x, y + 24, evidence, "small muted")
+        c.line(DETAIL_X, y + 42, DETAIL_EDGE, y + 42, kind="table-rule")
         c.add('</g>')
-    recovery(844)
+    device_detail_subsection(c, 814, "Device actions" if joined else "Joining actions", "icon-lock")
+    recovery(895)
     c.add('</g></g></g>')
     return c
 
 
 def device_detail() -> Canvas:
     c = current_device_detail()
-    parts = c.parts
+    parts = c.layout_parts()
     c.parts = ['<g id="detail-context-current" class="detail-context">', *parts, '</g>']
+    c.body_start = None
     css = [".detail-context { display:none; } #detail-context-current { display:inline; }",
            "svg:has(.join-detail-target:target) #detail-context-current { display:none; }"]
     for context, method, state in JOIN_DETAIL_VIEWS:
         view = join_device_detail(context, method, state)
         css.append(f"svg:has(.join-detail-target-{context}:target) #detail-context-{context} {{ display:inline; }}")
         c.add(f'<g id="detail-context-{context}" class="detail-context" data-scene="{context}">')
-        c.parts.extend(view.parts)
+        c.parts.extend(view.layout_parts())
         c.add('</g>')
     c.add('<style><![CDATA[' + "\n".join(css) + ']]></style>')
     return c
 
 
 def device_rejoin() -> Canvas:
-    c = flow_canvas("device-rejoin", "Re-add access device", "Replace the lost identity of demo-phone-f with a new access invitation.", "devices / demo-phone-f / re-add", height=1072)
+    c = Canvas("device-rejoin", "Re-add access device", "Replace the lost identity of demo-phone-f with a new access invitation.",
+               "devices / demo-phone-f / re-add", "nodes", height=1072, content_x=FLOW_LEFT, show_status=False)
     c.txt(353, 218, "Old identity · demo-phone-f", "body")
     c.txt(1233, 218, "Review · nothing changed yet", "small amber", "end")
     c.txt(353, 248, "If the device still has its identity, reconnect or resume its existing join.", "small muted")
@@ -3198,52 +3536,67 @@ def device_rejoin() -> Canvas:
     return c
 
 
-def open_join_details(c: Canvas, method: str, context: str, y: int, *, secondary: str = "", primary: bool = True) -> None:
+def invitation_facts(c: Canvas, y: int, fields: tuple[tuple[str, str, str], ...]) -> None:
+    width = FLOW_WIDTH // len(fields)
+    for index, (label, value, style) in enumerate(fields):
+        x = FLOW_LEFT + index * width
+        c.txt(x, y, label, "small muted")
+        c.txt(x, y + 25, value, style)
+
+
+def waiting_for_device(c: Canvas, y: int) -> int:
+    flow_section(c, y, "Joining status", "icon-events", "Waiting for the device", tone="amber")
+    c.txt(FLOW_LEFT, y + 76, "No join request has reached control-a. The device is awaiting authorization.", "body")
+    return y + 104
+
+
+def open_join_details(c: Canvas, method: str, context: str, y: int, *, retry: bool = False, primary: bool = True) -> None:
     scene = JOIN_SCENES[method]
-    c.line(353, y, 1233, y)
-    if secondary:
+    c.line(FLOW_X, y, FLOW_EDGE, y, kind="section-rule")
+    if retry:
+        c.txt(FLOW_LEFT, y + 49, "Continue with the same invitation and device ID.", "small muted")
         c.add(f'<g data-ui="delivery-action" data-action="resume-existing" data-invite="{scene["invite"]}" data-device="{scene["device"]}">')
-        c.button(353, y + 24, 254, secondary)
+        c.button(745, y + 22, 254, "Check target and continue", True, height=42)
         c.add('</g>')
     else:
-        c.txt(353, y + 47, "You can close this page and return from Devices.", "small muted")
+        c.txt(FLOW_LEFT, y + 49, "You can close this page and return from Nodes.", "small muted")
     c.add(f'<a href="02-nodes-detail.svg#detail-{context}-overview" data-ui="open-device" data-route="/devices/{scene["device"]}" data-device="{scene["device"]}">')
-    c.button(1015, y + 24, 218, "Open device details", primary)
+    c.button(FLOW_RIGHT - 218, y + 22, 218, "Open device details", primary and not retry, height=42)
     c.add('</a>')
-    c.txt(353, y + 97, "Later joining and runtime results appear in this device's details.", "small muted")
 
 
 def join_delivery(method: str = "qr") -> Canvas:
     scene = JOIN_SCENES[method]
     title = "Scan to add " + scene["name"] if method == "qr" else "Install " + scene["name"]
-    subtitle = "Open Loom on the intended device, then scan or import this invitation." if method == "qr" else "Copy the install command and paste it into the target device's terminal."
+    subtitle = ("Use this invitation on the device you are adding."
+                if method == "qr" else "Run this invitation's install command on the target device.")
     c = flow_canvas("add-" + method + "-delivery", title, subtitle,
-                    "devices / add / " + ("QR code" if method == "qr" else "install command"), height=1040)
+                    "devices / add / " + ("QR code" if method == "qr" else "install command"))
     c.role = "group"
     join_scope(c, method, "open")
-    c.txt(353, 218, "QR code ready" if method == "qr" else "Install command ready", "body green")
-    c.txt(1233, 218, "Expires 2030-01-02 00:00 UTC", "small muted", "end")
     if method == "qr":
+        flow_section(c, FLOW_TOP, "QR invitation", "icon-qr", INVITATION_EXPIRY)
         c.add('<g data-ui="invitation-qr" data-payload="illustration-only">')
-        c.rect(353, 258, 256, 256, "#FFFFFF", "#D8E0DA", 8)
-        c.icon("icon-qr", 425, 290, 112)
-        c.txt(481, 453, "Scan in Loom", "section", "middle")
-        c.txt(481, 483, "One device · one invitation", "small muted", "middle")
+        c.rect(FLOW_LEFT, 250, 212, 212, "#FFFFFF", "#D8E0DA", 8)
+        c.icon("icon-qr", 383, 280, 152, "nav-active")
         c.add('</g>')
-        for y, label, value in ((283, "Device ID", scene["device"]), (325, "Role", "access only"),
-                                (367, "Platform", "Not identified yet"), (409, "Issued by", "demo-control-a")):
-            c.txt(649, y, label, "small muted")
-            c.txt(827, y, value, "body")
+        c.txt(613, 288, "Scan in Loom", "section")
+        c.txt(613, 318, "Open Loom on the intended device and scan this code.", "body")
+        c.txt(613, 344, "To import the invitation, download the file and open it in Loom.", "small muted")
         c.add(f'<g data-ui="delivery-action" data-invite="{scene["invite"]}" data-action="download-existing">')
-        c.button(649, 455, 219, "Download invitation file")
+        c.button(613, 366, 219, "Download invitation file")
         c.add('</g>')
-        c.txt(353, 555, "Reopening this unused invitation shows the same code. A claimed code cannot add another device.", "small muted")
-        c.line(353, 588, 1233, 588)
-        end = invited_policies(c, 626, method)
-        c.txt(353, end + 13, "Waiting for the device", "body amber")
-        c.txt(1233, end + 13, "No join request · not authorized", "small muted", "end")
-        c.txt(353, end + 48, "The client completes joining asynchronously. You do not need to keep this page open.", "small muted")
-        action_y = end + 84
+        c.txt(613, 435, "This code can be reopened while the invitation is valid and unused.", "small muted")
+        flow_section(c, 486, "Invitation details", "icon-node", "Issued by control-a")
+        invitation_facts(c, 555, (
+            ("Device ID", scene["device"], "body mono"),
+            ("Requested role", "Access only", "body"),
+            ("Platform", "Awaiting identification", "body"),
+        ))
+        grants_end = invited_policies(c, 608, method, "Policy selection fixed at issuance")
+        c.line(FLOW_X, grants_end, FLOW_EDGE, grants_end, kind="table-rule")
+        c.txt(FLOW_LEFT, grants_end + 26, "Shared rule updates apply to the invited policies before the device joins.", "small muted")
+        joining_y = grants_end + 49
     else:
         # Synthetic manifest digest and nonfunctional Invite, never release material.
         # The protected page fixes the verified digest before public download.
@@ -3270,29 +3623,33 @@ def join_delivery(method: str = "qr") -> Canvas:
         command = "\n".join(command_lines) + "\n"
         # Character references preserve shell newlines through XML attribute parsing.
         command_attr = escape(command, {'"': '&quot;'}).replace("\n", "&#10;")
-        c.txt(353, 258, "Roles · " + " + ".join(scene["roles"]), "body")
-        c.txt(1233, 258, "Issued by control-a", "small muted", "end")
-        c.line(353, 283, 1233, 283)
-        c.txt(353, 326, "Install command", "section")
+        flow_section(c, FLOW_TOP, "Install command", "icon-terminal", INVITATION_EXPIRY)
+        c.txt(FLOW_LEFT, 269, f"Paste this block once in a root shell on {scene['name']}.", "body")
         c.add(f'<g data-ui="script-action" data-action="copy-command" data-invite="{scene["invite"]}" data-copy-value="{command_attr}">')
-        c.button(1041, 302, 192, "Copy command", True)
+        c.button(FLOW_RIGHT - 192, 243, 192, "Copy command", True, height=42)
         c.add('</g>')
+        command_y = 305
+        command_height = len(command_lines) * 21 + 30
         c.add(f'<g data-ui="script-command" data-invite="{scene["invite"]}" data-device="{scene["device"]}" data-installer-url="{installer_url}" data-installer-digest="{installer_digest}" data-digest-source="verified-release-manifest" data-payload="illustration-only" data-command="{command_attr}">')
-        c.rect(353, 352, 880, 366, "#F3F6F4", "none", 6)
+        c.rect(FLOW_LEFT, command_y, FLOW_WIDTH, command_height, "#F3F6F4", PANEL_BORDER, 6)
         for index, line in enumerate(command_lines):
-            c.add(f'<text x="375" y="{378 + index * 21}" class="ui small mono" xml:space="preserve" data-ui="script-command-line">{escape(line)}</text>')
+            c.add(f'<text x="{FLOW_LEFT + 22}" y="{command_y + 26 + index * 21}" class="ui small mono" xml:space="preserve" data-ui="script-command-line">{escape(line)}</text>')
         c.add('</g>')
-        c.txt(353, 750, "This command contains the invitation and may be saved in your terminal history.", "small amber")
-        c.txt(353, 786, "Paste this block once in a root shell on " + scene["name"] + ". The installer digest is verified first.", "small muted")
-        c.txt(353, 817, "The invitation is read from stdin; the installer checks the platform and existing identity before joining.", "small muted")
-        c.line(353, 854, 1233, 854)
-        c.txt(353, 896, "Waiting for the device", "body amber")
-        c.txt(1233, 896, "No join request · not authorized", "small muted", "end")
-        c.txt(353, 934, "Copying the command does not run it. Joining and runtime results appear in device details.", "small muted")
-        action_y = 975
-    open_join_details(c, method, method + "-waiting", action_y, primary=method != "script")
+        command_end = command_y + command_height
+        c.txt(FLOW_LEFT, command_end + 28, "This command contains the invitation and may be saved in your terminal history.", "small amber")
+        c.txt(FLOW_LEFT, command_end + 53, "The command verifies the installer digest before execution. The installer checks the platform and existing identity.", "small muted")
+        details_y = command_end + 78
+        flow_section(c, details_y, "Invitation details", "icon-node", "Issued by control-a")
+        invitation_facts(c, details_y + 69, (
+            ("Device ID", scene["device"], "body mono"),
+            ("Requested roles", " + ".join(scene["roles"]), "body"),
+            ("Platform", "Awaiting identification", "body"),
+        ))
+        joining_y = details_y + 122
+    actions_y = waiting_for_device(c, joining_y)
+    open_join_details(c, method, method + "-waiting", actions_y, primary=method != "script")
     c.add('</g>')
-    c.fit_height(action_y + 136)
+    flow_surface(c, actions_y + 88)
     return c
 
 
@@ -3303,80 +3660,86 @@ def ssh_result_view(result: str) -> Canvas:
     tone = "green" if succeeded else "red" if failed else "amber"
     status = "Installation completed" if succeeded else "Installation failed" if failed else "Installation not confirmed"
     c = flow_canvas("add-ssh-result", "SSH result · " + scene["name"],
-                    "Review this execution, then follow the device's joining and runtime results in its details.",
-                    "devices / add / SSH result", height=1016)
+                    "Review the installation and the device's joining results.",
+                    "devices / add / SSH result")
     c.role = "group"
     join_scope(c, "ssh", "completed" if succeeded else "open")
     c.add(f'<g data-ui="ssh-execution" data-result="{result}" data-retry="same-invitation">')
-    c.txt(353, 218, status, "section " + tone)
-    c.txt(1233, 218, "SSH executor · target new-host", "small muted", "end")
-    c.txt(353, 253, "The executor confirmed installation. control-a separately confirmed the device's joining." if succeeded else "The executor reported a full target disk before installation. Free space, then check and continue." if failed else "The SSH connection closed before the result arrived. Completion is unknown; inspect the target first.", "small muted")
-    c.txt(353, 294, "Device", "small muted")
-    c.txt(353, 326, scene["name"] + " · " + " + ".join(scene["roles"]), "body")
-    c.txt(821, 294, "Platform", "small muted")
-    c.txt(821, 326, "Linux / amd64 · identified on target", "body")
-    c.txt(353, 366, "Invitation · " + scene["invite"], "small mono muted")
-    c.txt(1233, 366, "Consumed" if succeeded else "Expires 2030-01-02 00:00 UTC", "small muted", "end")
-    c.line(353, 396, 1233, 396)
-    c.txt(353, 436, "Execution and joining", "section")
+    host, port, user = SSH_TARGET
+    flow_section(c, FLOW_TOP, "SSH execution", "icon-terminal", f"{user}@{host}:{port}")
+    c.txt(FLOW_LEFT, 260, status, "section " + tone)
+    c.txt(FLOW_LEFT, 290, {
+        "completed": "The SSH executor at control-a confirmed installation on the target.",
+        "failed": "The target disk was full before installation. Free space, then check the connection and continue.",
+        "unconfirmed": "The connection closed before the execution result arrived. Check the target before continuing.",
+    }[result], "body muted")
+
+    flow_section(c, 316, "Invitation details", "icon-node", "Consumed" if succeeded else INVITATION_EXPIRY)
+    invitation_facts(c, 385, (
+        ("Device ID", scene["device"], "body mono"),
+        ("Requested roles", " + ".join(scene["roles"]), "body"),
+        ("Platform", "Linux / amd64 · identified on target", "body"),
+    ))
+    c.txt(FLOW_LEFT, 446, "Invitation · " + scene["invite"], "small mono muted")
+
+    flow_section(c, 470, "Execution and joining readback", "icon-events")
+    for x, label in ((FLOW_LEFT, "Readback"), (619, "Evidence"), (FLOW_RIGHT, "Result")):
+        c.txt(x, 538, label, "column-label muted", "end" if x == FLOW_RIGHT else "start")
     facts = (("Installation", "Completed" if succeeded else "Failed" if failed else "Unknown", "SSH executor confirmed completion" if succeeded else "SSH executor: target disk is full" if failed else "No execution result received", tone),
              ("Device key", "Bound" if succeeded else "Not bound", "Claim accepted by control-a" if succeeded else "No claim received by control-a", "green" if succeeded else "muted"),
-             ("Joining", "Completed" if succeeded else "Pending", "Device authorization verified" if succeeded else "Invitation issued; no active device authorization", "green" if succeeded else "muted"),
+             ("Joining", "Completed" if succeeded else "Pending", "Device authorization verified" if succeeded else "Invitation issued · awaiting device authorization", "green" if succeeded else "muted"),
              ("Runtime", "Unknown", "No current runtime report", "amber"))
     for index, (label, value, evidence, color) in enumerate(facts):
-        y = 480 + index * 58
-        c.txt(353, y, label, "body")
-        c.txt(599, y, evidence, "small muted")
-        c.txt(1233, y, value, "body " + color, "end")
-        c.line(353, y + 24, 1233, y + 24)
-    c.txt(353, 724, "Selected access policies", "section")
-    c.txt(1233, 724, "Authorized" if succeeded else "Not active yet", "small green" if succeeded else "small muted", "end")
-    for index, policy in enumerate(scene["policies"]):
-        service = POLICY_FIXTURES[policy]["service"]
-        c.add(f'<g data-ui="invited-policy" data-policy="{policy}" data-service="{service}" aria-readonly="true">')
-        c.txt(353, 764 + index * 34, policy, "body mono")
-        c.txt(821, 764 + index * 34, "Service · " + service, "small muted")
-        c.add('</g>')
-    c.txt(353, 837, "Installation, joining and runtime are separate results." if succeeded else "Continue this same invitation and device ID after checking the target; do not create another identity.", "small muted")
+        y = 554 + index * 48
+        c.line(FLOW_X, y, FLOW_EDGE, y, kind="table-rule")
+        c.txt(FLOW_LEFT, y + 29, label, "body")
+        c.txt(619, y + 29, evidence, "small muted")
+        c.txt(FLOW_RIGHT, y + 29, value, "small " + color, "end")
+    actions_y = invited_policies(c, 554 + len(facts) * 48, "ssh", "Authorized" if succeeded else "Awaiting authorization",
+                                 tone="green" if succeeded else "muted")
     context = "ssh-joined" if succeeded else "ssh-" + result
-    open_join_details(c, "ssh", context, 871, secondary="" if succeeded else "Check target and continue")
+    open_join_details(c, "ssh", context, actions_y, retry=not succeeded)
     c.add('</g></g>')
+    flow_surface(c, actions_y + 88)
     return c
 
 
 def ssh_result() -> Canvas:
     c = ssh_result_view("completed")
-    parts = c.parts
+    parts = c.layout_parts()
     c.parts = ['<g id="ssh-result-completed" class="ssh-result-scene">', *parts, '</g>']
+    c.body_start = None
     css = [".ssh-result-scene { display:none; } #ssh-result-completed { display:inline; }",
            "svg:has(.ssh-result-target:target) #ssh-result-completed { display:none; }"]
     for result in ("failed", "unconfirmed"):
         css.append(f"svg:has(#ssh-{result}:target) #ssh-result-{result} {{ display:inline; }}")
         c.add(f'<g id="ssh-{result}" class="ssh-result-target"/>')
         c.add(f'<g id="ssh-result-{result}" class="ssh-result-scene">')
-        c.parts.extend(ssh_result_view(result).parts)
+        c.parts.extend(ssh_result_view(result).layout_parts())
         c.add('</g>')
     c.add('<style><![CDATA[' + "\n".join(css) + ']]></style>')
     return c
 
 
 ADMINISTRATION_SECTIONS = (
-    ("controls", "Control nodes", "Membership and sync", "09-administration.svg", 984),
-    ("administrators", "Administrators", "Browser access", "09-administration-administrators.svg", 1160),
-    ("certificates", "Web certificates", "HTTPS identity", "09-administration-certificates.svg", 1192),
-    ("configuration", "Configuration state", "Effective values and conflicts", "09-administration-configuration.svg", 1224),
+    ("controls", "Control nodes", "Membership and sync", "09-administration.svg"),
+    ("administrators", "Administrators", "Browser access", "09-administration-administrators.svg"),
+    ("certificates", "Web certificates", "HTTPS identity", "09-administration-certificates.svg"),
+    ("configuration", "Configuration state", "Effective values and conflicts", "09-administration-configuration.svg"),
 )
+ADMIN_X, ADMIN_LEFT, ADMIN_RIGHT, ADMIN_TOP = 304, 328, REPORT_RIGHT, 200
+ADMIN_WIDTH = WORKSPACE_RIGHT_EDGE - ADMIN_X
 
 
 def administration_action(c: Canvas, x: int, y: int, width: int, label: str, href: str, *, primary: bool = False, action: str = "") -> None:
     c.add(f'<a href="{escape(href)}" data-ui="administration-action" data-action="{escape(action or label)}">')
     if action == "revoke-exact-admin-leaf":
         c.add('<g data-ui="button">')
-        c.rect(x, y, width, 42, "#B74E4E", "#B74E4E", 6)
-        c.txt(x + width // 2, y + 25, label, "small white", "middle")
+        c.rect(x, y, width, LIST_CONTROL_HEIGHT, "#B74E4E", "#B74E4E", 6)
+        c.txt(x + width // 2, y + 22, label, "small white", "middle")
         c.add('</g>')
     else:
-        c.button(x, y, width, label, primary, height=42)
+        c.button(x, y, width, label, primary, height=LIST_CONTROL_HEIGHT)
     c.add('</a>')
 
 
@@ -3386,488 +3749,574 @@ def administration_link(c: Canvas, x: int, y: int, label: str, href: str, *, anc
     c.add('</a>')
 
 
-def administration_heading(c: Canvas, title: str, subtitle: str) -> None:
-    c.txt(328, 231, title, "metric")
-    c.txt(328, 260, subtitle, "small muted")
+def administration_section(c: Canvas, y: int, title: str, icon: str, note: str = "", *, tone: str = "muted") -> int:
+    workspace_section(c, ADMIN_X, y, ADMIN_WIDTH, title, icon, note, tone=tone, first=y == ADMIN_TOP)
+    return y + 42
 
 
-def administration_notice(c: Canvas, y: int, title: str, detail: str, *, tone: str = "amber") -> None:
+def administration_header(c: Canvas, y: int, columns: tuple[tuple[int, str], ...]) -> int:
+    return report_table_header(c, y, columns, x=ADMIN_X, edge=WORKSPACE_RIGHT_EDGE)
+
+
+def administration_rule(c: Canvas, y: int) -> None:
+    c.line(ADMIN_X, y, WORKSPACE_RIGHT_EDGE, y, kind="table-rule")
+
+
+def administration_facts(c: Canvas, y: int, rows: tuple[tuple[str, str, str], ...]) -> int:
+    for label, value, style in rows:
+        c.txt(ADMIN_LEFT, y + 23, label, "small muted")
+        c.txt(687, y + 23, value, style)
+        y += TABLE_ROW_HEIGHT
+        administration_rule(c, y)
+    return y
+
+
+def administration_notice(c: Canvas, y: int, title: str, detail: str, *, tone: str = "amber") -> int:
     fill, accent = {"amber": ("#FFF8EC", "#D2A45B"), "green": ("#EFF8F2", "#31936B"), "red": ("#FCF2F1", "#B74E4E")}[tone]
-    c.rect(328, y, 1210, 72, fill, "none", 0)
-    c.rect(328, y, 3, 72, accent, "none", 0)
-    c.txt(348, y + 27, title, "body " + tone)
-    c.txt(348, y + 53, detail, "small")
+    width = ADMIN_RIGHT - ADMIN_LEFT
+    c.rect(ADMIN_LEFT, y, width, 60, fill, "none", 4)
+    c.rect(ADMIN_LEFT, y, 3, 60, accent, "none", 1)
+    c.txt(ADMIN_LEFT + 16, y + 23, title, "body " + tone)
+    c.txt(ADMIN_LEFT + 16, y + 44, detail, "small")
+    return y + 60
 
 
 def administration_page(section: str, states: tuple[str, ...], draw) -> Canvas:
-    """Fixed review scenes, not an executable management workflow or store."""
-    selected = next(item for item in ADMINISTRATION_SECTIONS if item[0] == section)
     c = Canvas("administration-" + section, "Administration",
                "Manage control nodes, administrator access, certificates and configuration.",
-               "control / management", "administration", height=selected[4], show_status=False)
+               "control / management", "administration", show_status=False, heading_baselines=WORKSPACE_HEADING)
     c.role = "group"
-    workspace_surface(c, 24, 190, 256, 548, sidebar=True)
-    workspace_surface(c, 304, 190, 1258, c.height - 214)
-    for index, (key, title, caption, filename, _) in enumerate(ADMINISTRATION_SECTIONS):
-        y = 214 + index * 76
+    rail_end = ADMIN_TOP + 300
+    workspace_surface(c, WORKSPACE_X, ADMIN_TOP, ADMIN_X - WORKSPACE_X - 24, rail_end - ADMIN_TOP, sidebar=True)
+    for index, (key, title, caption, filename) in enumerate(ADMINISTRATION_SECTIONS):
+        y = ADMIN_TOP + 13 + index * 52
         c.add(f'<a href="{filename}" data-ui="administration-navigation" data-section="{key}" aria-current="{"page" if key == section else "false"}">')
+        c.rect(25, y, 254, 52, SELECTED_BG if key == section else "transparent", "none", 0)
         if key == section:
-            c.rect(25, y, 254, 65, "#EDF5EF", "none", 0)
-            c.rect(25, y + 10, 3, 45, "#248F64", "none", 0)
-        else:
-            c.rect(25, y, 254, 65, "transparent", "none", 0)
-        c.txt(44, y + 27, title, "body" if key == section else "body muted")
-        c.txt(44, y + 49, caption, "small muted")
+            c.rect(25, y, 3, 52, ROUTE_BLUE, "none", 0)
+        c.txt(48, y + 21, title, "body tab-current" if key == section else "body")
+        c.txt(48, y + 40, caption, "small muted")
         c.add('</a>')
-    c.line(42, 550, 258, 550)
-    c.txt(42, 582, "CURRENT CONNECTION", "eyebrow muted")
-    c.txt(42, 613, "demo-control-a", "body mono")
-    c.txt(42, 638, "Local authenticated view", "small muted")
-    c.txt(42, 683, "Other controls may have", "small muted")
-    c.txt(42, 705, "received different changes.", "small muted")
+    c.line(48, rail_end - 63, 256, rail_end - 63)
+    c.txt(48, rail_end - 39, "Local authenticated view", "small")
+    c.txt(48, rail_end - 19, "Peer readbacks may differ.", "small muted")
     css = [".administration-scene { display:none; } #administration-overview { display:inline; }",
            "svg:has(.administration-target:target) #administration-overview { display:none; }", "a { cursor:pointer; }"]
+    bottom = rail_end
     for state in states:
-        c.add(f'<g id="{state}" class="administration-target"/>')
+        c.add(f'<g id="{state}" class="administration-target" display="none"/>')
         c.add(f'<g id="administration-{state}" class="administration-scene" data-ui="administration-scene" data-scene="{state}">')
-        draw(c, state)
+        surface = len(c.parts)
+        scene_end = draw(c, state)
+        workspace_surface(c, ADMIN_X, ADMIN_TOP, ADMIN_WIDTH, scene_end - ADMIN_TOP, before=surface)
         c.add('</g>')
         css.append(f"svg:has(#{state}:target) #administration-{state} {{ display:inline; }}")
+        bottom = max(bottom, scene_end)
     c.add('<style><![CDATA[' + "\n".join(css) + ']]></style>')
+    c.fit_height(bottom + 24)
     return c
 
 
-def administration_controls_draw(c: Canvas, state: str) -> None:
-    administration_heading(c, "Control nodes", "Membership gives a node authority to accept configuration changes.")
-    administration_action(c, 1378, 210, 160, "+ Add node", "02-nodes-add-ssh.svg")
-    c.txt(328, 311, "2 current members", "section")
-    c.txt(628, 311, "1 node joining", "body amber")
-    c.txt(1538, 311, "Membership chain verified here", "small green", "end")
-    c.line(328, 338, 1538, 338)
-    for x, label in ((344, "CONTROL NODE"), (688, "MEMBERSHIP"), (1052, "CONFIGURATION RECEIVED")):
-        c.txt(x, 372, label, "eyebrow muted")
+def administration_controls_draw(c: Canvas, state: str) -> int:
+    y = administration_section(c, ADMIN_TOP, "Control nodes", "icon-node", "Membership chain verified here", tone="green")
+    c.txt(ADMIN_LEFT, y + 34, "2 current members · 1 node joining", "body")
+    administration_action(c, ADMIN_RIGHT - 160, y + 12, 160, "+ Add node", "02-nodes-add-ssh.svg")
+    top = administration_header(c, y + 60, (
+        (ADMIN_LEFT, "Control node"), (700, "Membership"), (1070, "Configuration received"),
+    ))
     rows = (
-        ("demo-control-a", "This connection", "Member", "Can sign ordinary changes", "Current local view", "Read directly from this control", "green"),
-        ("demo-control-b", "Authenticated peer", "Member", "Qualification unchanged", "Unknown", "No fresh receipt evidence", "amber"),
+        ("demo-control-a", "This connection", "Can sign ordinary changes", "Current local view", "Read directly from this control", "green"),
+        ("demo-control-b", "Authenticated peer", "Qualification unchanged", "Unknown", "No fresh receipt evidence", "amber"),
     )
-    c.line(328, 389, 1538, 389)
-    for index, (node, note, membership, qualification, received, evidence, tone) in enumerate(rows):
-        top = 389 + index * 90
+    for index, (node, note, qualification, received, evidence, tone) in enumerate(rows):
         c.add(f'<g data-ui="control-member" data-control="{node}" data-membership="member">')
         if index == 1 and state == "sync":
-            c.rect(328, top, 1210, 90, "#EEF4FA", "none", 0)
-        for x, first, second, cls in ((344, node, note, "body mono"), (688, membership, qualification, "body"), (1052, received, evidence, "body " + tone)):
-            c.txt(x, top + 33, first, cls)
-            c.txt(x, top + 60, second, "small muted")
-        administration_link(c, 1518, top + 36, "Details" if index == 1 else "Sources", "#sync", anchor="end")
-        c.line(328, top + 90, 1538, top + 90)
+            c.rect(ADMIN_X + 1, top, ADMIN_WIDTH - 2, TABLE_DETAIL_ROW_HEIGHT, SELECTED_BG, "none", 0)
+            c.rect(ADMIN_X + 1, top, 3, TABLE_DETAIL_ROW_HEIGHT, ROUTE_BLUE, "none", 0)
+        for x, first, second, cls in ((ADMIN_LEFT, node, note, "body mono"), (700, "Member", qualification, "body"), (1070, received, evidence, "body " + tone)):
+            c.txt(x, top + 22, first, cls)
+            c.txt(x, top + 41, second, "small muted")
+        administration_link(c, ADMIN_RIGHT, top + 33, "Details" if index == 1 else "Sources", "#sync", anchor="end")
+        top += TABLE_DETAIL_ROW_HEIGHT
+        administration_rule(c, top)
         c.add('</g>')
     if state == "sync":
-        c.txt(344, 608, "What this control has verified", "section")
-        c.txt(344, 640, "Issuer", "small muted")
-        c.txt(720, 640, "Known at control-a", "small muted")
-        c.txt(1120, 640, "Received at control-b", "small muted")
-        for y, issuer, sequence in ((678, "demo-control-a", "24"), (711, "demo-control-b", "18")):
-            c.txt(344, y, issuer, "body mono")
-            c.txt(720, y, sequence, "body mono")
-            c.txt(1120, y, "Unknown · no fresh readback", "small amber")
-        c.txt(344, 748, "Each issuer has its own sequence. 24 and 18 are not comparable versions.", "small muted")
-        administration_link(c, 1518, 748, "Hide details", "#overview", anchor="end")
-        top = 785
-    else:
-        c.txt(344, 613, "No fresh peer evidence does not mean that control-b has lost membership.", "small muted")
-        top = 668
-    c.line(328, top, 1538, top)
-    c.txt(344, top + 37, "demo-control-c", "body mono")
-    c.txt(688, top + 37, "Joining · not a member yet", "body amber")
-    c.txt(1052, top + 37, "1 of 2 required signatures", "body")
-    c.txt(344, top + 65, "Requested roles · forward + control", "small muted")
-    c.txt(688, top + 65, "No requested roles are active yet", "small muted")
-    c.txt(1052, top + 65, "Same membership proposal and round", "small muted")
-    administration_link(c, 344, top + 102, "View joining details →", "02-nodes-detail.svg#detail-control-waiting-overview")
-    c.line(328, top + 131, 1538, top + 131)
-    c.txt(344, top + 164, "Membership changes need 2 signatures from the 2 current members. Ordinary changes do not.", "small muted")
+        y = administration_section(c, top, "Verified issuer sequences", "icon-signed", "Known to demo-control-a")
+        top = administration_header(c, y, ((ADMIN_LEFT, "Issuer"), (700, "Verified through"), (1070, "Received at peer")))
+        for issuer, sequence in (("demo-control-a", "24"), ("demo-control-b", "18")):
+            c.txt(ADMIN_LEFT, top + 23, issuer, "body mono")
+            c.txt(700, top + 23, "Sequence " + sequence, "body mono")
+            c.txt(1070, top + 23, "Unknown · no fresh readback", "small amber")
+            top += TABLE_ROW_HEIGHT
+            administration_rule(c, top)
+        c.txt(ADMIN_LEFT, top + 25, "Each sequence applies to its own issuer chain.", "small muted")
+        administration_link(c, ADMIN_RIGHT, top + 25, "Hide details", "#overview", anchor="end")
+        top += 42
+    y = administration_section(c, top, "Joining", "icon-node", "1 of 2 required signatures", tone="amber")
+    for x, title, detail, style in (
+        (ADMIN_LEFT, "demo-control-c", "Requested roles · forward + control", "body mono"),
+        (700, "Awaiting membership", "Roles pending activation", "body amber"),
+        (1070, "Same proposal and round", "Membership majority required", "body"),
+    ):
+        c.txt(x, y + 22, title, style)
+        c.txt(x, y + 41, detail, "small muted")
+    administration_link(c, ADMIN_RIGHT, y + 41, "View joining details →", "02-nodes-detail.svg#detail-control-waiting-overview", anchor="end")
+    administration_rule(c, y + TABLE_DETAIL_ROW_HEIGHT)
+    c.txt(ADMIN_LEFT, y + 82, "A membership change needs signatures from both current members. Any current member can sign an ordinary change.", "small muted")
+    return y + 102
 
 
-def configuration_impact(c: Canvas, y: int) -> None:
-    """Known local references in this conflict scene, not a global inventory."""
+CONFLICT_PROBE_URLS = ("https://work.example/health", "https://status.work.example/health")
+
+
+def configuration_impact(c: Canvas, top: int) -> int:
     c.add('<g data-ui="conflict-impact" data-service="demo-work" data-control="demo-control-a" data-scope="known-local-references">')
-    c.txt(348, y, "Affected references known here", "body")
-    c.txt(1518, y, "1 device · 1 unexpired invitation", "small muted", "end")
-    c.txt(348, y + 31, "Policy · demo-work-access → demo-work", "small mono")
-    c.txt(1518, y + 31, "As of 2030-01-01 00:00 UTC", "small muted", "end")
+    y = administration_section(c, top, "Affected references", "icon-path", "Known to demo-control-a · 1 device · 1 open invitation")
+    c.txt(ADMIN_LEFT, y + 23, "Policy · demo-work-access → demo-work", "small mono")
+    c.txt(ADMIN_RIGHT, y + 23, "As of 2030-01-01 00:00 UTC", "small muted numeric", "end")
+    y += TABLE_ROW_HEIGHT
+    administration_rule(c, y)
     c.add('<g data-ui="affected-device" data-device="demo-laptop" data-policy="demo-work-access">')
-    c.txt(348, y + 65, "Device", "small muted")
-    c.txt(552, y + 65, "demo-laptop · demo-work-access", "small mono")
-    c.txt(1060, y + 65, "Service access paused by this conflict", "small amber")
+    c.txt(ADMIN_LEFT, y + 23, "Device", "small muted")
+    c.txt(552, y + 23, "demo-laptop · demo-work-access", "small mono")
+    c.txt(1080, y + 23, "Service access paused", "small amber")
     c.add('</g>')
+    y += TABLE_ROW_HEIGHT
+    administration_rule(c, y)
     c.add('<g data-ui="affected-invite" data-invite="demo-work-phone-invite" data-device="demo-work-phone" data-policy="demo-work-access">')
-    c.txt(348, y + 97, "Invitation", "small muted")
-    c.txt(552, y + 97, "demo-work-phone-invite → demo-work-phone", "small mono")
-    c.txt(1060, y + 97, "Open · claim paused by this conflict", "small amber")
-    c.txt(552, y + 122, "access · not bound · expires 2030-01-02 00:00 UTC", "small muted")
+    c.txt(ADMIN_LEFT, y + 22, "Invitation", "small muted")
+    c.txt(552, y + 22, "demo-work-phone-invite → demo-work-phone", "small mono")
+    c.txt(1080, y + 22, "Claim paused", "small amber")
+    c.txt(552, y + 41, "access · not bound · expires 2030-01-02 00:00 UTC", "small muted")
     c.add('</g>')
-    c.txt(348, y + 151, "Verified on control-a only. Other controls may hold additional references; their scope is unknown.", "small muted")
+    y += TABLE_DETAIL_ROW_HEIGHT
+    administration_rule(c, y)
+    c.txt(ADMIN_LEFT, y + 25, "References on other controls are unknown.", "small muted")
     c.add('</g>')
+    return y + 42
 
 
-def administration_configuration_draw(c: Canvas, state: str) -> None:
+def configuration_sources(c: Canvas, top: int) -> int:
+    y = administration_section(c, top, "Verified configuration sources", "icon-signed", "Independent issuer chains known to demo-control-a")
+    top = administration_header(c, y, ((ADMIN_LEFT, "Issuer"), (700, "Verified through"), (1070, "Received at peer")))
+    for issuer, sequence in (("demo-control-a", "24"), ("demo-control-b", "18")):
+        c.txt(ADMIN_LEFT, top + 23, issuer, "body mono")
+        c.txt(700, top + 23, "Sequence " + sequence, "body mono")
+        c.txt(1070, top + 23, "Unknown · no current evidence", "small amber")
+        top += TABLE_ROW_HEIGHT
+        administration_rule(c, top)
+    c.txt(ADMIN_LEFT, top + 25, "Each sequence applies to its own issuer chain. This view contains redacted values and references.", "small muted")
+    administration_action(c, ADMIN_LEFT, top + 42, 160, "Back to objects", "#overview")
+    return top + 98
+
+
+def configuration_compare(c: Canvas, top: int, state: str) -> int:
+    y = administration_section(c, top, "Compare Probe URLs", "icon-service", "Ordinary Service metadata")
+    c.txt(ADMIN_LEFT, y + 24, "Choose which URL the service should use. Review the value and references before submitting.", "small muted")
+    middle = ADMIN_X + ADMIN_WIDTH // 2
+    c.line(middle, y + TABLE_ROW_HEIGHT, middle, y + 167)
+    for x, letter, issuer, sequence, url in (
+        (ADMIN_LEFT, "A", "demo-control-a", "21", CONFLICT_PROBE_URLS[0]),
+        (middle + 24, "B", "demo-control-b", "18", CONFLICT_PROBE_URLS[1]),
+    ):
+        c.txt(x, y + 57, "Change " + letter, "body")
+        c.txt(x + 104, y + 57, f"{issuer} · sequence {sequence}", "small muted")
+        c.txt(x, y + 84, url, "body mono")
+        c.txt(x, y + 104, f"Reference · demo-work-update-{letter.lower()}", "small mono muted")
+        target = "review-" + letter.lower()
+        administration_action(c, x, y + 117, 170, f"Use URL from {letter}", "#" + target, primary=state == target)
+    top = y + 167
+    if state == "changed":
+        administration_rule(c, top)
+        y = administration_notice(c, top + 16, "Configuration changed during review", "The resolution was rejected. Refresh the conflicting changes and review the final value again.", tone="red")
+        administration_action(c, ADMIN_LEFT, y + 16, 174, "Refresh and review", "#compare", primary=True)
+        return y + 72
+    top = configuration_impact(c, top)
+    if state == "compare":
+        administration_rule(c, top)
+        c.txt(ADMIN_LEFT, top + 25, "The service stays paused until a resolution is accepted.", "small muted")
+        administration_link(c, ADMIN_RIGHT, top + 25, "Cancel review", "#overview", anchor="end")
+        return top + 44
+    y = administration_section(c, top, "Review resolution", "icon-signed", "Both conflicting facts are referenced")
+    c.txt(ADMIN_LEFT, y + 25, "Final Probe URL · editable draft", "small muted")
+    choice_b = state == "review-b"
+    c.add('<g data-ui="conflict-final-value" data-target="demo-work" data-references="demo-work-update-a demo-work-update-b">')
+    flow_input(c, ADMIN_LEFT, y + 35, ADMIN_RIGHT - ADMIN_LEFT, CONFLICT_PROBE_URLS[choice_b], height=LIST_CONTROL_HEIGHT)
+    c.add('</g>')
+    c.txt(ADMIN_LEFT, y + 96, "A newer conflict requires another review.", "small muted")
+    administration_link(c, ADMIN_LEFT, y + 130, "Cancel", "#compare")
+    administration_action(c, ADMIN_RIGHT - 180, y + 108, 180, "Save resolution", "#resolved-b" if choice_b else "#resolved-a",
+                          primary=True, action="submit-conflict-resolution")
+    return y + 164
+
+
+def administration_configuration_draw(c: Canvas, state: str) -> int:
     resolved = state in ("resolved-a", "resolved-b")
-    choice_b = state in ("review-b", "resolved-b")
-    administration_heading(c, "Configuration state", "See which configuration is effective here and resolve affected objects.")
-    administration_link(c, 1538, 229, "View event history →", "08-events.svg", anchor="end")
-    search_control(c, 328, 286, 492, "Find a service, policy or device", height=42)
-    administration_action(c, 838, 286, 170, "All objects · 5", "#" + state if resolved else "#overview")
+    y = administration_section(c, ADMIN_TOP, "Configuration state", "icon-service", "Current projection on demo-control-a")
+    search_width = 356
+    search_control(c, ADMIN_LEFT, y + 14, search_width, "Find a service, policy or device", height=LIST_CONTROL_HEIGHT)
+    x = ADMIN_LEFT + search_width + LIST_CONTROL_GAP
+    administration_action(c, x, y + 14, 136, "All objects · 5", "#" + state if resolved else "#overview")
     if resolved:
-        c.txt(1040, 312, "No conflicts here", "small green")
-        c.txt(1538, 312, "Resolution · control-a · sequence 25", "small muted", "end")
+        c.txt(x + 136 + LIST_CONTROL_GAP, y + 36, "No conflicts here", "small green")
+        c.txt(ADMIN_RIGHT, y + 36, "Resolution accepted · sequence 25", "small muted", "end")
     else:
-        administration_action(c, 1024, 286, 170, "Conflicts · 1", "#compare")
-        administration_link(c, 1538, 312, "Configuration sources", "#sources", anchor="end")
+        administration_action(c, x + 136 + LIST_CONTROL_GAP, y + 14, 124, "Conflicts · 1", "#compare")
+        administration_link(c, ADMIN_RIGHT, y + 36, "Configuration sources", "#sources", anchor="end")
+    top = y + 64
     if state == "sources":
-        c.txt(328, 381, "Verified configuration sources", "section")
-        c.txt(328, 412, "These are the independent issuer chains known by control-a.", "small muted")
-        for x, label in ((328, "ISSUER"), (800, "VERIFIED THROUGH"), (1162, "LATEST LOCAL CHANGE AT PEER")):
-            c.txt(x, 461, label, "eyebrow muted")
-        for y, issuer, seq in ((508, "demo-control-a", "24"), (567, "demo-control-b", "18")):
-            c.txt(328, y, issuer, "body mono")
-            c.txt(800, y, "Sequence " + seq, "body mono")
-            c.txt(1162, y, "Unknown · no current evidence", "small amber")
-            c.line(328, y + 24, 1538, y + 24)
-        c.txt(328, 636, "Sequence numbers from different issuers do not indicate which control is ahead.", "body")
-        c.txt(328, 668, "Only redacted values and references are shown. Private keys and device credentials stay on controls.", "small muted")
-        administration_action(c, 328, 710, 180, "Back to objects", "#overview")
-        return
-    for x, label in ((344, "OBJECT"), (692, "CURRENT RESULT"), (1024, "EFFECT / ACTION")):
-        c.txt(x, 370, label, "eyebrow muted")
-    c.line(328, 388, 1538, 388)
+        return configuration_sources(c, top)
+    top = administration_header(c, top, ((ADMIN_LEFT, "Object"), (697, "Current result"), (1070, "Effect")))
     c.add(f'<g data-ui="configuration-object" data-target="demo-work" data-result="{"effective" if resolved else "suspended"}">')
-    c.rect(328, 388, 1210, 90, "#EFF8F2" if resolved else "#FFF8EC", "none", 0)
-    c.txt(344, 423, "demo-work", "body mono")
-    c.txt(344, 452, "Service · destination rules", "small muted")
-    c.txt(692, 423, "Effective here" if resolved else "Suspended · conflicting changes", "body " + ("green" if resolved else "amber"))
-    c.txt(692, 452, "Resolution accepted by control-a" if resolved else "Two changes need your review", "small muted")
-    c.txt(1024, 423, "Authorized routes can be derived" if resolved else "No active destinations or routes", "body")
-    c.txt(1024, 452, "Device application is checked separately" if resolved else "Other services are unaffected", "small muted")
-    administration_link(c, 1518, 453, "View result" if resolved else "Resolve →", "#resolved-b" if choice_b else "#resolved-a" if resolved else "#compare", anchor="end")
-    c.line(328, 478, 1538, 478)
-    if resolved:
-        administration_notice(c, 502, "Conflict resolved on control-a", "A new change references both conflicting changes. The original signed records remain intact.", tone="green")
-        c.txt(348, 613, "Final destinations", "small muted")
-        c.txt(648, 613, "work.example + .cdn.work.example" if choice_b else "work.example", "body mono")
-        c.txt(348, 651, "Other controls", "small muted")
-        c.txt(648, 651, "Unknown · no receipt evidence for this resolution", "body amber")
-        c.txt(348, 689, "Device application", "small muted")
-        c.txt(648, 689, "Unknown · waiting for a report using the updated view", "body amber")
-        c.txt(348, 732, "Effective configuration does not establish that the service is reachable.", "small muted")
-        end = 768
-    elif state in ("compare", "review-a", "review-b", "changed"):
-        c.txt(348, 519, "Choose the destinations this service should use", "section")
-        c.txt(348, 548, "Review both changes. Neither the latest timestamp nor the higher sequence wins automatically.", "small muted")
-        for x, title, source, targets, fact in (
-            (348, "Change A", "demo-control-a · sequence 21", "work.example", "demo-work-update-a"),
-            (958, "Change B", "demo-control-b · sequence 18", "work.example + .cdn.work.example", "demo-work-update-b"),
-        ):
-            c.txt(x, 590, title, "body")
-            c.txt(x, 619, source, "small muted")
-            c.txt(x, 660, targets, "body mono")
-            c.txt(x, 692, "Service type · Internet", "small muted")
-            c.txt(x, 721, "Reference · " + fact, "small mono muted")
-        c.line(930, 570, 930, 738)
-        administration_action(c, 348, 756, 250, "Use destinations from A", "#review-a", primary=state == "review-a")
-        administration_action(c, 958, 756, 250, "Use destinations from B", "#review-b", primary=choice_b)
-        if state == "changed":
-            administration_notice(c, 824, "Configuration changed while you were reviewing", "Nothing was saved. Refresh all conflicting changes and review the final value again.", tone="red")
-            administration_action(c, 348, 917, 220, "Refresh and review", "#compare", primary=True)
-            end = 989
-        elif state in ("review-a", "review-b"):
-            configuration_impact(c, 831)
-            c.txt(348, 1014, "Final destinations · editable draft", "small muted")
-            c.add('<g data-ui="conflict-final-value" data-target="demo-work" data-references="demo-work-update-a demo-work-update-b">')
-            flow_input(c, 348, 1027, 1170, "work.example, .cdn.work.example" if choice_b else "work.example")
-            c.add('</g>')
-            c.txt(348, 1094, "Both conflicting facts are included. A newer conflict requires another review.", "small muted")
-            administration_action(c, 1288, 1113, 230, "Save resolution", "#resolved-b" if choice_b else "#resolved-a", primary=True, action="submit-conflict-resolution")
-            administration_link(c, 348, 1140, "Cancel", "#compare")
-            end = 1174
-        else:
-            configuration_impact(c, 831)
-            c.txt(348, 1024, "Select a final value before submitting. The service stays suspended until a resolution is accepted.", "small muted")
-            administration_link(c, 348, 1065, "Cancel review", "#overview")
-            end = 1100
-    else:
-        c.txt(348, 519, "Two controls changed the same service independently.", "body")
-        c.txt(348, 550, "Review the destination differences, choose a final value, then save a resolution.", "small muted")
-        administration_action(c, 1288, 584, 230, "Compare changes", "#compare", primary=True)
-        administration_link(c, 348, 611, "View signed sources", "#sources")
-        end = 650
-    c.add('</g>')
-    if state in ("overview", "resolved-a", "resolved-b"):
-        rows = (("demo-video", "Service · media.example", "Destination rules available"),
-                ("demo-phone-f", "Device · selected policy media-access", "Policy assignment is effective here"),
-                ("demo-link-wg", "NetworkLink · WG", "Explicit relay is configured"),
-                ("demo-office", "LAN Service · gateway relay-west", "LAN mapping is configured"))
-        for index, (target, detail, impact) in enumerate(rows):
-            top = end + index * 82
-            c.line(328, top, 1538, top)
-            c.txt(344, top + 31, target, "body mono")
-            c.txt(344, top + 57, detail, "small muted")
-            c.txt(692, top + 31, "Effective here", "body green")
-            c.txt(1024, top + 31, impact, "small")
-        end += len(rows) * 82
-    c.line(328, end, 1538, end)
-    c.txt(348, end + 33, "Current state on control-a · historical changes remain in Events.", "small muted")
-
-
-def administration_administrators_draw(c: Canvas, state: str) -> None:
-    administration_heading(c, "Administrators", "Manage the browser certificates allowed to administer this network.")
-    administration_action(c, 1338, 210, 200, "+ Add certificate", "#add", primary=True)
-    adding = state in ("add", "invalid", "added")
-    if adding:
-        administration_link(c, 328, 311, "‹ All administrators", "#overview")
-        c.txt(328, 362, "Add an issued administrator certificate", "section")
-        c.txt(328, 394, "Import the public certificate and its chain. The private key and P12 stay with the administrator.", "small muted")
-        if state == "added":
-            administration_notice(c, 426, "demo-admin-new is trusted on control-a", "The exact certificate was added after chain validation. This does not confirm a successful browser login.", tone="green")
-            for y, label, value, tone in (
-                (540, "Certificate", "demo-admin-new · clientAuth", ""),
-                (583, "Expires (UTC)", "2030-12-31 00:00", ""),
-                (626, "control-a", "Trusted here · new leaf accepted", "green"),
-                (669, "control-b", "Unknown · no receipt evidence", "amber"),
-                (712, "Browser login and write", "Not verified with this certificate", "amber"),
-            ):
-                c.txt(348, y, label, "small muted")
-                c.txt(710, y, value, "body " + tone)
-            c.txt(348, 768, "Import the matching P12 on the admin device, then verify login, a management change and its readback.", "small muted")
-            c.txt(348, 798, "For a planned replacement, keep the old identity until those checks succeed.", "small muted")
-            administration_action(c, 348, 842, 230, "View replacement steps", "#replace")
-            return
-        c.txt(328, 443, "Public certificate and chain", "body")
-        flow_input(c, 328, 460, 880, "demo-admin-new-chain.pem" if state == "add" else "demo-untrusted-admin-chain.pem")
-        administration_action(c, 1224, 460, 314, "Choose another certificate", "#add")
-        c.add('<g data-ui="admin-public-certificate" data-private-key="excluded" data-leaf="demo-admin-new">')
-        for y, label, value in ((548, "Identity", "demo-admin-new"), (585, "Purpose", "clientAuth · administrator browser identity"),
-                                (622, "Expires (UTC)", "2030-12-31 00:00"), (659, "Fingerprint", "demo-admin-new-fingerprint · SHA-256")):
-            c.txt(328, y, label, "small muted")
-            c.txt(710, y, value, "body mono" if label == "Identity" else "body")
+    c.rect(ADMIN_X + 1, top, ADMIN_WIDTH - 2, TABLE_DETAIL_ROW_HEIGHT, "#EFF8F2" if resolved else "#FFF8EC", "none", 0)
+    c.txt(ADMIN_LEFT, top + 22, "demo-work", "body mono")
+    c.txt(ADMIN_LEFT, top + 41, "Service · Probe URL metadata", "small muted")
+    c.txt(697, top + 22, "Effective here" if resolved else "Suspended · conflicting changes", "body " + ("green" if resolved else "amber"))
+    c.txt(697, top + 41, "Resolution accepted on control-a" if resolved else "Two changes need review", "small muted")
+    c.txt(1070, top + 22, "Service projection restored" if resolved else "Service access paused", "body")
+    c.txt(1070, top + 41, "Device application pending readback" if resolved else "Claim paused for affected invitations", "small muted")
+    administration_link(c, ADMIN_RIGHT, top + 33, "View result" if resolved else "Resolve →", "#" + state if resolved else "#compare", anchor="end")
+    top += TABLE_DETAIL_ROW_HEIGHT
+    administration_rule(c, top)
+    if state in ("compare", "review-a", "review-b", "changed"):
+        bottom = configuration_compare(c, top, state)
         c.add('</g>')
-        if state == "invalid":
-            administration_notice(c, 699, "Certificate chain could not be verified", "No administrator access was granted. Supply a certificate issued by the configured administrator authority.", tone="red")
-            administration_action(c, 328, 802, 258, "Choose a valid certificate", "#add", primary=True)
-        else:
-            administration_notice(c, 699, "Certificate checks passed · access has not been granted", "Chain, intended use and validity were checked against the configured administrator trust material.", tone="green")
-            c.txt(328, 808, "Trust this exact certificate for full administration. Other controls apply the change after receiving it.", "body")
-            administration_action(c, 1318, 846, 220, "Trust certificate", "#added", primary=True, action="trust-validated-admin-leaf")
-            administration_link(c, 328, 873, "Cancel", "#overview")
-        administration_link(c, 328, 945, "Need a new certificate package? View local issuance steps →", "#replace")
-        return
+        return bottom
+    if resolved:
+        y = administration_section(c, top, "Resolution accepted on control-a", "icon-signed", "Both original signed records are preserved", tone="green")
+        top = administration_facts(c, y, (
+            ("Final Probe URL", CONFLICT_PROBE_URLS[state == "resolved-b"], "body mono"),
+            ("Other controls", "Unknown · no receipt evidence", "body amber"),
+            ("Device application", "Unknown · waiting for a report using the updated view", "body amber"),
+        ))
+        c.txt(ADMIN_LEFT, top + 25, "Service reachability requires a runtime result.", "small muted")
+        administration_link(c, ADMIN_RIGHT, top + 25, "View event history →", "08-events.svg", anchor="end")
+        top += 42
+    else:
+        c.rect(ADMIN_X + 1, top, ADMIN_WIDTH - 2, 68, "#FFFCF6", "none", 0)
+        c.txt(ADMIN_LEFT, top + 25, "Two controls changed the Probe URL independently.", "body")
+        administration_link(c, ADMIN_LEFT, top + 49, "View signed sources", "#sources")
+        administration_action(c, ADMIN_RIGHT - 166, top + 16, 166, "Compare changes", "#compare", primary=True)
+        top += 68
+    c.add('</g>')
+    rows = (
+        ("demo-video", "Internet Service · media.example", "Traffic scope available"),
+        ("demo-phone-f", "Device · selected policy media-access", "Policy assignment effective here"),
+        ("demo-link-wg", "NetworkLink · WG", "Explicit relay configured"),
+        ("demo-office", "LAN Service · gateway relay-west", "LAN mapping configured"),
+    )
+    for target, detail, impact in rows:
+        administration_rule(c, top)
+        c.txt(ADMIN_LEFT, top + 22, target, "body mono")
+        c.txt(ADMIN_LEFT, top + 41, detail, "small muted")
+        c.txt(697, top + 33, "Effective here", "body green")
+        c.txt(1070, top + 33, impact, "small")
+        top += TABLE_DETAIL_ROW_HEIGHT
+    administration_rule(c, top)
+    c.txt(ADMIN_LEFT, top + 25, "The list shows effective values and pending conflicts on this control.", "small muted")
+    if not resolved:
+        administration_link(c, ADMIN_RIGHT, top + 25, "View event history →", "08-events.svg", anchor="end")
+    return top + 44
+
+
+def administration_admin_certificate(c: Canvas, top: int, state: str) -> int:
+    administration_link(c, ADMIN_RIGHT, top - 15, "‹ All administrators", "#overview", anchor="end")
+    y = administration_section(c, top, "Add an issued certificate" if state != "added" else "Certificate added",
+                               "icon-signed", "Public leaf and chain")
+    if state == "added":
+        y = administration_notice(c, y + 16, "demo-admin-new is trusted on control-a",
+                                  "Chain validation passed and the exact leaf was accepted here.", tone="green")
+        administration_rule(c, y + 16)
+        y = administration_facts(c, y + 16, (
+            ("Certificate", "demo-admin-new · clientAuth", "body mono"),
+            ("Expires (UTC)", "2030-12-31 00:00", "body"),
+            ("control-a", "Trusted here · new leaf accepted", "body green"),
+            ("control-b", "Unknown · no receipt evidence", "body amber"),
+            ("Browser login and write", "Verification pending", "body amber"),
+        ))
+        c.txt(ADMIN_LEFT, y + 25, "Import the matching P12, then verify login, a management change and its readback.", "small muted")
+        c.txt(ADMIN_LEFT, y + 45, "Keep the old identity through verification during a planned replacement.", "small muted")
+        administration_action(c, ADMIN_LEFT, y + 62, 188, "View replacement steps", "#replace")
+        return y + 118
+    c.txt(ADMIN_LEFT, y + 23, "Public certificate and chain", "small muted")
+    file_width = 950
+    flow_input(c, ADMIN_LEFT, y + 33, file_width,
+               "demo-admin-new-chain.pem" if state == "add" else "demo-untrusted-admin-chain.pem", height=LIST_CONTROL_HEIGHT)
+    administration_action(c, ADMIN_LEFT + file_width + LIST_CONTROL_GAP, y + 33, ADMIN_RIGHT - ADMIN_LEFT - file_width - LIST_CONTROL_GAP,
+                          "Choose another certificate", "#add")
+    administration_rule(c, y + 85)
+    c.add('<g data-ui="admin-public-certificate" data-private-key="excluded" data-leaf="demo-admin-new">')
+    y = administration_facts(c, y + 85, (
+        ("Identity", "demo-admin-new", "body mono"),
+        ("Purpose", "clientAuth · administrator browser identity", "body"),
+        ("Expires (UTC)", "2030-12-31 00:00", "body"),
+        ("Fingerprint", "demo-admin-new-fingerprint · SHA-256", "body mono"),
+    ))
+    c.add('</g>')
+    if state == "invalid":
+        y = administration_notice(c, y + 16, "Certificate chain could not be verified",
+                                  "Access remains unchanged. Choose a certificate issued by the configured administrator authority.", tone="red")
+        administration_action(c, ADMIN_RIGHT - 220, y + 16, 220, "Choose a valid certificate", "#add", primary=True)
+    else:
+        y = administration_notice(c, y + 16, "Certificate checks passed · trust pending",
+                                  "Chain, intended use and validity were checked against the configured administrator authority.", tone="green")
+        c.txt(ADMIN_LEFT, y + 39, "Trust this exact certificate for full administration. Peers apply the change after receipt.", "small muted")
+        administration_action(c, ADMIN_RIGHT - 188, y + 16, 188, "Trust certificate", "#added", primary=True, action="trust-validated-admin-leaf")
+    administration_link(c, ADMIN_LEFT, y + 77, "View local issuance steps →", "#replace")
+    administration_link(c, ADMIN_RIGHT, y + 77, "Cancel", "#overview", anchor="end")
+    return y + 97
+
+
+def administration_administrators_draw(c: Canvas, state: str) -> int:
+    y = administration_section(c, ADMIN_TOP, "Administrators", "icon-lock", "Browser access")
+    c.txt(ADMIN_LEFT, y + 34, "Manage the exact certificates trusted for administration.", "body")
+    if state in ("add", "invalid", "added"):
+        return administration_admin_certificate(c, y + 60, state)
+    administration_action(c, ADMIN_RIGHT - 174, y + 12, 174, "+ Add certificate", "#add", primary=True)
     revoked = state == "revoked"
-    c.txt(328, 312, "Browser identity is separate from website HTTPS identity.", "body")
-    c.txt(1538, 312, "3 known certificate identities", "small muted", "end")
-    for x, label in ((344, "ADMINISTRATOR"), (734, "EXPIRES (UTC)"), (1040, "ACCESS ON THIS CONTROL")):
-        c.txt(x, 365, label, "eyebrow muted")
-    c.line(328, 384, 1538, 384)
+    top = administration_header(c, y + 60, (
+        (ADMIN_LEFT, "Administrator · 3 identities"), (733, "Expires (UTC)"), (1060, "Access on this control"),
+    ))
     rows = (
         ("demo-admin-primary", "Current browser identity", "2030-12-31 00:00", "Trusted", "green"),
         ("demo-admin-backup", "Additional administrator", "2030-06-30 00:00", "Revoked" if revoked else "Trusted", "red" if revoked else "green"),
         ("demo-admin-retired", "Previous certificate", "2029-12-31 00:00", "Revoked · expired", "muted"),
     )
     for index, (identity, note, expiry, status, tone) in enumerate(rows):
-        top = 384 + index * 86
         c.add(f'<g data-ui="administrator" data-leaf="{identity}" data-access="{status.lower()}">')
         if index == 1:
-            c.rect(328, top, 1210, 86, "#EEF4FA", "none", 0)
-        c.txt(344, top + 32, identity, "body mono")
-        c.txt(344, top + 59, note, "small muted")
-        c.txt(734, top + 32, expiry, "body")
-        c.txt(1040, top + 32, status, "body " + tone)
+            c.rect(ADMIN_X + 1, top, ADMIN_WIDTH - 2, TABLE_DETAIL_ROW_HEIGHT, SELECTED_BG, "none", 0)
+            c.rect(ADMIN_X + 1, top, 3, TABLE_DETAIL_ROW_HEIGHT, ROUTE_BLUE, "none", 0)
+        c.txt(ADMIN_LEFT, top + 22, identity, "body mono")
+        c.txt(ADMIN_LEFT, top + 41, note, "small muted")
+        c.txt(733, top + 33, expiry, "body numeric")
+        c.txt(1060, top + 33, status, "body " + tone)
         if index == 1:
-            administration_link(c, 1518, top + 34, "Details", "#revoked" if revoked else "#overview", anchor="end")
-        c.line(328, top + 86, 1538, top + 86)
+            administration_link(c, ADMIN_RIGHT, top + 33, "Details", "#revoked" if revoked else "#overview", anchor="end")
+        top += TABLE_DETAIL_ROW_HEIGHT
+        administration_rule(c, top)
         c.add('</g>')
     if state == "replace":
-        c.txt(348, 684, "Replace an administrator certificate", "section")
-        c.txt(348, 716, "Generate a new identity on a control. This page never downloads a P12 or its password.", "small muted")
-        steps = (
-            (765, "1", "Generate on the control", "Use the protected local issuance command to create a new key, certificate and admin.p12."),
-            (839, "2", "Retrieve and import", "Manually retrieve admin.p12 and its separate password file. Import them on the admin device."),
-            (913, "3", "Trust and verify the new identity", "Add the issued public certificate; verify a real login, management write and readback."),
-        )
-        for y, number, title, detail in steps:
-            c.txt(348, y, number, "body muted")
-            c.txt(382, y, title, "body")
-            c.txt(382, y + 27, detail, "small muted")
-        c.txt(348, 990, "Then revoke the old certificate separately. If it is lost or compromised, revoke it without waiting for replacement.", "small muted")
-        administration_action(c, 348, 1021, 240, "Add issued certificate", "#add", primary=True)
-        administration_action(c, 610, 1021, 240, "Revoke old certificate", "#revoke")
-        c.txt(348, 1102, "Package generation does not grant access. Deleting a package does not revoke a trusted certificate.", "small muted")
-    elif state == "revoke":
-        c.txt(348, 685, "Revoke demo-admin-backup?", "section")
-        c.txt(348, 727, "Exact certificate · demo-admin-backup-fingerprint", "body mono")
-        c.txt(348, 765, "After this control accepts the change, it rejects this certificate and closes its management connections.", "body")
-        c.txt(348, 798, "Other controls enforce revocation after receiving the change. Their result must be checked separately.", "small muted")
-        c.txt(348, 840, "You are signed in as demo-admin-primary. This action does not revoke your current certificate.", "small")
-        administration_action(c, 1308, 883, 210, "Revoke certificate", "#revoked", primary=True, action="revoke-exact-admin-leaf")
-        administration_link(c, 348, 910, "Cancel", "#overview")
-    elif revoked:
-        administration_notice(c, 666, "demo-admin-backup was revoked on control-a", "New requests are rejected here and existing management connections for this certificate are closed.", tone="green")
-        for y, name, result, tone in ((786, "demo-control-a", "Revocation applied · connections closed", "green"),
-                                     (835, "demo-control-b", "Unknown · no receipt evidence", "amber")):
-            c.txt(348, y, name, "body mono")
-            c.txt(822, y, result, "body " + tone)
-            c.line(348, y + 22, 1518, y + 22)
-        c.txt(348, 905, "The certificate may still be accepted by a control that has not received revocation.", "small muted")
-        administration_action(c, 348, 943, 240, "Replacement instructions", "#replace")
+        y = administration_section(c, top, "Replace an administrator certificate", "icon-signed", "Local issuance")
+        for title, detail in (
+            ("1. Generate on the control", "Use the protected local issuance command to create a new key, certificate and admin.p12."),
+            ("2. Retrieve and import", "Manually retrieve admin.p12 and its separate password file. Import the package on the admin device."),
+            ("3. Trust and verify the new identity", "Add the issued public certificate. Verify browser login, a management change and its readback."),
+        ):
+            c.txt(ADMIN_LEFT, y + 22, title, "body")
+            c.txt(ADMIN_LEFT, y + 41, detail, "small muted")
+            y += TABLE_DETAIL_ROW_HEIGHT
+            administration_rule(c, y)
+        c.txt(ADMIN_LEFT, y + 25, "Revoke the old leaf after verification. Revoke a lost or compromised leaf immediately.", "small muted")
+        c.txt(ADMIN_LEFT, y + 45, "Trust and revocation apply to the public leaf. Keep the key, package and password in the protected operator channel.", "small muted")
+        administration_action(c, ADMIN_LEFT, y + 62, 184, "Add issued certificate", "#add", primary=True)
+        administration_action(c, ADMIN_LEFT + 184 + LIST_CONTROL_GAP, y + 62, 184, "Revoke old certificate", "#revoke")
+        return y + 118
+    if state == "revoke":
+        y = administration_section(c, top, "Revoke demo-admin-backup?", "icon-lock", "Exact certificate", tone="red")
+        y = administration_facts(c, y, (
+            ("Fingerprint", "demo-admin-backup-fingerprint · SHA-256", "body mono"),
+            ("Current browser identity", "demo-admin-primary", "body mono"),
+        ))
+        y = administration_notice(c, y + 16, "Access for this leaf will be revoked",
+                                  "This control rejects the leaf and closes its management connections after accepting the change. Check peer enforcement separately.")
+        administration_link(c, ADMIN_LEFT, y + 38, "Cancel", "#overview")
+        administration_action(c, ADMIN_RIGHT - 184, y + 16, 184, "Revoke certificate", "#revoked",
+                              primary=True, action="revoke-exact-admin-leaf")
+        return y + 72
+    if revoked:
+        y = administration_section(c, top, "Revocation result", "icon-signed", "demo-admin-backup")
+        y = administration_notice(c, y + 16, "Revoked on control-a",
+                                  "New requests are rejected here and existing management connections for this leaf are closed.", tone="green")
+        administration_rule(c, y + 16)
+        y = administration_facts(c, y + 16, (
+            ("demo-control-a", "Revocation applied · connections closed", "body green"),
+            ("demo-control-b", "Unknown · no receipt evidence", "body amber"),
+        ))
+        c.txt(ADMIN_LEFT, y + 25, "A control that has yet to receive revocation may still accept this certificate.", "small muted")
+        administration_action(c, ADMIN_LEFT, y + 42, 198, "Replacement instructions", "#replace")
+        return y + 98
+    y = administration_section(c, top, "Selected certificate", "icon-signed", "demo-admin-backup")
+    y = administration_facts(c, y, (
+        ("Fingerprint", "demo-admin-backup-fingerprint · SHA-256", "body mono"),
+        ("demo-control-a", "Trusted here · full administration", "body green"),
+        ("demo-control-b", "Unknown · no fresh readback", "body amber"),
+    ))
+    administration_action(c, ADMIN_LEFT, y + 16, 198, "Replacement instructions", "#replace")
+    administration_action(c, ADMIN_LEFT + 198 + LIST_CONTROL_GAP, y + 16, 174, "Revoke certificate", "#revoke")
+    administration_link(c, ADMIN_RIGHT, y + 38, "View website certificates →", "09-administration-certificates.svg", anchor="end")
+    return y + 72
+
+
+def administration_certificate_downloads(c: Canvas, top: int, renewed: bool) -> int:
+    y = administration_section(c, top, "Public certificate files", "icon-release", "Authenticated download · public material only")
+    y = administration_header(c, y, ((ADMIN_LEFT, "File type"), (687, "File and scope")))
+    downloads = (
+        ("Website certificate", "demo-control-a.crt", "Leaf for the serving control-a entry", "leaf"),
+        ("Certificate chain", "demo-control-a-chain.pem", "Website leaf and public chain", "chain"),
+        ("Website trust root", "demo-website-root.crt", "Public trust certificate for .loom", "root"),
+    )
+    for label, filename, detail, kind in downloads:
+        c.add(f'<g data-ui="certificate-download" data-kind="{kind}" data-generation="{"renewed" if renewed else "current"}" data-audience="authenticated-admin" data-private-key="excluded">')
+        c.txt(ADMIN_LEFT, y + 33, label, "body")
+        c.txt(687, y + 22, filename, "body mono")
+        c.txt(687, y + 41, detail, "small muted")
+        c.add(f'<g data-ui="download-public-certificate" data-source="verified-{kind}">')
+        c.button(ADMIN_RIGHT - 132, y + 10, 132, "Download", height=LIST_CONTROL_HEIGHT)
+        c.add('</g></g>')
+        y += TABLE_DETAIL_ROW_HEIGHT
+        administration_rule(c, y)
+    c.txt(ADMIN_LEFT, y + 25, "Get the initial trust root through an independently trusted delivery channel.", "small muted")
+    c.txt(ADMIN_LEFT, y + 45, "Browser trust for .loom, administrator login and the localhost development certificate are managed separately.", "small muted")
+    administration_link(c, ADMIN_RIGHT, y + 45, "‹ Certificate details", "#complete" if renewed else "#overview", anchor="end")
+    return y + 66
+
+
+def administration_certificate_prepare(c: Canvas, y: int, state: str) -> int:
+    if state == "renewal":
+        y = administration_facts(c, y, (
+            ("Control / Web entry", "demo-control-a · demo-web-a-next", "body mono"),
+            ("Website name", "control.loom · fixed for this entry", "body"),
+        ))
+        c.txt(ADMIN_LEFT, y + 25, "A new private key is generated and kept on control-a. Export the bound request to the offline issuer.", "small muted")
+        c.txt(ADMIN_LEFT, y + 45, "The current certificate remains in service during preparation.", "small muted")
+        administration_link(c, ADMIN_LEFT, y + 84, "Cancel preparation", "#overview")
+        administration_action(c, ADMIN_RIGHT - 230, y + 62, 230, "Generate signing request", "#request",
+                              primary=True, action="generate-bound-csr-on-owner")
+        return y + 114
+    y = administration_notice(c, y + 16, "Signing request is ready",
+                              "Bound to control-a, its Web entry and current membership proof. The private key remains on control-a.", tone="green")
+    c.txt(ADMIN_LEFT, y + 35, "demo-control-a-web-request.zip", "body mono")
+    c.txt(ADMIN_LEFT, y + 55, "CSR, authenticated entry binding and membership proof", "small muted")
+    c.add('<g data-ui="download-bound-csr" data-control="demo-control-a" data-entry="demo-web-a-next" data-private-key="excluded">')
+    c.button(ADMIN_RIGHT - 216, y + 21, 216, "Download signing request", height=LIST_CONTROL_HEIGHT)
+    c.add('</g>')
+    y = administration_section(c, y + 76, "2. Sign the request offline", "icon-lock")
+    c.txt(ADMIN_LEFT, y + 25, "Verify the request signature, member, key and entry before signing for control.loom.", "small muted")
+    c.txt(ADMIN_LEFT, y + 45, "Return the signed chain and keep the website root key offline.", "small muted")
+    c.txt(ADMIN_LEFT, y + 83, "The pending key and entry are recovered from protected local state when you return.", "small muted")
+    administration_action(c, ADMIN_RIGHT - 230, y + 61, 230, "Import signed certificate", "#import", primary=True)
+    return y + 113
+
+
+def administration_certificate_import(c: Canvas, y: int, state: str) -> int:
+    c.txt(ADMIN_LEFT, y + 23, "Signed certificate chain", "small muted")
+    file_width = 982
+    flow_input(c, ADMIN_LEFT, y + 33, file_width, "demo-control-a-signed-chain.pem", height=LIST_CONTROL_HEIGHT)
+    administration_action(c, ADMIN_LEFT + file_width + LIST_CONTROL_GAP, y + 33, ADMIN_RIGHT - ADMIN_LEFT - file_width - LIST_CONTROL_GAP,
+                          "Choose certificate file", "#import")
+    administration_rule(c, y + 85)
+    y = administration_facts(c, y + 85, (
+        ("New certificate", "control.loom · expires 2031-01-01 00:00 UTC", "body"),
+        ("Local signing request", "demo-web-a-next · demo-control-a", "body mono"),
+    ))
+    if state == "import-failed":
+        y = administration_notice(c, y + 16, "Certificate does not match the pending private key",
+                                  "The current entry is still serving. Import the chain signed for this request.", tone="red")
+        administration_action(c, ADMIN_RIGHT - 190, y + 16, 190, "Choose another file", "#import", primary=True)
+    elif state == "ready":
+        y = administration_notice(c, y + 16, "Certificate and prepared entry checks passed",
+                                  "Chain, name, use, validity and key match verified. TLS and Web preflight passed with SNI control.loom.", tone="green")
+        c.txt(ADMIN_LEFT, y + 38, "Verify formal browser access before retiring the previous entry.", "small muted")
+        administration_action(c, ADMIN_RIGHT - 210, y + 16, 210, "Activate new certificate", "#verify",
+                              primary=True, action="activate-preflighted-web-entry")
     else:
-        c.txt(348, 685, "demo-admin-backup", "section mono")
-        c.txt(348, 724, "Trusted for full administration", "body")
-        c.txt(348, 759, "Fingerprint · demo-admin-backup-fingerprint · SHA-256", "small mono muted")
-        c.txt(348, 800, "control-a · trusted here", "small green")
-        c.txt(862, 800, "control-b · unknown, no fresh readback", "small amber")
-        administration_action(c, 348, 837, 248, "Replacement instructions", "#replace")
-        administration_action(c, 618, 837, 208, "Revoke certificate", "#revoke")
-        c.line(328, 925, 1538, 925)
-        c.txt(348, 961, "Need to install an administrator identity on another computer?", "body")
-        c.txt(348, 993, "Retrieve the protected P12 and password from the control, then import them on the admin device.", "small muted")
-        c.txt(348, 1021, "Public website certificates are available separately under Web certificates.", "small muted")
-        administration_link(c, 348, 1062, "View website certificates →", "09-administration-certificates.svg")
+        y = administration_notice(c, y + 16, "File selected · preflight pending",
+                                  "Validate the certificate against this request, then check TLS and Web on the prepared entry.")
+        administration_action(c, ADMIN_RIGHT - 210, y + 16, 210, "Validate and preflight", "#ready",
+                              primary=True, action="validate-chain-and-preflight")
+    return y + 72
 
 
-def administration_certificates_draw(c: Canvas, state: str) -> None:
-    administration_heading(c, "Web certificates", "Website identity for https://control.loom/ · administrator login is managed separately.")
-    done, failed = state in ("complete", "downloads-renewed"), state == "activation-failed"
-    administration_action(c, 1328, 210, 210, "Download trust root", "#downloads-renewed" if done else "#downloads", action="download-public-website-root")
-    c.txt(328, 310, "2 control nodes", "section")
-    c.txt(638, 310, "1 unknown" if done else "1 renewal reminder · 1 unknown", "body muted")
-    c.txt(1538, 310, "As of 2030-01-01 00:00 UTC", "small muted", "end")
-    for x, label in ((344, "CONTROL / ENTRY"), (744, "EXPIRES (UTC)"), (1084, "CURRENT RESULT")):
-        c.txt(x, 365, label, "eyebrow muted")
-    c.line(328, 385, 1538, 385)
+def administration_certificate_readback(c: Canvas, y: int, state: str) -> int:
+    done, failed = state == "complete", state == "activation-failed"
+    if done:
+        y = administration_notice(c, y + 16, "Renewal verified · new certificate is serving",
+                                  "Formal browser access passed. The previous entry was drained and retired after verification.", tone="green")
+    elif failed:
+        y = administration_notice(c, y + 16, "New entry failed browser verification",
+                                  "New connections to the failed entry are closed. The previous valid entry continues serving.", tone="red")
+    else:
+        y = administration_notice(c, y + 16, "New entry is serving · browser verification pending",
+                                  "The previous valid entry remains in service while you verify the new entry.")
+    administration_rule(c, y + 16)
+    y = administration_facts(c, y + 16, (
+        ("New entry", "Serving · browser verified" if done else "Draining · new connections closed" if failed else "Serving · browser check pending",
+         "body green" if done else "body red" if failed else "body amber"),
+        ("Previous entry", "Retired after browser verification" if done else "Serving · valid until 2030-01-25", "body"),
+        ("Trust root", "Unchanged · existing browser trust applies", "body"),
+    ))
+    if done:
+        c.txt(ADMIN_LEFT, y + 38, "The verified leaf fingerprint matches the new control-a entry. The peer readback is unknown.", "small muted")
+        administration_action(c, ADMIN_RIGHT - 200, y + 16, 200, "Download current chain", "#downloads-renewed")
+        return y + 72
+    if failed:
+        c.txt(ADMIN_LEFT, y + 38, "Check the new entry from the protected local CLI before preparing another attempt.", "small muted")
+        administration_action(c, ADMIN_RIGHT - 184, y + 16, 184, "Review certificate", "#overview")
+        return y + 72
+    c.txt(ADMIN_LEFT, y + 25, "Use the control.loom TLS identity and authenticate in the target browser.", "small muted")
+    c.txt(ADMIN_LEFT, y + 45, "Check that the browser readback identifies the new entry and its exact leaf fingerprint.", "small muted")
+    administration_action(c, ADMIN_RIGHT - 246, y + 22, 246, "Verify new entry in browser", "#complete",
+                          primary=True, action="browser-readback-new-web-entry")
+    return y + 78
+
+
+def administration_certificates_draw(c: Canvas, state: str) -> int:
+    renewed = state in ("complete", "downloads-renewed")
+    y = administration_section(c, ADMIN_TOP, "Web certificates", "icon-lock", "Website identity · control.loom")
+    c.txt(ADMIN_LEFT, y + 34, "2 control nodes · 1 unknown" if renewed else "2 control nodes · 1 renewal reminder · 1 unknown", "body")
+    c.txt(1120, y + 34, "As of 2030-01-01 00:00 UTC", "small muted numeric")
+    administration_action(c, ADMIN_RIGHT - 176, y + 12, 176, "Download trust root", "#downloads-renewed" if renewed else "#downloads",
+                          action="download-public-website-root")
+    top = administration_header(c, y + 60, ((ADMIN_LEFT, "Control / entry"), (733, "Expires (UTC)"), (1060, "Current result")))
     for index, node in enumerate(("demo-control-a", "demo-control-b")):
-        top = 385 + index * 88
-        c.add(f'<g data-ui="web-certificate" data-control="{node}" data-readback="{"current" if index == 0 else "stale"}">')
-        if index == 0:
-            c.rect(328, top, 1210, 88, "#EEF4FA", "none", 0)
-        c.txt(344, top + 32, node, "body mono")
-        c.txt(344, top + 59, "Local serving entry · control.loom" if index == 0 else "Authenticated peer readback is stale", "small muted")
-        c.txt(744, top + 32, ("2031-01-01 00:00" if done else "2030-01-25 00:00") if index == 0 else "Unknown", "body" if index == 0 else "body amber")
-        c.txt(744, top + 59, ("365 days remaining" if done else "24 days remaining") if index == 0 else "No current expiry value", "small muted")
-        c.txt(1084, top + 32, ("Valid · renewed" if done else "Renew soon") if index == 0 else "Needs fresh readback", "body " + ("green" if done and index == 0 else "amber"))
-        c.txt(1084, top + 59, "Serving readback verified" if done and index == 0 else "Current certificate remains in use" if index == 0 else "Expiry cannot be inferred", "small muted")
-        c.line(328, top + 88, 1538, top + 88)
+        local = index == 0
+        c.add(f'<g data-ui="web-certificate" data-control="{node}" data-readback="{"current" if local else "stale"}">')
+        if local:
+            c.rect(ADMIN_X + 1, top, ADMIN_WIDTH - 2, TABLE_DETAIL_ROW_HEIGHT, SELECTED_BG, "none", 0)
+            c.rect(ADMIN_X + 1, top, 3, TABLE_DETAIL_ROW_HEIGHT, ROUTE_BLUE, "none", 0)
+        c.txt(ADMIN_LEFT, top + 22, node, "body mono")
+        c.txt(ADMIN_LEFT, top + 41, "Serving entry · control.loom" if local else "Authenticated peer readback is stale", "small muted")
+        c.txt(733, top + 22, ("2031-01-01 00:00" if renewed else "2030-01-25 00:00") if local else "Unknown", "body numeric" if local else "body amber")
+        c.txt(733, top + 41, ("365 days remaining" if renewed else "24 days remaining") if local else "No current expiry value", "small muted")
+        c.txt(1060, top + 22, ("Valid · renewed" if renewed else "Renew soon") if local else "Needs fresh readback", "body " + ("green" if renewed and local else "amber"))
+        c.txt(1060, top + 41, ("Serving readback verified" if renewed else "Current certificate remains in use") if local else "Expiry unknown", "small muted")
+        top += TABLE_DETAIL_ROW_HEIGHT
+        administration_rule(c, top)
         c.add('</g>')
     if state in ("downloads", "downloads-renewed"):
-        c.txt(348, 604, "Download public certificate files", "section")
-        c.txt(348, 636, "Files are delivered through the authenticated management connection. No private keys are included.", "small muted")
-        downloads = (
-            ("Website certificate", "demo-control-a.crt", "Leaf for the current control-a entry", "leaf"),
-            ("Certificate chain", "demo-control-a-chain.pem", "Current website leaf and public chain", "chain"),
-            ("Website trust root", "demo-website-root.crt", "Public trust certificate for .loom", "root"),
-        )
-        for index, (label, filename, detail, kind) in enumerate(downloads):
-            top = 662 + index * 100
-            c.add(f'<g data-ui="certificate-download" data-kind="{kind}" data-generation="{"renewed" if done else "current"}" data-audience="authenticated-admin" data-private-key="excluded">')
-            c.line(328, top, 1538, top)
-            c.txt(348, top + 34, label, "body")
-            c.txt(744, top + 34, filename, "body mono")
-            c.txt(744, top + 65, detail, "small muted")
-            c.add(f'<g data-ui="download-public-certificate" data-source="verified-{kind}">')
-            c.button(1370, top + 22, 148, "Download", height=42)
-            c.add('</g></g>')
-        c.line(328, 962, 1538, 962)
-        c.txt(348, 1003, "Initial browser trust must come from an independently trusted delivery channel.", "body")
-        c.txt(348, 1035, "Downloading this root does not install it, grant admin access or replace the localhost development certificate.", "small muted")
-        administration_link(c, 348, 1081, "‹ Certificate details", "#complete" if done else "#overview")
-        return
+        return administration_certificate_downloads(c, top, renewed)
     if state == "overview":
-        c.txt(348, 604, "demo-control-a · serving certificate", "section")
-        values = ((646, "Website name", "control.loom"), (683, "Issuer", "demo-website-root"),
-                  (720, "Fingerprint", "demo-web-current-fingerprint · SHA-256"),
-                  (757, "Purpose", "HTTPS server · serverAuth · not a CA"))
-        for y, label, value in values:
-            c.txt(348, y, label, "small muted")
-            c.txt(744, y, value, "body mono" if label == "Website name" else "body")
-        administration_action(c, 348, 794, 198, "Download certificate", "#downloads", action="download-public-website-leaf")
-        administration_action(c, 562, 794, 198, "Download chain", "#downloads", action="download-public-website-chain")
-        administration_action(c, 1298, 794, 220, "Prepare renewal", "#renewal", primary=True)
-        c.line(328, 877, 1538, 877)
-        c.txt(348, 917, "Renew before 25 January", "body amber")
-        c.txt(348, 950, "Generate a bound request here, have it signed offline, then import the signed certificate chain.", "small muted")
-        c.txt(348, 980, "Keep the current entry until the new certificate and browser access have been verified.", "small muted")
-        c.txt(348, 1025, "Using the same trust root does not require browsers to import it again.", "small muted")
-        c.txt(348, 1090, "If this entry expires, use another valid control entry or the protected local CLI for recovery.", "small muted")
-        return
-    c.txt(348, 604, "Renew website certificate · demo-control-a", "section")
-    administration_link(c, 1518, 604, "Certificate details", "#complete" if done else "#overview", anchor="end")
-    if state == "renewal":
-        c.txt(348, 646, "1. Prepare a signing request", "body")
-        c.txt(348, 683, "Control", "small muted")
-        c.txt(744, 683, "demo-control-a · web entry demo-web-a-next", "body mono")
-        c.txt(348, 720, "Website name", "small muted")
-        c.txt(744, 720, "control.loom · fixed for this entry", "body")
-        c.txt(348, 760, "A new private key is generated on control-a and stays there. Only the bound request is exported.", "small muted")
-        c.txt(348, 789, "The website root signs offline. The current certificate remains in service during preparation.", "small muted")
-        administration_action(c, 1238, 831, 280, "Generate signing request", "#request", primary=True, action="generate-bound-csr-on-owner")
-        administration_link(c, 348, 858, "Cancel preparation", "#overview")
-    elif state == "request":
-        administration_notice(c, 634, "Signing request is ready", "Bound to control-a, its Web entry and current membership proof. The private key remains on control-a.", tone="green")
-        c.txt(348, 746, "demo-control-a-web-request.zip", "body mono")
-        c.txt(348, 775, "Includes CSR, authenticated node / entry binding and membership proof", "small muted")
-        c.add('<g data-ui="download-bound-csr" data-control="demo-control-a" data-entry="demo-web-a-next" data-private-key="excluded">')
-        c.button(1218, 725, 300, "Download signing request", height=42)
-        c.add('</g>')
-        c.line(328, 810, 1538, 810)
-        c.txt(348, 851, "2. Have the request signed offline", "body")
-        c.txt(348, 884, "Verify the request signature, member, key and entry before signing for control.loom.", "small muted")
-        c.txt(348, 912, "Return the signed certificate chain. Never transfer the website root private key to a control.", "small muted")
-        administration_action(c, 1218, 952, 300, "Import signed certificate", "#import", primary=True)
-        c.txt(348, 1024, "You can leave this page. The pending key and entry are recovered from protected local state.", "small muted")
+        y = administration_section(c, top, "Serving certificate", "icon-signed", "demo-control-a")
+        y = administration_facts(c, y, (
+            ("Website name", "control.loom", "body mono"),
+            ("Issuer", "demo-website-root", "body mono"),
+            ("Fingerprint", "demo-web-current-fingerprint · SHA-256", "body mono"),
+            ("Purpose", "HTTPS server · serverAuth · leaf certificate", "body"),
+        ))
+        administration_action(c, ADMIN_LEFT, y + 16, 176, "Download certificate", "#downloads", action="download-public-website-leaf")
+        administration_action(c, ADMIN_LEFT + 176 + LIST_CONTROL_GAP, y + 16, 150, "Download chain", "#downloads", action="download-public-website-chain")
+        administration_action(c, ADMIN_RIGHT - 184, y + 16, 184, "Prepare renewal", "#renewal", primary=True)
+        y = administration_notice(c, y + 68, "Renew before 25 January",
+                                  "Prepare a bound request, have it signed offline and import the signed chain while the current entry serves.")
+        c.txt(ADMIN_LEFT, y + 27, "If the entry expires, use another valid control entry or the protected local CLI for recovery.", "small muted")
+        return y + 47
+    title = {
+        "renewal": "1. Prepare a signing request", "request": "1. Signing request",
+        "import": "3. Import signed certificate", "import-failed": "3. Import signed certificate", "ready": "3. Activate prepared entry",
+        "verify": "4. Verify browser access", "activation-failed": "4. Browser verification failed", "complete": "4. Renewal complete",
+    }[state]
+    y = administration_section(c, top, title, "icon-signed", "Renewal on demo-control-a")
+    if state in ("renewal", "request"):
+        y = administration_certificate_prepare(c, y, state)
     elif state in ("import", "import-failed", "ready"):
-        c.txt(348, 645, "3. Import the signed certificate chain", "body")
-        flow_input(c, 348, 667, 866, "demo-control-a-signed-chain.pem")
-        administration_action(c, 1230, 667, 288, "Choose certificate file", "#import")
-        c.txt(348, 750, "New certificate", "small muted")
-        c.txt(744, 750, "control.loom · expires 2031-01-01 00:00 UTC", "body")
-        c.txt(348, 787, "Local signing request", "small muted")
-        c.txt(744, 787, "demo-web-a-next · demo-control-a", "body mono")
-        if state == "import-failed":
-            administration_notice(c, 820, "Certificate does not match the pending private key", "Nothing was activated. Import the chain signed for this request; the current entry is unchanged.", tone="red")
-            administration_action(c, 1258, 929, 260, "Choose another file", "#import", primary=True)
-        elif state == "ready":
-            administration_notice(c, 820, "Certificate and prepared entry checks passed", "Chain, name, use, validity and key match verified. TLS and Web preflight passed with SNI control.loom.", tone="green")
-            c.txt(348, 928, "Ready to serve · formal browser verification is still required before retiring the old entry.", "body")
-            administration_action(c, 1258, 963, 260, "Activate new certificate", "#verify", primary=True, action="activate-preflighted-web-entry")
-        else:
-            c.txt(348, 847, "The file has been selected; validation and preflight have not run yet.", "body amber")
-            c.txt(348, 883, "Check the certificate against this request, then preflight TLS and Web on the prepared entry.", "small muted")
-            administration_action(c, 1258, 928, 260, "Validate and preflight", "#ready", primary=True, action="validate-chain-and-preflight")
-    elif state in ("verify", "complete", "activation-failed"):
-        if done:
-            administration_notice(c, 634, "Renewal verified · new certificate is serving", "Formal browser access passed. The old entry was drained and retired after verification.", tone="green")
-        elif failed:
-            administration_notice(c, 634, "New entry failed browser verification", "New connections to the failed entry are closed. The previous valid entry continues serving.", tone="red")
-        else:
-            administration_notice(c, 634, "New entry is serving · browser verification is pending", "The previous entry is still serving. Activation alone does not prove the new entry works for a browser.")
-        rows = (("New entry", "Serving · browser verified" if done else "Draining · new connections closed" if failed else "Serving · browser check pending"),
-                ("Previous entry", "Retired after browser verification" if done else "Serving · valid until 2030-01-25"),
-                ("Trust root", "Unchanged · browsers do not need to import it again"))
-        for index, (label, value) in enumerate(rows):
-            y = 753 + index * 45
-            c.txt(348, y, label, "small muted")
-            c.txt(744, y, value, "body")
-        if done:
-            c.txt(348, 929, "The verified leaf fingerprint matches the new control-a entry. control-b still has no fresh readback.", "small muted")
-            administration_action(c, 348, 973, 230, "Download current chain", "#downloads-renewed")
-        elif failed:
-            c.txt(348, 920, "Failure · the target browser could not complete authenticated Web access to the new entry.", "small red")
-            c.txt(348, 951, "Check this entry from the protected local CLI before preparing a new attempt.", "small muted")
-            administration_action(c, 348, 988, 230, "Review certificate", "#overview")
-        else:
-            c.txt(348, 925, "Verify the new entry with control.loom TLS identity and an authenticated browser readback.", "body")
-            c.txt(348, 957, "A successful check must identify the new entry and certificate, not another control answering the same name.", "small muted")
-            administration_action(c, 1208, 993, 310, "Verify new entry in browser", "#complete", primary=True, action="browser-readback-new-web-entry")
-    c.line(328, 1110, 1538, 1110)
-    c.txt(348, 1145, "Renewal is local to this control. Other entries keep their own certificate and readback status.", "small muted")
+        y = administration_certificate_import(c, y, state)
+    else:
+        y = administration_certificate_readback(c, y, state)
+    administration_rule(c, y)
+    c.txt(ADMIN_LEFT, y + 25, "Renewal applies to this control’s Web entry. Peer entries have independent results.", "small muted")
+    administration_link(c, ADMIN_RIGHT, y + 25, "Certificate details", "#complete" if renewed else "#overview", anchor="end")
+    return y + 44
 
 
 # Numeric filename prefixes follow NAV order; Canvas names identify scenes.
@@ -3890,9 +4339,8 @@ PAGES = {
     "05-services": services,
     "05-services-lan": lambda: services(lan=True),
     "05-services-dns": services_dns,
-    "05-services-probes": probe_targets,
     "06-policies": policies,
-    "06-policies-new": lambda: policies(new=True),
+    "06-policies-new": new_policy,
     "06-policies-lan": lambda: policies(lan=True),
     "07-releases-linux": lambda: release_platform("linux"),
     "07-releases-android": lambda: release_platform("android"),

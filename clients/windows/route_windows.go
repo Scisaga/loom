@@ -49,6 +49,11 @@ func windowsRouteOptions(view control.DeviceView, preference clientmodel.Prefere
 	}
 	options := []portableRouteOption{}
 	for _, service := range view.Services {
+		if service.HasInternetScope() && preference.InternetServiceEnabled(service.ID) {
+			if next, err := clientmodel.DisableInternetService(preference, view, service.ID); err == nil {
+				options = append(options, portableRouteOption{Label: service.Name + " / 停用", ServiceID: service.ID, Preference: next})
+			}
+		}
 		for _, policy := range view.Policies {
 			if policy.ServiceID != service.ID || policy.Action != "allow" {
 				continue
@@ -58,7 +63,7 @@ func windowsRouteOptions(view control.DeviceView, preference clientmodel.Prefere
 				continue
 			}
 			selected := preference.PolicyForScope(service.Scope()) == policy.ID
-			if service.Kind == "internet" {
+			if service.Kind == "internet" && !service.HasInternetScope() {
 				selected = preference.PolicyID == policy.ID
 			}
 			if !selected && service.Kind == "internet" && hidden[policy.ID] > now.UnixMilli() {
@@ -228,7 +233,7 @@ func (app *portableGUI) setRoutePreference(preference clientmodel.Preference) (r
 	}
 	previous := store.Preference()
 	changedScopes := map[string]bool{}
-	for _, scope := range clientmodel.ChangedSelectorScopes(previous, preference) {
+	for _, scope := range clientmodel.ChangedSelectorScopes(previous, preference, store.LKG().View) {
 		changedScopes[scope] = true
 	}
 	if err := store.SetPreference(preference); err != nil {
@@ -264,11 +269,11 @@ func (app *portableGUI) setRoutePreference(preference clientmodel.Preference) (r
 		lkg := store.LKG()
 		selector, selectErr := windowsRuntimeSelector(app.root, lkg.ViewDigest)
 		if selectErr == nil {
-			_, selectErr = clientadapter.RejectSelections(app.ctx, selector, clientmodel.ChangedSelectorScopes(previous, preference))
+			_, selectErr = clientadapter.RejectSelections(app.ctx, selector, clientmodel.ChangedSelectorScopes(previous, preference, lkg.View), preference)
 		}
 		if selectErr == nil {
 			selectErr = func() error {
-				routes, _, err := clientadapter.AccessProjection(lkg.View, clientmodel.MeasurementPolicies(preference))
+				routes, err := clientadapter.AccessCandidates(lkg.View, clientmodel.MeasurementPolicies(preference, lkg.View))
 				if err != nil {
 					return err
 				}
@@ -301,7 +306,7 @@ func (app *portableGUI) setRoutePreference(preference clientmodel.Preference) (r
 					scopes = append(scopes, scope)
 				}
 				sort.Strings(scopes)
-				blocked, rejectErr := clientadapter.RejectSelections(app.ctx, selector, scopes)
+				blocked, rejectErr := clientadapter.RejectSelections(app.ctx, selector, scopes, preference)
 				confirmed = rejectErr == nil && len(blocked) == len(scopes)
 				selectErr = errors.Join(selectErr, rejectErr)
 			}

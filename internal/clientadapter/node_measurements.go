@@ -141,7 +141,7 @@ func ObserveNodeMeasurements(ctx context.Context, view control.DeviceExecution, 
 		task.run = func(ctx context.Context) (*int64, *control.HY2Transfer, bool, error) {
 			resource := resources[link.ResourceID]
 			if resource.Kind == "hysteria2" {
-				result, err := probeFirstHop(ctx, control.ResourceProbe{NetworkID: view.NetworkID, Resource: resource, Credential: credentials[resource.ID], SpecDigest: spec}, view.DNSServers, now())
+				result, err := probeFirstHop(ctx, control.ResourceProbe{NetworkID: view.NetworkID, SourceNodeID: view.DeviceID, Resource: resource, Credential: credentials[resource.ID], SpecDigest: spec}, view.DNSServers, now())
 				return result.roundTripMS, result.transfer, err == nil, err
 			}
 			rtt, err := measureWireGuardEcho(ctx, view.NetworkID, resource, resource.ID, protocol.TransportEcho, "", spec)

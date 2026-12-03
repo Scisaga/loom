@@ -64,11 +64,20 @@ func updateReportRange(tx *bolt.Tx, group storedReportRange) error {
 	if tree == nil {
 		return errors.New("report tree unavailable")
 	}
-	digest, err := reportLeafDigest(tx, group)
+	ids, err := rangeIDs(tx, group)
 	if err != nil {
 		return err
 	}
-	if err := tree.Put(reportTreeKey(group), []byte(digest)); err != nil {
+	var digest string
+	if len(ids) > 0 {
+		sort.Strings(ids)
+		raw, err := CanonicalEncode(ids)
+		if err != nil {
+			return err
+		}
+		digest = ReleaseDigest(raw)
+	}
+	if err := putReportTreeDigest(tree, group, digest); err != nil {
 		return err
 	}
 	for group.scope.Height < 64 {
@@ -82,11 +91,22 @@ func updateReportRange(tx *bolt.Tx, group storedReportRange) error {
 		if err != nil {
 			return err
 		}
-		if err := tree.Put(reportTreeKey(group), []byte(reportParentDigest(left, right))); err != nil {
+		value := ""
+		if left != "" || right != "" {
+			value = reportParentDigest(left, right)
+		}
+		if err := putReportTreeDigest(tree, group, value); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func putReportTreeDigest(tree *bolt.Bucket, group storedReportRange, digest string) error {
+	if digest == "" {
+		return tree.Delete(reportTreeKey(group))
+	}
+	return tree.Put(reportTreeKey(group), []byte(digest))
 }
 func ensureReportTreeIndex(tx *bolt.Tx) error {
 	index := tx.Bucket(reportIndexBucket)
@@ -249,7 +269,7 @@ func (store *ObservationStore) reportPrefixMatches(ctx context.Context, network 
 }
 
 func (store *ObservationStore) reportRanges(ctx context.Context, projection Projection) (reportRanges, error) {
-	result := reportRanges{3, projection.NetworkID, []reportRangeSummary{}, []reportRangeSummary{}}
+	result := reportRanges{Schema: 3, NetworkID: projection.NetworkID, Ranges: []reportRangeSummary{}, Heads: []reportRangeSummary{}}
 	prefix := append([]byte{64}, []byte(projection.NetworkID+"\x00")...)
 	err := store.withDatabase(ctx, false, func(tx *bolt.Tx) error {
 		tree := tx.Bucket(reportIndexBucket).Bucket(reportTreeBucket)
@@ -291,6 +311,13 @@ func (store *ObservationStore) reportRanges(ctx context.Context, projection Proj
 			}
 			result.Ranges = append(result.Ranges, root)
 			result.Heads = append(result.Heads, summaryOf(head, digest))
+			through, err := reportPrunedThrough(tx, reportOwner{projection.NetworkID, device})
+			if err != nil {
+				return err
+			}
+			if through != 0 {
+				result.Pruned = append(result.Pruned, reportPruneBound{device, through})
+			}
 		}
 		return nil
 	})

@@ -87,6 +87,9 @@ func executionPolicyProjection(view DeviceExecution, policy NetworkPolicy) (map[
 	}
 	local := containsString(policyExitNodes(view, policy.ID), view.DeviceID) && (service.Kind == "internet" && containsString(view.Responsibilities, "internet_egress") && policy.permitsLocalEgress(view.DeviceID) || service.Kind == "local_network" && containsString(view.Responsibilities, "forward") && policy.EntryScope.Allows(view.DeviceID))
 	value := map[string]any{"policy": hop, "forward_outbound": forward, "egress_outbound": egress, "public_internet": service.Kind == "internet", "allow_direct": service.Kind == "internet" && policy.AllowDirect != nil && *policy.AllowDirect, "local_egress": local}
+	if service.HasInternetScope() {
+		value["range_scoped"] = true
+	}
 	if service.LocalNetwork != nil {
 		value["lan_prefix"] = service.LocalNetwork.VirtualPrefix
 		records := map[string][]string{}

@@ -295,11 +295,11 @@ func prepareControl(ctx context.Context, state string, store *deviceclient.Store
 	if err := control.InstallMemberSigningKey(config, store.PrivateKey()); err != nil {
 		return config, err
 	}
-	proof, originals, err := deviceclient.FetchMemberAuthority(ctx, store)
+	originals, err := deviceclient.FetchMemberAuthority(ctx, store)
 	if err != nil {
 		return config, err
 	}
-	_, err = control.InitializeMemberAuthority(root, config, proof, originals)
+	_, err = control.InitializeMemberAuthority(root, config, originals.Proof, originals.Materials, originals.Ranges...)
 	if err == nil {
 		_, err = control.PrepareEnrollmentSSHKey(root)
 	}
@@ -442,23 +442,45 @@ func prepareInputs(state, path string, setup control.NodeSetup) (linuxclient.Res
 	if err != nil {
 		return inputs, 0, err
 	}
-	node := store.LKG().View.DeviceID
+	view := store.LKG().View
+	node := view.DeviceID
 	id := control.SetupObjectID(node, "wireguard")
-	port := 0
-	for _, input := range inputs.Listeners {
+	mappings := setup.Mappings("wireguard")
+	publicPort, listenPort, listenerIndex := 0, 0, -1
+	for i, input := range inputs.Listeners {
 		if input.ResourceID == id {
-			for _, mapping := range setup.Mappings("wireguard") {
-				if input.ListenPort >= mapping.HostPorts.First && input.ListenPort <= mapping.HostPorts.Last {
-					port = mapping.PublicPorts.First + input.ListenPort - mapping.HostPorts.First
+			listenerIndex = i
+			listenPort = input.ListenPort
+			break
+		}
+	}
+	for _, resource := range view.Resources {
+		if resource.ID != id || resource.OwnerNodeID != node || resource.Kind != "wireguard" {
+			continue
+		}
+		mapped, err := localconfig.ResolveIngress(mappings, "udp", resource.DialHost, resource.DialPort)
+		if err != nil {
+			return inputs, 0, err
+		}
+		publicPort, listenPort = resource.DialPort, int(mapped.Port())
+		break
+	}
+	if publicPort == 0 && listenerIndex >= 0 {
+		// The first installation can stop between persisting the chosen listener
+		// and registering the resource. Resume its first matching public port.
+		for _, mapping := range mappings {
+			for port := mapping.PublicPorts.First; port <= mapping.PublicPorts.Last; port++ {
+				if local, _ := mapping.LocalPort(port); local == listenPort && publicPort == 0 {
+					publicPort = port
 					break
 				}
 			}
-			if port == 0 {
-				return inputs, 0, errors.New("current WG local port has no supplied mapping")
-			}
+		}
+		if publicPort == 0 {
+			return inputs, 0, errors.New("prepared WG listener has no supplied mapping")
 		}
 	}
-	if len(setup.Mappings("wireguard")) != 0 && port == 0 {
+	if len(mappings) != 0 && publicPort == 0 {
 		occupied, err := udpOccupancy()
 		if err != nil {
 			return inputs, 0, err
@@ -467,11 +489,18 @@ func prepareInputs(state, path string, setup control.NodeSetup) (linuxclient.Res
 		if err != nil {
 			return inputs, 0, err
 		}
-		port = selected
-		inputs.Listeners = append(inputs.Listeners, linuxclient.ResourceListenerInput{ResourceID: id, ListenPort: mapping.HostPorts.First + port - mapping.PublicPorts.First})
+		publicPort = selected
+		listenPort, _ = mapping.LocalPort(selected)
+	}
+	if publicPort != 0 {
+		if listenerIndex < 0 {
+			inputs.Listeners = append(inputs.Listeners, linuxclient.ResourceListenerInput{ResourceID: id, ListenPort: listenPort})
+		} else {
+			inputs.Listeners[listenerIndex].ListenPort = listenPort
+		}
 	}
 	sort.Slice(inputs.Listeners, func(i, j int) bool { return inputs.Listeners[i].ResourceID < inputs.Listeners[j].ResourceID })
-	return inputs, port, writeResourceInputs(path, inputs)
+	return inputs, publicPort, writeResourceInputs(path, inputs)
 }
 
 func certificateDirectory(state, purpose string) string { return filepath.Join(Root(state), purpose) }
@@ -655,11 +684,15 @@ func Reconcile(ctx context.Context, state, resourcePath, binary string) (changed
 	if response.WireGuardPort != 0 {
 		for i, input := range inputs.Listeners {
 			if input.ResourceID == control.SetupObjectID(invite.DeviceID, "wireguard") {
-				for _, mapping := range setup.Mappings("wireguard") {
-					if response.WireGuardPort >= mapping.PublicPorts.First && response.WireGuardPort <= mapping.PublicPorts.Last {
-						inputs.Listeners[i].ListenPort = mapping.HostPorts.First + response.WireGuardPort - mapping.PublicPorts.First
-					}
+				mappings := setup.Mappings("wireguard")
+				if len(mappings) == 0 {
+					return false, errors.New("registered WG port has no local ingress mapping")
 				}
+				mapped, err := localconfig.ResolveIngress(mappings, "udp", mappings[0].PublicHost, response.WireGuardPort)
+				if err != nil {
+					return false, err
+				}
+				inputs.Listeners[i].ListenPort = int(mapped.Port())
 			}
 		}
 	}

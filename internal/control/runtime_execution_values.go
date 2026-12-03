@@ -3,6 +3,8 @@ package control
 import (
 	"errors"
 	"sort"
+
+	"loom/protocol"
 )
 
 // DeviceExecution is a one-way calculation result, never a signed value, LKG,
@@ -33,7 +35,19 @@ func (DeviceExecution) MarshalJSON() ([]byte, error) {
 
 // ProjectDeviceExecution derives only explicitly selected access Policies. A
 // nil/empty selection means pending, never "all granted" or an implicit default.
-func ProjectDeviceExecution(view DeviceView, selected []string) (DeviceExecution, error) {
+func ProjectDeviceExecution(view DeviceView, selected []string, verifiedContent ...map[string]protocol.InternetRangeManifest) (DeviceExecution, error) {
+	var ranges map[string]protocol.InternetRangeManifest
+	if view.InternetRanges != nil {
+		var content map[string]protocol.InternetRangeManifest
+		if len(verifiedContent) != 0 {
+			content = verifiedContent[0]
+		}
+		var err error
+		ranges, err = AuthenticatedInternetRanges(view, content)
+		if err != nil {
+			return DeviceExecution{}, err
+		}
+	}
 	execution, err := ProjectDeviceCandidates(view, selected)
 	if err != nil {
 		return DeviceExecution{}, err
@@ -42,7 +56,7 @@ func ProjectDeviceExecution(view DeviceView, selected []string) (DeviceExecution
 	if err != nil {
 		return DeviceExecution{}, err
 	}
-	_, execution.RuntimeProfile, err = renderSegmentedRuntime(execution, credentials)
+	_, execution.RuntimeProfile, err = renderSegmentedRuntime(execution, credentials, ranges)
 	return execution, err
 }
 
@@ -65,24 +79,26 @@ func ProjectDeviceCandidates(view DeviceView, selected []string) (DeviceExecutio
 	if err != nil {
 		return DeviceExecution{}, err
 	}
-	internet := false
-	lan := map[string]bool{}
+	internetDefault := false
+	chosen := map[string]bool{}
 	for _, id := range selected {
 		policy, ok := policies[id]
 		service := services[policy.ServiceID]
 		if !ok || policy.Action != "allow" {
 			return DeviceExecution{}, errors.New("execution requested an unassigned Policy")
 		}
+		if chosen[service.ID] {
+			return DeviceExecution{}, errors.New("a Service has multiple selected Policies")
+		}
+		chosen[service.ID] = true
 		if service.Kind == "internet" {
-			if internet {
-				return DeviceExecution{}, errors.New("only one Internet Policy can execute")
+			ref, scoped := view.InternetRangeFor(service.ID)
+			if !scoped || ref.IsDefault() {
+				if internetDefault {
+					return DeviceExecution{}, errors.New("only one default Internet Policy can execute")
+				}
+				internetDefault = true
 			}
-			internet = true
-		} else {
-			if lan[service.ID] {
-				return DeviceExecution{}, errors.New("LAN Service has multiple selected Policies")
-			}
-			lan[service.ID] = true
 		}
 		candidates, err := candidateEntries(execution, service, policy)
 		if err != nil {

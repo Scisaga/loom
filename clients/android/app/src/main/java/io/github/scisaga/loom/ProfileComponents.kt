@@ -2,18 +2,24 @@ package io.github.scisaga.loom
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -21,6 +27,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -52,26 +59,49 @@ internal fun ProfilesCard(
     vpn: VpnStatus,
     onView: (String) -> Unit,
     onAdd: () -> Unit,
+    onImportNew: () -> Unit,
     onRename: (ConnectionProfile) -> Unit,
     onDelete: (ConnectionProfile) -> Unit,
 ) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = RoundedCornerShape(20.dp),
         modifier = Modifier.fillMaxWidth().testTag("profiles-card"),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("连接配置", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                TextButton(onClick = onAdd, modifier = Modifier.testTag("add-profile")) { Text("＋ 添加") }
+                Text("连接配置", color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                if (index.profiles.isNotEmpty()) {
+                    TextButton(onClick = onAdd, shape = LoomButtonShape, contentPadding = PaddingValues(horizontal = 6.dp),
+                        modifier = Modifier.testTag("add-profile")) {
+                        Text("扫码添加配置", color = MaterialTheme.colorScheme.secondary, fontSize = 13.sp)
+                    }
+                    TextButton(onClick = onImportNew, shape = LoomButtonShape, contentPadding = PaddingValues(horizontal = 6.dp),
+                        modifier = Modifier.testTag("import-new-profile")) {
+                        Text("导入加入文件", color = MaterialTheme.colorScheme.secondary, fontSize = 13.sp)
+                    }
+                }
             }
             if (index.profiles.isEmpty()) {
                 Column(
                     Modifier.fillMaxWidth().padding(vertical = 18.dp).testTag("profiles-empty"),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text("还没有连接配置", color = Ink, fontSize = 15.sp)
-                    Text("点击添加，然后扫码加入网络", color = Muted, fontSize = 13.sp)
+                    Text("还没有连接配置", color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onAdd,
+                            modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("add-profile"),
+                            shape = LoomButtonShape,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                        ) { Text("扫码添加配置") }
+                        OutlinedButton(
+                            onClick = onImportNew,
+                            modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("import-new-profile"),
+                            shape = LoomButtonShape,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                        ) { Text("导入加入文件", color = MaterialTheme.colorScheme.secondary) }
+                    }
                 }
             }
             index.profiles.forEach { profile ->
@@ -101,7 +131,7 @@ internal fun ProfilesCard(
                     ) {
                         Text(
                             profile.name,
-                            color = Ink,
+                            color = MaterialTheme.colorScheme.onSurface,
                             fontSize = 15.sp,
                             fontWeight = if (viewed) FontWeight.Bold else FontWeight.Normal,
                         )
@@ -115,9 +145,9 @@ internal fun ProfilesCard(
                                 else -> "未选择"
                             },
                             color = when {
-                                active -> LoomGreen
-                                failed -> Color(0xFFB33A3A)
-                                else -> Muted
+                                active -> MaterialTheme.colorScheme.onSurface
+                                failed -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
                             fontSize = 12.sp,
                         )
@@ -128,9 +158,10 @@ internal fun ProfilesCard(
                             modifier = Modifier.testTag("profile-menu-${profile.id}")
                                 .semantics { contentDescription = "${profile.name}的更多操作" },
                         ) {
+                            val iconColor = MaterialTheme.colorScheme.onSurfaceVariant
                             Canvas(Modifier.size(20.dp)) {
                                 listOf(4f, 10f, 16f).forEach { y ->
-                                    drawCircle(Muted, radius = 1.5.dp.toPx(), center = Offset(size.width / 2, y.dp.toPx()))
+                                    drawCircle(iconColor, radius = 1.5.dp.toPx(), center = Offset(size.width / 2, y.dp.toPx()))
                                 }
                             }
                         }
@@ -139,26 +170,26 @@ internal fun ProfilesCard(
                             onDismissRequest = { menu = false },
                             modifier = Modifier.widthIn(min = 180.dp, max = 240.dp),
                             shape = RoundedCornerShape(16.dp),
-                            containerColor = Color.White,
+                            containerColor = MaterialTheme.colorScheme.surface,
                             tonalElevation = 0.dp,
                             shadowElevation = 8.dp,
-                            border = BorderStroke(1.dp, Color(0xFFDDE7E0)),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         ) {
                             DropdownMenuItem(
-                                text = { Text("重命名", color = Ink, fontSize = 14.sp) },
-                                leadingIcon = { ProfileActionIcon(delete = false, color = Muted) },
+                                text = { Text("重命名", color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp) },
+                                leadingIcon = { ProfileActionIcon(delete = false, color = MaterialTheme.colorScheme.onSurfaceVariant) },
                                 onClick = { menu = false; onRename(profile) },
                                 modifier = Modifier.testTag("profile-rename-${profile.id}"),
                             )
-                            HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = Color(0xFFE8EEE9))
+                            HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
                             DropdownMenuItem(
                                 text = {
                                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text("删除", color = if (canDelete) Color(0xFFB33A3A) else Muted.copy(alpha = 0.55f), fontSize = 14.sp)
-                                        if (deleteBlockedByConnection) Text("请先断开连接", color = Muted.copy(alpha = 0.55f), fontSize = 11.sp)
+                                        Text("删除", color = if (canDelete) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f), fontSize = 14.sp)
+                                        if (deleteBlockedByConnection) Text("请先断开连接", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f), fontSize = 11.sp)
                                     }
                                 },
-                                leadingIcon = { ProfileActionIcon(delete = true, color = if (canDelete) Color(0xFFB33A3A) else Muted.copy(alpha = 0.55f)) },
+                                leadingIcon = { ProfileActionIcon(delete = true, color = if (canDelete) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)) },
                                 enabled = canDelete,
                                 onClick = { menu = false; onDelete(profile) },
                                 modifier = Modifier.testTag("profile-delete-${profile.id}"),
@@ -206,8 +237,8 @@ internal fun ProfilePickerSheet(
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = Color.White,
-        contentColor = Ink,
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = 0.dp,
     ) {
         ProfilePickerContent(index, activeProfileId, onSelect, onDismiss)
@@ -222,25 +253,31 @@ internal fun ProfilePickerContent(
     onDismiss: () -> Unit,
 ) {
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text("选择连接配置", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text("选择连接配置", color = MaterialTheme.colorScheme.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        val colors = MaterialTheme.colorScheme
         index.profiles.forEach { profile ->
+            val selected = profile.id == index.viewedProfileId
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 56.dp)
-                    .selectable(profile.id == index.viewedProfileId, role = Role.RadioButton) {
+                    .background(if (selected) colors.primaryContainer else colors.surface, LoomButtonShape)
+                    .selectable(selected, role = Role.RadioButton) {
                         onSelect(profile.id)
                         onDismiss()
                     },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                RadioButton(selected = profile.id == index.viewedProfileId, onClick = null)
-                Column(Modifier.padding(start = 12.dp)) {
-                    Text(profile.name, color = Ink, fontSize = 15.sp)
-                    if (profile.id == activeProfileId) Text("当前连接", color = LoomGreen, fontSize = 11.sp)
+                RadioButton(selected = selected, onClick = null)
+                Text(profile.name, modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                    color = colors.onSurface, fontSize = 15.sp)
+                if (profile.id == activeProfileId) {
+                    LoomCheckMark(colors.onSurface, Modifier.size(12.dp))
+                    Text("当前连接", modifier = Modifier.padding(start = 4.dp, end = 12.dp),
+                        color = colors.onSurface, fontSize = 11.sp)
                 }
             }
         }

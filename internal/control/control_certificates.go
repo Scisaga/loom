@@ -181,10 +181,23 @@ func (a *Authority) readControlCertificates(genesis Material) ([]ControlCertific
 // safely inherited value retains its original qualification and fixed seal;
 // later ordinary conflicts cannot change an already selected member value.
 func (a *Authority) verifyMemberProposalMaterials(config ControlConfig, inherited bool, now time.Time) error {
-	graph, err := newMaterialGraph(a.genesis, a.certificates, a.materials)
+	if config.PreviousConfigID == a.projection.ControlConfigID {
+		current := a.internetRanges.frontier
+		if config.RangeSeal != nil && config.RangeSeal.Sequence > current.Sequence {
+			return errMemberRangeSealPending
+		}
+		if config.RangeSeal == nil && current.Sequence != 0 || config.RangeSeal != nil && *config.RangeSeal != current {
+			return errors.New("member proposal must seal the authenticated range predecessor")
+		}
+	}
+	graph, _, err := a.graphWithRangeHistory(a.genesis, a.certificates, a.materials)
 	if err != nil {
 		return err
 	}
+	return a.verifyMemberProposalInGraph(graph, config, inherited, now)
+}
+
+func (a *Authority) verifyMemberProposalInGraph(graph *materialGraph, config ControlConfig, inherited bool, now time.Time) error {
 	for _, seal := range config.SealedKeys {
 		if seal.Sequence == 0 {
 			continue
@@ -196,7 +209,7 @@ func (a *Authority) verifyMemberProposalMaterials(config ControlConfig, inherite
 		if m.IssuerKeyID != seal.KeyID || m.Sequence != seal.Sequence {
 			return errors.New("sealed prefix does not match its original chain")
 		}
-		if err = graph.validate(seal.TipMaterialID); err != nil {
+		if err := graph.validate(seal.TipMaterialID); err != nil {
 			return err
 		}
 	}
@@ -210,7 +223,7 @@ func (a *Authority) verifyMemberProposalMaterials(config ControlConfig, inherite
 		transaction, inviteID, bindingID = config.Invalidation.TransactionID, config.Invalidation.InviteMaterialID, config.Invalidation.BindingMaterialID
 	}
 	for _, id := range []string{inviteID, bindingID} {
-		if err = graph.validate(id); err != nil {
+		if err := graph.validate(id); err != nil {
 			return err
 		}
 	}
@@ -256,7 +269,7 @@ func (a *Authority) verifyMemberProposalMaterials(config ControlConfig, inherite
 	if !ordinary {
 		return nil
 	}
-	if err = graph.validate(join.AuthorizationMaterialID); err != nil {
+	if err := graph.validate(join.AuthorizationMaterialID); err != nil {
 		return err
 	}
 	fact := graph.facts[join.AuthorizationMaterialID]
@@ -318,7 +331,7 @@ func (a *Authority) AcceptControlCertificate(ctx context.Context, body []byte, l
 		if err = a.preserveRetiredWithdrawals(ctx, cert, next, local); err != nil {
 			return err
 		}
-		if _, err = Project(a.genesis, next, a.materials); err != nil {
+		if _, _, err = a.graphWithRangeHistory(a.genesis, next, a.materials); err != nil {
 			return err
 		}
 	}

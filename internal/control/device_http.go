@@ -601,6 +601,7 @@ func (server *Server) DeviceHandler() http.Handler {
 	mux.HandleFunc("POST /enrollment/claim", server.claim)
 	mux.HandleFunc("POST /enrollment/resume", server.resume)
 	mux.HandleFunc("POST /device/config", server.deviceConfig)
+	mux.HandleFunc("POST /device/internet-range", server.deviceInternetRange)
 	mux.HandleFunc("POST /device/node-setup", server.nodeSetupExchange)
 	mux.HandleFunc("POST /device/node-setup/release", server.nodeSetupReleaseDownload)
 	mux.HandleFunc("POST /device/report", server.deviceReport)
@@ -611,6 +612,7 @@ func (server *Server) DeviceHandler() http.Handler {
 	mux.Handle("GET /device/control/frontier", server.deviceMemberRead(http.HandlerFunc(server.internalFrontier)))
 	mux.Handle("GET /device/control/material-conflicts", server.deviceMemberRead(http.HandlerFunc(server.internalMaterialConflicts)))
 	mux.Handle("GET /device/control/material/{digest}", server.deviceMemberRead(http.HandlerFunc(server.internalMaterial)))
+	mux.Handle("GET /device/control/ranges/{sequence}", server.deviceMemberRead(http.HandlerFunc(server.rangeAt)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")

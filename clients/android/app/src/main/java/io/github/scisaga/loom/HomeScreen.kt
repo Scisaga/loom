@@ -1,15 +1,20 @@
 package io.github.scisaga.loom
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -32,11 +37,13 @@ internal data class HomeUiState(
     val route: RouteStatus,
     val activeRoute: RouteStatus,
     val notificationsAllowed: Boolean,
-    val diagnostics: String,
     val selectedTab: HomeTab,
     val evidenceTime: Instant,
+    val diagnostics: DiagnosticsUiState = DiagnosticsUiState(),
     val scanning: Boolean = false,
     val activePermissionRestorationWarning: Boolean = false,
+    val wideWindow: Boolean = false,
+    val connectableProfiles: Set<String> = emptySet(),
 )
 
 /** User intents emitted by [LoomHomeScreen]; the route owns every side effect. */
@@ -44,7 +51,7 @@ internal data class HomeUiActions(
     val onTabSelected: (HomeTab) -> Unit = {},
     val onChooseProfile: () -> Unit = {},
     val onConnect: (String) -> Unit = {},
-    val onDisconnect: () -> Unit = {},
+    val onDisconnect: (String) -> Unit = {},
     val onViewProfile: (String) -> Unit = {},
     val onAddProfile: () -> Unit = {},
     val onRenameProfile: (ConnectionProfile) -> Unit = {},
@@ -75,8 +82,18 @@ internal fun LoomHomeScreen(state: HomeUiState, actions: HomeUiActions = HomeUiA
     val diagnosticsScroll = rememberScrollState()
 
     Scaffold(
-        containerColor = Paper,
-        bottomBar = { HomeTabBar(state.selectedTab, actions.onTabSelected) },
+        containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            if (state.wideWindow) {
+                Surface(color = MaterialTheme.colorScheme.surface) {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        HomeTabBar(state.selectedTab, actions.onTabSelected, Modifier.width(624.dp))
+                    }
+                }
+            } else {
+                HomeTabBar(state.selectedTab, actions.onTabSelected)
+            }
+        },
     ) { contentPadding ->
         Column(Modifier.fillMaxSize().padding(contentPadding)) {
             LoomHeader(headerProfile?.name.orEmpty(), status)
@@ -88,13 +105,15 @@ internal fun LoomHomeScreen(state: HomeUiState, actions: HomeUiActions = HomeUiA
                 }.distinctBy { it.id }.joinToString("、") { it.name }
                 Text(
                     "$affectedProfiles：成员变更可能恢复部分权限。已保留原认证记录；请管理员核对并补做遗漏的撤权。",
-                    color = Ink,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("member-permission-warning"),
                     fontSize = 13.sp,
                 )
             }
             when (state.selectedTab) {
-                HomeTab.CONNECTION -> HomePage(
+                HomeTab.CONNECTION -> if (state.wideWindow && viewedProfile != null) {
+                    TabletConnectionPage(state, actions, activeProfile, connectionScroll, Modifier.weight(1f))
+                } else HomePage(
                     title = "连接",
                     subtitle = "连接状态与当前生效路径",
                     scrollState = connectionScroll,
@@ -102,7 +121,7 @@ internal fun LoomHomeScreen(state: HomeUiState, actions: HomeUiActions = HomeUiA
                 ) {
                     if (viewedProfile == null) {
                         ProfilesCard(
-                            profiles, status, actions.onViewProfile, actions.onAddProfile,
+                            profiles, status, actions.onViewProfile, actions.onAddProfile, { actions.onImportFile("") },
                             actions.onRenameProfile, actions.onDeleteProfile,
                         )
                     } else {
@@ -112,23 +131,25 @@ internal fun LoomHomeScreen(state: HomeUiState, actions: HomeUiActions = HomeUiA
                             activeProfile = activeProfile,
                             requestedProfile = requestedProfile,
                             hasManagedProfile = hasManagedProfile,
+                            canChoose = profiles.profiles.size > 1,
                             onChoose = actions.onChooseProfile,
                             onConnect = { actions.onConnect(viewedProfile.id) },
-                            onDisconnect = actions.onDisconnect,
+                            onDisconnect = { actions.onDisconnect(viewedProfile.id) },
                         )
                         if (!hasManagedProfile) {
                             OutlinedButton(
                                 onClick = { actions.onTabSelected(HomeTab.CONFIGURATION) },
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("go-to-enrollment"),
+                                shape = LoomButtonShape,
                             ) {
                                 Text("前往配置加入网络")
                             }
                         }
                         CurrentPathCard(
-                            paths = state.activeRoute.currentPaths,
+                            route = state.activeRoute,
                             running = state.activeRoute.running && status.phase == ConnectionPhase.CONNECTED,
+                            profileId = activeProfile?.id.orEmpty(),
                             profileName = activeProfile?.name.orEmpty(),
-                            businessEvidence = state.activeRoute.businessEvidence,
                             evidenceTime = state.evidenceTime,
                         )
                     }
@@ -136,7 +157,7 @@ internal fun LoomHomeScreen(state: HomeUiState, actions: HomeUiActions = HomeUiA
 
                 HomeTab.CONFIGURATION -> HomePage(
                     title = "配置",
-                    subtitle = if (viewedProfile == null) "添加连接配置后扫码加入网络" else enrollmentSummary(state.join),
+                    subtitle = if (viewedProfile == null) "扫码或导入加入文件" else enrollmentSummary(state.join),
                     scrollState = configurationScroll,
                     modifier = Modifier.weight(1f),
                 ) {
@@ -145,18 +166,13 @@ internal fun LoomHomeScreen(state: HomeUiState, actions: HomeUiActions = HomeUiA
                         vpn = status,
                         onView = actions.onViewProfile,
                         onAdd = actions.onAddProfile,
+                        onImportNew = { actions.onImportFile("") },
                         onRename = actions.onRenameProfile,
                         onDelete = actions.onDeleteProfile,
                     )
                     if (viewedProfile != null) {
-                        if (state.join.phase == EnrollmentPhase.READY) {
-                            JoinedDeviceCard(
-                                profile = viewedProfile,
-                                status = state.join,
-                                onRefresh = { actions.onRefreshEnrollment(viewedProfile.id) },
-                                onImportFile = { actions.onImportFile(viewedProfile.id) },
-                            )
-                        } else {
+                        val accepted = hasManagedProfile || state.join.phase == EnrollmentPhase.READY
+                        val enrollmentCard: @Composable () -> Unit = {
                             EnrollmentCard(
                                 profile = viewedProfile,
                                 status = state.join,
@@ -167,12 +183,23 @@ internal fun LoomHomeScreen(state: HomeUiState, actions: HomeUiActions = HomeUiA
                                 onAbandonPending = { actions.onAbandonEnrollment(viewedProfile.id) },
                             )
                         }
+                        if (!accepted) enrollmentCard()
                         ServicePolicyCard(state.route, onRebuild = { serviceID -> actions.onRebuildService(viewedProfile.id, serviceID) }) { serviceID, policyID ->
                             actions.onSelectRoute(viewedProfile.id, serviceID, policyID)
                         }
+                        if (state.join.phase == EnrollmentPhase.READY) {
+                            JoinedDeviceCard(
+                                profile = viewedProfile,
+                                status = state.join,
+                                onRefresh = { actions.onRefreshEnrollment(viewedProfile.id) },
+                                onImportFile = { actions.onImportFile(viewedProfile.id) },
+                            )
+                        } else if (accepted) {
+                            enrollmentCard()
+                        }
                         Text(
                             "配置身份、签名运行配置与连接模式均保存在本机受保护存储中。",
-                            color = Muted,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 12.sp,
                         )
                         if (!state.notificationsAllowed) {
@@ -186,6 +213,8 @@ internal fun LoomHomeScreen(state: HomeUiState, actions: HomeUiActions = HomeUiA
                     subtitle = "网络证据、可信上报与本机组件",
                     scrollState = diagnosticsScroll,
                     modifier = Modifier.weight(1f),
+                    horizontalPadding = if (state.wideWindow) 32.dp else 22.dp,
+                    verticalSpacing = if (state.wideWindow) 16.dp else 8.dp,
                 ) {
                     NetworkEvidenceCard(
                         status,

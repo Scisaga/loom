@@ -47,14 +47,14 @@ func cmdControlJoin(args []string) error {
 	if err != nil || member.PublicKey != store.PublicKey() {
 		return errors.New("control signing input differs from the proven device key")
 	}
-	proof, originals, err := deviceclient.FetchMemberAuthority(ctx, store)
+	originals, err := deviceclient.FetchMemberAuthority(ctx, store)
 	if err != nil {
 		return err
 	}
-	authority, err := control.InitializeMemberAuthority(*root, config, proof, originals)
+	authority, err := control.InitializeMemberAuthority(*root, config, originals.Proof, originals.Materials, originals.Ranges...)
 	if err != nil {
 		return err
 	}
 	projection := authority.Snapshot()
-	return json.NewEncoder(os.Stdout).Encode(map[string]any{"schema": 3, "network_id": projection.NetworkID, "control_config_id": projection.ControlConfigID, "node_id": config.NodeID, "original_facts": len(originals), "initialized": true})
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{"schema": 3, "network_id": projection.NetworkID, "control_config_id": projection.ControlConfigID, "node_id": config.NodeID, "original_facts": len(originals.Materials), "initialized": true})
 }

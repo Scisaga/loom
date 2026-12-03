@@ -1,12 +1,14 @@
 package control
 
 import (
+	"context"
 	"fmt"
 	"net/http/httptest"
 	"os"
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 )
 
 func assertPolicyPickerPresentationChrome(t *testing.T, debug *chromeDevTools, selector string) {
@@ -14,11 +16,14 @@ func assertPolicyPickerPresentationChrome(t *testing.T, debug *chromeDevTools, s
 	chromeDo(t, debug, fmt.Sprintf(`(()=>{const f=document.querySelector(%q);window.demoPickerForm=f;window.demoPickerIDs=[...new FormData(f).getAll('policy_id')].sort();window.demoPickerRequest=f.dataset.requestId;window.demoPickerTargets=f.dataset.targets;return true})()`, selector))
 	for _, width := range []int{1440, 390} {
 		accessConfigurationChromeViewport(t, debug, width)
-		chromeDo(t, debug, `(()=>{const p=demoPickerForm.querySelector('.policy-picker');p.querySelector('details').open=true;const input=p.querySelector('[data-policy-search]');input.value='Demo';input.dispatchEvent(new Event('input',{bubbles:true}));p.scrollIntoView({block:'center'});return true})()`)
-		if chromeDo(t, debug, `(()=>{const p=demoPickerForm.querySelector('.policy-picker'),menu=p.querySelector('.node-picker-popup'),a=p.getBoundingClientRect(),b=menu.getBoundingClientRect(),list=demoPickerForm.querySelector('[data-policy-summary-list]');return getComputedStyle(p).borderBottomLeftRadius==='0px'&&getComputedStyle(p).borderBottomRightRadius==='0px'&&getComputedStyle(menu).borderTopLeftRadius==='0px'&&getComputedStyle(menu).borderTopRightRadius==='0px'&&Math.abs(a.left-b.left)<1&&Math.abs(a.right-b.right)<1&&Math.abs(a.bottom-b.top)<=1&&list.clientHeight<=Math.min(480,innerHeight*.55)+1&&getComputedStyle(list).overflowY==='auto'&&document.documentElement.scrollWidth<=innerWidth+1})()`) != true {
-			t.Fatalf("open picker seam or bounded summaries failed at %d px", width)
+		chromeDo(t, debug, `(()=>{const p=demoPickerForm.querySelector('.policy-picker'),details=p.querySelector('details');details.open=false;p.scrollIntoView({block:'center'});window.demoNextFieldTop=p.nextElementSibling.getBoundingClientRect().top;details.open=true;const input=p.querySelector('[data-policy-search]');input.value='Demo';input.dispatchEvent(new Event('input',{bubbles:true}));return true})()`)
+		if chromeDo(t, debug, `(()=>{const p=demoPickerForm.querySelector('.policy-picker'),menu=p.querySelector('.node-picker-popup'),a=p.getBoundingClientRect(),b=menu.getBoundingClientRect(),list=demoPickerForm.querySelector('[data-policy-summary-list]');return getComputedStyle(p).borderBottomLeftRadius==='0px'&&getComputedStyle(p).borderBottomRightRadius==='0px'&&getComputedStyle(menu).borderTopLeftRadius==='0px'&&getComputedStyle(menu).borderTopRightRadius==='0px'&&Math.abs(a.left-b.left)<1&&Math.abs(a.right-b.right)<1&&Math.abs(a.bottom-b.top)<=1&&Math.abs(p.nextElementSibling.getBoundingClientRect().top-demoNextFieldTop)<1&&p.querySelector('.policy-tags').clientHeight>0&&list.clientHeight<=Math.min(480,innerHeight*.55)+1&&getComputedStyle(list).overflowY==='auto'&&document.documentElement.scrollWidth<=innerWidth+1})()`) != true {
+			t.Fatalf("open picker moved the next field, hid selected policies or exceeded its bounds at %d px", width)
 		}
 		accessConfigurationChromeScreenshot(t, debug, fmt.Sprintf("demo-policy-picker-open-%s-%d", selector[1:], width))
+		if chromeDo(t, debug, `(()=>{const details=demoPickerForm.querySelector('.policy-picker details'),input=details.querySelector('[data-policy-search]');input.focus();input.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));const closed=!details.open&&document.activeElement===details.querySelector('summary');details.open=true;return closed})()`) != true {
+			t.Fatal("Escape did not close the overlay and restore focus to the selector")
+		}
 		point := chromeDo(t, debug, `(()=>{const heading=demoPickerForm.querySelector('[data-device-access] h2');heading.scrollIntoView({block:'center'});const r=heading.getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2}})()`).(map[string]any)
 		topologyMouseChrome(t, debug, "mousePressed", point, 0)
 		topologyMouseChrome(t, debug, "mouseReleased", point, 0)
@@ -66,8 +71,72 @@ func TestWebChromeInvitationPolicyPickerDismissPagesAndPersist(t *testing.T) {
 	if !reflect.DeepEqual(before, server.Runtime.Authority.Frontier()) {
 		t.Fatal("closing or paging the picker wrote an authorization")
 	}
-	chromeDo(t, debug, `document.querySelector('#enrollment-form').requestSubmit();true`)
-	waitChromeEvaluation(t, debug, `location.pathname.startsWith('/devices/invites/')&&document.querySelector('#notice').textContent.includes('Accepted locally')`)
+	scrollPreserved := t.Run("open picker keeps its scroll across live updates", func(t *testing.T) {
+		accessConfigurationChromeViewport(t, debug, 1440)
+		if chromeDo(t, debug, `(()=>{
+			const picker=demoPickerForm.querySelector('.policy-picker');
+			picker.querySelector('details').open=true;
+			picker.scrollIntoView({block:'center'});
+			const popup=picker.querySelector('.node-picker-popup');
+			popup.scrollTop=popup.scrollHeight;
+			window.demoPickerScroll=popup.scrollTop;
+			window.demoPageScroll=scrollY;
+			window.demoPickerReadbacks=0;
+			new MutationObserver(()=>demoPickerReadbacks++).observe(document.querySelector('#connection'),{childList:true});
+			return demoPickerScroll>0;
+		})()`) != true {
+			t.Fatal("the open picker did not reach a scrollable lower section")
+		}
+		submitAuthority(t, server.Runtime, authorityService("demo-picker-live-refresh", "demo-picker-unrelated-change"))
+		waitChromeEvaluation(t, debug, `demoPickerReadbacks>0`)
+		if chromeDo(t, debug, `(()=>{
+			const picker=demoPickerForm.querySelector('.policy-picker');
+			return picker.querySelector('details').open &&
+			       Math.abs(picker.querySelector('.node-picker-popup').scrollTop-demoPickerScroll)<1 &&
+			       Math.abs(scrollY-demoPageScroll)<1 &&
+			       picker.querySelector('[data-policy-search]').value==='Demo';
+		})()`) != true {
+			t.Fatal("a live update changed the open picker's scroll, page offset or search")
+		}
+	})
+	pressEnter := func(t *testing.T) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		for _, kind := range []string{"keyDown", "keyUp"} {
+			params := map[string]any{"type": kind, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}
+			if kind == "keyDown" {
+				params["text"] = "\r"
+			}
+			if err := debug.call(ctx, "Input.dispatchKeyEvent", params, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	nameStaysDraft := t.Run("Enter in the device name keeps the invitation a draft", func(t *testing.T) {
+		if chromeDo(t, debug, `(()=>{
+			const name=demoPickerForm.elements.name;
+			demoPickerForm.querySelector('.policy-picker details').open=false;
+			window.demoInviteSubmissions=0;
+			demoPickerForm.addEventListener('submit',()=>demoInviteSubmissions++);
+			name.focus();
+			return name.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true,cancelable:true}));
+		})()`) != true {
+			t.Fatal("the name field cancelled input method confirmation")
+		}
+		pressEnter(t)
+		if chromeDo(t, debug, `location.pathname==='/devices' && location.search==='?new=1' &&
+						document.activeElement===demoPickerForm.elements.name && demoInviteSubmissions===0 &&
+						demoPickerForm.elements.name.value==='Demo paged invitation'`) != true {
+			t.Fatal("Enter in the device name submitted or changed the draft")
+		}
+	})
+	if !scrollPreserved || !nameStaysDraft {
+		return
+	}
+	chromeDo(t, debug, `demoPickerForm.querySelector('button[type=submit]').focus();true`)
+	pressEnter(t)
+	waitChromeEvaluation(t, debug, `location.pathname.startsWith('/devices/invites/')&&document.querySelector('#device-enrollment img.qr')?.naturalWidth>0`)
 	reopened, err := OpenAuthority(server.Runtime.Authority.root)
 	if err != nil {
 		t.Fatal(err)

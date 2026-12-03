@@ -48,7 +48,6 @@ type segmentedRuntime struct {
 	outbounds   []any
 	rules       []any
 	dnsRules    []any
-	sources     map[string]map[string]bool
 	tags        map[string]bool
 }
 
@@ -87,21 +86,6 @@ func (r *segmentedRuntime) addServiceEgress(service Service) error {
 	return r.addOutbound(value)
 }
 
-func (r *segmentedRuntime) useSender(resourceID string) error {
-	if r.sources[resourceID] != nil {
-		return nil
-	}
-	resource := r.resources[resourceID]
-	if resource.Kind != "wireguard" || resource.OwnerNodeID == r.view.DeviceID {
-		return errors.New("WG sender has no distinct receiving resource")
-	}
-	if _, _, err := sharedWireGuardIdentity(r.view.DeviceView, r.credentials); err != nil {
-		return err
-	}
-	r.sources[resourceID] = map[string]bool{}
-	return nil
-}
-
 func ForwardSelectorTag(policyID string) string { return "forward:" + policyID }
 func ForwardSegmentTag(resourceID string) (string, error) {
 	if ValidateID(resourceID) != nil {
@@ -131,7 +115,7 @@ func (r *segmentedRuntime) ensureTransport(resourceID string) (string, error) {
 		if credential == "" {
 			return "", errors.New("resource has no authenticated sender credential")
 		}
-		value, err := hy2Outbound(RouteCandidate{ID: tag}, resource, credential)
+		value, err := hy2Outbound(RouteCandidate{ID: tag}, resource, r.view.DeviceID, credential)
 		if err != nil {
 			return "", err
 		}
@@ -141,9 +125,6 @@ func (r *segmentedRuntime) ensureTransport(resourceID string) (string, error) {
 	if resource.Kind != "wireguard" {
 		return "", errors.New("unsupported transport")
 	}
-	if err = r.useSender(resourceID); err != nil {
-		return "", err
-	}
 	endpoint, public, err := sharedWireGuardIdentity(r.view.DeviceView, r.credentials)
 	if err != nil {
 		return "", err
@@ -152,7 +133,6 @@ func (r *segmentedRuntime) ensureTransport(resourceID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	r.sources[resourceID][address.String()+"/128"] = true
 	value := map[string]any{"type": "direct", "tag": tag, "detour": endpoint, "inet6_bind_address": address.String(), "execution": map[string]any{"policy_id": "", "authentication_digest": authentication}}
 	return tag, r.addOutbound(value)
 }
@@ -262,19 +242,23 @@ func (r *segmentedRuntime) access(services map[string]Service, policies map[stri
 		}
 		entries[resource.ID] = map[string]any{"node_id": node.ID, "outbound": tag, "authentication_digest": authentication, "access_enabled": resource.Kind == "wireguard" && resource.AccessEnabled || resource.Kind == "hysteria2" && !resource.LinkOnly, "forward": containsString(node.Responsibilities, "forward"), "internet_egress": containsString(node.Responsibilities, "internet_egress")}
 	}
-	groups := map[string][]NetworkPolicy{AccessSelectorScope: {}}
+	groups := map[string][]NetworkPolicy{}
+	if r.view.InternetRanges == nil {
+		groups[AccessSelectorScope] = []NetworkPolicy{}
+	}
 	for _, policy := range policies {
 		if policy.Action != "allow" {
 			continue
 		}
 		service := services[policy.ServiceID]
 		scope := AccessSelectorScope
-		if service.Kind == "local_network" {
+		if service.Kind == "local_network" || service.HasInternetScope() {
 			scope = service.Scope()
 		}
 		groups[scope] = append(groups[scope], policy)
 	}
 	scopes := []string{}
+	dispatchServices := []string{}
 	for scope := range groups {
 		scopes = append(scopes, scope)
 	}
@@ -290,7 +274,7 @@ func (r *segmentedRuntime) access(services map[string]Service, policies map[stri
 		sort.Slice(groups[scope], func(i, j int) bool { return groups[scope][i].ID < groups[scope][j].ID })
 		for _, policy := range groups[scope] {
 			service := services[policy.ServiceID]
-			if service.Kind == "local_network" {
+			if service.Kind == "local_network" || service.HasInternetScope() {
 				serviceID, kind = service.ID, service.Kind
 			}
 			value, err := executionPolicyProjection(r.view, policy)
@@ -328,6 +312,21 @@ func (r *segmentedRuntime) access(services map[string]Service, policies map[stri
 		sort.Strings(tags)
 		access := map[string]any{"node_id": r.view.DeviceID, "forward": containsString(r.view.Responsibilities, "forward"), "kind": kind, "service_id": serviceID, "policies": values, "nodes": graphNodes, "edges": graphEdges, "entries": entries, "egress_outbounds": egress, "forward_outbounds": forward}
 		if err := r.addOutbound(map[string]any{"type": "selector", "tag": scope, "outbounds": tags, "default": "reject", "access": access}); err != nil {
+			return err
+		}
+		if kind == "internet" && serviceID != "" {
+			dispatchServices = append(dispatchServices, serviceID)
+		}
+	}
+	if r.view.InternetRanges != nil {
+		members := []string{"reject"}
+		for _, serviceID := range dispatchServices {
+			members = append(members, "internet:"+serviceID)
+		}
+		if err := r.addOutbound(map[string]any{
+			"type": "selector", "tag": AccessSelectorScope, "outbounds": members,
+			"default": "reject", "internet_services": dispatchServices,
+		}); err != nil {
 			return err
 		}
 	}
@@ -389,8 +388,9 @@ func (r *segmentedRuntime) finish(incomingDNS []any) (map[string]any, error) {
 		}
 	}
 	endpoints := []any{}
-	if len(r.sources) > 0 || receiving {
-		shared, err := sharedWireGuardEndpoint(r.view, r.credentials, r.sources)
+	senders := wireGuardSendResources(r.view)
+	if len(senders) > 0 || receiving {
+		shared, _, err := sharedWireGuardEndpoint(r.view, r.credentials, senders)
 		if err != nil {
 			return nil, err
 		}
@@ -429,7 +429,7 @@ func (r *segmentedRuntime) finish(incomingDNS []any) (map[string]any, error) {
 	return document, nil
 }
 
-func renderSegmentedRuntime(view DeviceExecution, credentials map[string]string) ([]RouteCandidate, *RuntimeProfile, error) {
+func renderSegmentedRuntime(view DeviceExecution, credentials map[string]string, ranges map[string]protocol.InternetRangeManifest) ([]RouteCandidate, *RuntimeProfile, error) {
 	services, policies, err := servicePermissionValues(view.DeviceView)
 	if err != nil {
 		return nil, nil, err
@@ -445,7 +445,7 @@ func renderSegmentedRuntime(view DeviceExecution, credentials map[string]string)
 	if !access && len(view.Resources) == 0 && !probeDuty {
 		return []RouteCandidate{}, nil, nil
 	}
-	r := &segmentedRuntime{view: view, credentials: credentials, resources: map[string]TransportResource{}, outbounds: []any{}, rules: []any{}, dnsRules: []any{}, sources: map[string]map[string]bool{}, tags: map[string]bool{}}
+	r := &segmentedRuntime{view: view, credentials: credentials, resources: map[string]TransportResource{}, outbounds: []any{}, rules: []any{}, dnsRules: []any{}, tags: map[string]bool{}}
 	for _, resource := range view.Resources {
 		r.resources[resource.ID] = resource
 	}
@@ -472,6 +472,9 @@ func renderSegmentedRuntime(view DeviceExecution, credentials map[string]string)
 	document, err := r.finish(incomingDNS)
 	if err != nil {
 		return nil, nil, err
+	}
+	if view.InternetRanges != nil {
+		document["loom_internet_ranges"] = ranges
 	}
 	body, err := CanonicalEncode(document)
 	if err != nil {

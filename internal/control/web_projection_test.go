@@ -115,6 +115,61 @@ func TestWebRelayProjectionPreservesBothOriginalResourceIdentities(t *testing.T)
 	}
 }
 
+func TestWebConnectionProjectionUsesConfiguredDestinationPorts(t *testing.T) {
+	projection := relayProjectionFixture(t)
+	for i := range projection.NetworkIntent.Resources {
+		resource := &projection.NetworkIntent.Resources[i]
+		switch resource.ID {
+		case "demo-entry-wg":
+			resource.DialPort = 45000
+		case "demo-exit-wg":
+			resource.DialPort = 46000
+			resource.AccessEnabled = true
+			resource.WireGuardPeerPorts = &[]TransportPeerPort{{SourceNodeID: "demo-entry", Port: 46001}}
+		case "demo-hy2":
+			resource.DialPort = 44000
+		case "demo-entry-hy2":
+			resource.DialPort = 44001
+		}
+	}
+	want := map[string]int{
+		"demo-entry-wg":  45000,
+		"demo-exit-wg":   46001,
+		"demo-hy2":       44000,
+		"demo-entry-hy2": 44001,
+	}
+	checkRelays := func(links []Link) {
+		t.Helper()
+		if len(links) != len(want) {
+			t.Fatalf("projected %d relay directions, want %d", len(links), len(want))
+		}
+		for _, link := range links {
+			if link.DialPort != want[link.ResourceID] || link.Availability != "unknown" {
+				t.Fatalf("%s → %s projected port %d, state %s", link.From, link.To, link.DialPort, link.Availability)
+			}
+		}
+	}
+	snapshot := testWebSnapshotWithIntent(projection, true, true, true)
+	checkRelays(snapshot.Links)
+	firstHops := map[string]int{}
+	for _, path := range snapshot.Paths {
+		if path.Device == "demo-access" {
+			firstHops[path.FirstResourceID] = path.FirstDialPort
+		}
+	}
+	// The ordinary access client uses the default port for the same WG receiver.
+	if firstHops["demo-exit-wg"] != 46000 || firstHops["demo-hy2"] != 44000 {
+		t.Fatalf("ordinary first hops projected unexpected ports: %v", firstHops)
+	}
+	for i := range projection.DeviceAuthorizations {
+		if projection.DeviceAuthorizations[i].ID == "demo-entry" {
+			projection.DeviceAuthorizations[i].Platform = "android"
+		}
+	}
+	want["demo-exit-wg"] = 46000
+	checkRelays(projectWebLinks(projection))
+}
+
 // Pure UI scenarios provide their explicitly supplied report samples; formal
 // handlers exercise the original index instead of treating omission as deletion.
 func testProjectWebObservations(snapshot *WebSnapshot, reports []DeviceReport, now time.Time) {

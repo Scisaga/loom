@@ -19,7 +19,7 @@ func loadLocalStateForView(path, generation string, current, previous *control.D
 		state.Preference = preference
 		var resources []control.Observation
 		if sameObservationIdentity(state, previous, current) {
-			if execution, err := control.ProjectDeviceCandidates(current.View, clientmodel.MeasurementPolicies(state.Preference)); err == nil {
+			if execution, err := control.ProjectDeviceCandidates(current.View, clientmodel.MeasurementPolicies(state.Preference, current.View)); err == nil {
 				probes, _ := control.FirstHopProbes(execution)
 				resources = clientadapter.RetainResourceObservations(probes, state.ResourceObservations, generation)
 			}
@@ -41,11 +41,11 @@ func unchangedObservations(state LocalState, previous, current *control.DeviceVi
 		return result
 	}
 	before, after := previous.View, current.View
-	oldExecution, err := control.ProjectDeviceCandidates(before, clientmodel.MeasurementPolicies(state.Preference))
+	oldExecution, err := control.ProjectDeviceCandidates(before, clientmodel.MeasurementPolicies(state.Preference, before))
 	if err != nil {
 		return result
 	}
-	newExecution, err := control.ProjectDeviceCandidates(after, clientmodel.MeasurementPolicies(state.Preference))
+	newExecution, err := control.ProjectDeviceCandidates(after, clientmodel.MeasurementPolicies(state.Preference, after))
 	if err != nil {
 		return result
 	}

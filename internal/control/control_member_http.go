@@ -12,6 +12,8 @@ import (
 	"net/url"
 )
 
+var errMemberRangeSealPending = errors.New("member change needs its authenticated range prefix")
+
 type ControlPrepareRequest struct {
 	Schema       int          `json:"schema"`
 	BaseConfigID string       `json:"base_config_id"`
@@ -106,6 +108,12 @@ func (server *Server) internalControlVote(w http.ResponseWriter, r *http.Request
 		return
 	}
 	member, _ := proofMember(server.Runtime.Authority.Snapshot().Config, request.Round.ProposerControlID)
+	if request.Config.RangeSeal != nil {
+		if err := server.Runtime.reconcileInternetRanges(r.Context(), member, *request.Config.RangeSeal); err != nil {
+			http.Error(w, "member proposal range prefix is unavailable", http.StatusConflict)
+			return
+		}
+	}
 	if err := server.Runtime.fetchMemberProposalMaterials(r.Context(), member, request.Config); err != nil {
 		http.Error(w, "member proposal originals are unavailable", http.StatusConflict)
 		return
@@ -232,6 +240,11 @@ func (runtime *Runtime) reconcileControlProof(ctx context.Context, member Member
 	}
 	for i := len(local.Successors); i < len(remote.Successors); i++ {
 		cert := remote.Successors[i]
+		if cert.Config.RangeSeal != nil {
+			if err = runtime.reconcileInternetRanges(ctx, member, *cert.Config.RangeSeal); err != nil {
+				return err
+			}
+		}
 		if err = runtime.fetchMemberProposalMaterials(ctx, member, cert.Config); err != nil {
 			return err
 		}
@@ -272,12 +285,18 @@ func (runtime *Runtime) pushControlProof(ctx context.Context, member Member, rem
 		tables[id] = true
 	}
 	for i := len(remote.Successors); i < len(local.Successors); i++ {
-		var frontier []FactFrontier
-		if err := runtime.peerJSON(ctx, member, http.MethodGet, "/internal/frontier", nil, &frontier); err != nil {
+		var rangePoint InternetRangeFrontier
+		frontier, _, _, err := runtime.peerFrontier(ctx, member, &rangePoint)
+		if err != nil {
 			return err
 		}
 		if err := validateRemoteFrontier(frontier); err != nil {
 			return err
+		}
+		if seal := local.Successors[i].Config.RangeSeal; seal != nil {
+			if err := runtime.pushInternetRanges(ctx, member, frontier, rangePoint, *seal, tables); err != nil {
+				return err
+			}
 		}
 		if err := runtime.pushMaterialPrefixes(ctx, member, frontier, tables); err != nil {
 			return err
@@ -305,6 +324,12 @@ func (runtime *Runtime) pushControlProof(ctx context.Context, member Member, rem
 
 func (runtime *Runtime) acceptPeerCertificate(ctx context.Context, member Member, certificate ControlCertificate, body []byte) error {
 	err := runtime.Authority.AcceptControlCertificate(ctx, body, runtime.Config)
+	if errors.Is(err, errMemberRangeSealPending) {
+		if err = runtime.reconcileInternetRanges(ctx, member, *certificate.Config.RangeSeal); err != nil {
+			return err
+		}
+		err = runtime.Authority.AcceptControlCertificate(ctx, body, runtime.Config)
+	}
 	if errors.Is(err, ErrMissingDependencies) {
 		if err = runtime.fetchMemberProposalMaterials(ctx, member, certificate.Config); err != nil {
 			return err

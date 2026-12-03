@@ -21,7 +21,7 @@ func TestWGStackDefaultsDoNotDependOnSenderResourcesOrReceiver(t *testing.T) {
 		}
 		// Receiving coordinates are not an ongoing sending demand. The complete
 		// outgoing descriptors below may still carry their actual keepalive.
-		receiving, err := sharedWireGuardEndpoint(execution, credentials, map[string]map[string]bool{})
+		receiving, _, err := sharedWireGuardEndpoint(execution, credentials, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -30,13 +30,13 @@ func TestWGStackDefaultsDoNotDependOnSenderResourcesOrReceiver(t *testing.T) {
 				t.Fatal("receiving-only coordinates caused static keepalive")
 			}
 		}
-		sources := map[string]map[string]bool{}
+		var sources []TransportResource
 		for _, resource := range execution.Resources {
 			if resource.Kind != "wireguard" || resource.OwnerNodeID == node {
 				continue
 			}
-			sources[resource.ID] = map[string]bool{}
-			endpoint, err := sharedWireGuardEndpoint(execution, credentials, sources)
+			sources = append(sources, resource)
+			endpoint, _, err := sharedWireGuardEndpoint(execution, credentials, sources)
 			if err != nil {
 				t.Fatal(err)
 			}

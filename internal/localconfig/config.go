@@ -323,9 +323,13 @@ func normalizeNodes(nodes []NodeNetwork) ([]NodeNetwork, error) {
 			mapping := &node.Ingress[mappingIndex]
 			if !purposePattern.MatchString(mapping.Purpose) || mapping.Protocol != "tcp" && mapping.Protocol != "udp" ||
 				!validHost(mapping.PublicHost) || !validCanonicalIP(mapping.HostAddress) ||
-				!contains(node.HostAddresses, mapping.HostAddress) || !validPortRange(mapping.PublicPorts) ||
-				!validPortRange(mapping.HostPorts) || mapping.PublicPorts.Last-mapping.PublicPorts.First != mapping.HostPorts.Last-mapping.HostPorts.First {
+				!contains(node.HostAddresses, mapping.HostAddress) || !mapping.ValidPorts() {
 				return nodes, fmt.Errorf("node has invalid ingress mapping %d", mappingIndex)
+			}
+			for _, previous := range node.Ingress[:mappingIndex] {
+				if mapping.OverlapsLocal(previous) {
+					return nodes, errors.New("node has overlapping local ingress")
+				}
 			}
 			for port := mapping.PublicPorts.First; port <= mapping.PublicPorts.Last; port++ {
 				key := mapping.Protocol + "\x00" + mapping.PublicHost + "\x00" + strconv.Itoa(port)

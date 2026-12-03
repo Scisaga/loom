@@ -38,19 +38,21 @@ type Device struct {
 }
 
 type DeviceEvidence struct {
-	Freshness         string                `json:"freshness"`
-	CurrentUntil      int64                 `json:"current_until,omitempty"`
-	LocalNetworks     *[]LocalNetworkPrefix `json:"local_networks,omitempty"`
-	PolicyID          string                `json:"policy_id,omitempty"`
-	LANPolicyIDs      map[string]string     `json:"lan_policy_ids,omitempty"`
-	ReportedAt        string                `json:"reported_at"`
-	ReportSequence    U64                   `json:"report_sequence"`
-	ViewDigest        string                `json:"view_digest"`
-	NetworkGeneration string                `json:"network_generation"`
-	Selections        []ReportSelection     `json:"selections,omitempty"`
-	Runtime           *RuntimeReadback      `json:"runtime,omitempty"`
-	Components        []ComponentReadback   `json:"components,omitempty"`
-	Measurements      []WebObservation      `json:"measurements,omitempty"`
+	ServicePolicyIDs          *map[string]string    `json:"service_policy_ids,omitempty"`
+	EnabledInternetServiceIDs *[]string             `json:"enabled_internet_service_ids,omitempty"`
+	Freshness                 string                `json:"freshness"`
+	CurrentUntil              int64                 `json:"current_until,omitempty"`
+	LocalNetworks             *[]LocalNetworkPrefix `json:"local_networks,omitempty"`
+	PolicyID                  string                `json:"policy_id,omitempty"`
+	LANPolicyIDs              map[string]string     `json:"lan_policy_ids,omitempty"`
+	ReportedAt                string                `json:"reported_at"`
+	ReportSequence            U64                   `json:"report_sequence"`
+	ViewDigest                string                `json:"view_digest"`
+	NetworkGeneration         string                `json:"network_generation"`
+	Selections                []ReportSelection     `json:"selections,omitempty"`
+	Runtime                   *RuntimeReadback      `json:"runtime,omitempty"`
+	Components                []ComponentReadback   `json:"components,omitempty"`
+	Measurements              []WebObservation      `json:"measurements,omitempty"`
 }
 
 // WebObservation preserves the reported sample and adds only its display bound.
@@ -68,6 +70,7 @@ type Link struct {
 	From           string `json:"from"`
 	To             string `json:"to"`
 	Transport      string `json:"transport"`
+	DialPort       int    `json:"dial_port,omitempty"`
 	Authorized     bool   `json:"authorized"`
 	Availability   string `json:"availability"`
 	CurrentUntil   int64  `json:"current_until,omitempty"`
@@ -76,22 +79,24 @@ type Link struct {
 }
 
 type Path struct {
-	PathBasis       string   `json:"path_basis,omitempty"`
-	PolicyID        string   `json:"policy_id"`
-	CandidateID     string   `json:"candidate_id,omitempty"`
-	ServiceID       string   `json:"service_id"`
-	SpecDigest      string   `json:"spec_digest"`
-	FirstResourceID string   `json:"first_resource_id"`
-	FirstTransport  string   `json:"first_transport"`
-	LinkIDs         []string `json:"link_ids"`
-	Targets         []string `json:"targets"`
-	Device          string   `json:"device"`
-	Scope           string   `json:"scope,omitempty"`
-	FinalExit       string   `json:"final_exit"`
-	Chain           []string `json:"chain"`
-	Selected        bool     `json:"selected"`
-	Availability    string   `json:"availability"`
-	CurrentUntil    int64    `json:"current_until,omitempty"`
+	PathBasis            string   `json:"path_basis,omitempty"`
+	PolicyID             string   `json:"policy_id"`
+	CandidateID          string   `json:"candidate_id,omitempty"`
+	ServiceID            string   `json:"service_id"`
+	SpecDigest           string   `json:"spec_digest"`
+	FirstResourceID      string   `json:"first_resource_id"`
+	FirstTransport       string   `json:"first_transport"`
+	FirstDialPort        int      `json:"first_dial_port,omitempty"`
+	FirstProbeSpecDigest string   `json:"first_probe_spec_digest,omitempty"`
+	LinkIDs              []string `json:"link_ids"`
+	Targets              []string `json:"targets"`
+	Device               string   `json:"device"`
+	Scope                string   `json:"scope,omitempty"`
+	FinalExit            string   `json:"final_exit"`
+	Chain                []string `json:"chain"`
+	Selected             bool     `json:"selected"`
+	Availability         string   `json:"availability"`
+	CurrentUntil         int64    `json:"current_until,omitempty"`
 }
 
 type Release struct {

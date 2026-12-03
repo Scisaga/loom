@@ -66,28 +66,18 @@ func NewIdentityState(invite control.BootstrapInvite, platform string, private e
 // AcceptLKG returns the next authoritative value. The caller must commit it
 // atomically before applying runtime changes; no runtime outcome is an input.
 func AcceptLKG(state State, envelope control.DeviceViewEnvelope) (State, error) {
-	if err := state.Validate(); err != nil {
+	if err := validateLKGAdvance(state, envelope); err != nil {
 		return State{}, err
-	}
-	if state.Invite == nil {
-		return State{}, errors.New("enrollment proof must be accepted before View")
-	}
-	if err := control.VerifyDeviceViewEnvelope(envelope, *state.Invite); err != nil {
-		return State{}, err
-	}
-	if envelope.View.DevicePublicKey != state.PublicKey || envelope.View.Platform != state.Platform {
-		return State{}, errors.New("device view is bound to another identity or platform")
-	}
-	if state.LKG != nil {
-		if err := control.CheckDeviceViewAdvance(envelope, *state.LKG, state.HighWater); err != nil {
-			return State{}, err
-		}
 	}
 	next := state
 	next.LKG = &envelope
 	preference := clientmodel.InitialPreference(envelope.View)
 	if state.Preference != nil {
-		reconciled, err := clientmodel.ReconcilePreference(*state.Preference, envelope.View)
+		var previous []control.DeviceView
+		if state.LKG != nil {
+			previous = append(previous, state.LKG.View)
+		}
+		reconciled, err := clientmodel.ReconcilePreference(*state.Preference, envelope.View, previous...)
 		if err != nil {
 			return State{}, err
 		}
@@ -116,6 +106,27 @@ func AcceptLKG(state State, envelope control.DeviceViewEnvelope) (State, error) 
 		return State{}, err
 	}
 	return cloneOwnedAuthority(next), nil
+}
+
+func validateLKGAdvance(state State, envelope control.DeviceViewEnvelope) error {
+	if err := state.Validate(); err != nil {
+		return err
+	}
+	if state.Invite == nil {
+		return errors.New("enrollment proof must be accepted before View")
+	}
+	if err := control.VerifyDeviceViewEnvelope(envelope, *state.Invite); err != nil {
+		return err
+	}
+	if envelope.View.DevicePublicKey != state.PublicKey || envelope.View.Platform != state.Platform {
+		return errors.New("device view is bound to another identity or platform")
+	}
+	if state.LKG != nil {
+		if err := control.CheckDeviceViewAdvance(envelope, *state.LKG, state.HighWater); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // AdvanceReportSequence reserves a number in the same identity value. Commit
@@ -197,8 +208,8 @@ func (state State) Validate() error {
 		}
 		return nil
 	}
-	if state.Preference == nil {
-		return errors.New("accepted identity must contain its single current Policy preference")
+	if state.Preference == nil || state.Preference.HasScopedChoices() != (state.LKG.View.InternetRanges != nil) {
+		return errors.New("accepted identity preference must match the certified Service contract")
 	}
 	if err := control.VerifyDeviceViewEnvelope(*state.LKG, *state.Invite); err != nil {
 		return err
@@ -445,7 +456,11 @@ func (store *Store) save(next State, preference *clientmodel.Preference, reserve
 			}
 			next.ReportSequence = current.ReportSequence
 			if next.Preference != nil && next.LKG != nil {
-				reconciled, err := clientmodel.ReconcilePreference(*next.Preference, next.LKG.View)
+				var previous []control.DeviceView
+				if current.LKG != nil {
+					previous = append(previous, current.LKG.View)
+				}
+				reconciled, err := clientmodel.ReconcilePreference(*next.Preference, next.LKG.View, previous...)
 				if err != nil {
 					return err
 				}
@@ -661,7 +676,26 @@ func (store *Store) SaveLKG(envelope control.DeviceViewEnvelope) error {
 	if err != nil {
 		return err
 	}
+	if _, err := store.InternetRangeFiles().Content(envelope.View); err != nil {
+		return err
+	}
 	return store.save(next, nil, false)
+}
+
+// SaveRangeAuthority accepts a superseding permission boundary after range
+// retrieval failed. An older complete generation cannot be run after this
+// boundary is durable. Range files still gate the next runtime application.
+func (store *Store) SaveRangeAuthority(envelope control.DeviceViewEnvelope) (bool, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	next, changed, err := AcceptSupersedingRangeAuthority(store.state, envelope)
+	if err != nil || !changed {
+		return false, err
+	}
+	if err := store.save(next, nil, false); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 func (store *Store) ReserveReportSequence() (control.U64, error) {
 	store.mu.Lock()

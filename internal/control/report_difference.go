@@ -72,7 +72,7 @@ func checkedReportExpansion(value reportIDs, network string, scopes []reportScop
 // Both directions select missing originals from the same bounded tree walk.
 // Readers are this attempt's local index or its authenticated member transport;
 // neither the pending ranges nor the returned IDs survive the attempt.
-func missingReportIDs(ctx context.Context, projection Projection, pending []reportRangeSummary, limit int, source, destination reportRangeExpander, budget *reportDifferenceBudget) (map[string]reportScope, error) {
+func missingReportIDs(ctx context.Context, projection Projection, pending []reportRangeSummary, limit int, source, destination reportRangeExpander, budget *reportDifferenceBudget, pruned ...map[string]U64) (map[string]reportScope, error) {
 	wanted := map[string]reportScope{}
 	queued, visited := map[reportScope]bool{}, map[reportScope]bool{}
 	for _, item := range pending {
@@ -94,6 +94,13 @@ func missingReportIDs(ctx context.Context, projection Projection, pending []repo
 			visited[scope] = true
 			if _, ok := identityFor(projection, scope.DeviceID); !ok || item.Validate() != nil {
 				return nil, errors.New("peer report tree is outside current authorization")
+			}
+			if len(pruned) > 0 && scope.Height < 64 {
+				through := pruned[0][scope.DeviceID]
+				// Subtraction avoids wrapping the final uint64 subtree's end.
+				if through >= scope.FirstSequence && through-scope.FirstSequence >= (U64(1)<<scope.Height)-1 {
+					continue
+				}
 			}
 			scopes = append(scopes, scope)
 			items[scope] = item

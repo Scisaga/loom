@@ -5,6 +5,7 @@ import io.github.scisaga.loom.security.EncryptedStore
 import io.github.scisaga.loomcore.Loomcore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
@@ -87,16 +88,25 @@ fun checkedProfileName(name: String): String = normalizeProfileName(name)
 class ProfileCatalog private constructor(context: Context) {
     private val storage = EncryptedProfileByteStore(EncryptedStore(context.applicationContext))
     private val mutableState = MutableStateFlow(
-        loadOrMigrateProfileIndex(storage, Loomcore::validateAndroidDeviceState),
+        loadOrMigrateProfileIndex(storage, storage::recordNames) { body ->
+            check(JSONObject(Loomcore.androidEnrollmentState(body).decodeToString()).getBoolean("ready")) {
+                "旧配置没有完整认证记录，原始资料已保留"
+            }
+        },
     )
     val state = mutableState.asStateFlow()
 
     @Synchronized
-    fun create(name: String): ConnectionProfile {
-        val normalized = normalizeProfileName(name)
-        require(mutableState.value.profiles.none { it.name == normalized }) { "配置名称已存在" }
-        val profile = ConnectionProfile(newID(), normalized)
-        publish(ProfileIndex(mutableState.value.profiles + profile, profile.id))
+    internal fun createForEnrollment(savePending: (String) -> Unit): ConnectionProfile {
+        val profiles = mutableState.value.profiles
+        val names = profiles.map(ConnectionProfile::name).toSet()
+        val name = ('A'..'Z').map { "Loom $it" }.firstOrNull { it !in names }
+            ?: generateSequence(profiles.size + 1) { it + 1 }.map { "Loom $it" }.first { it !in names }
+        val profile = ConnectionProfile(newID(), name)
+        val index = ProfileIndex(profiles + profile, profile.id)
+        require(encodeProfileIndex(index).size <= 64 * 1024) { "配置目录已满" }
+        savePending(profile.id)
+        publish(index)
         return profile
     }
 
@@ -164,7 +174,7 @@ class ProfileCatalog private constructor(context: Context) {
 }
 
 private const val PROFILE_INDEX_KEY = "profile-index-v1"
-private const val DEFAULT_PROFILE_NAME = "Loom A"
+private val legacyPrimaryProfile = ConnectionProfile(ProfileStorage.PRIMARY_ID, "Loom A")
 
 private data class LegacySlot(val oldKey: String, val newKey: String, val validatesDeviceState: Boolean = false)
 
@@ -194,6 +204,7 @@ internal interface ProfileByteStore {
 }
 
 private class EncryptedProfileByteStore(private val delegate: EncryptedStore) : ProfileByteStore {
+    fun recordNames(): Set<String>? = delegate.recordNames()
     override fun get(key: String): ByteArray? = delegate.get(key)
     override fun put(key: String, value: ByteArray) = delegate.put(key, value)
     override fun remove(key: String) = delegate.remove(key)
@@ -201,10 +212,23 @@ private class EncryptedProfileByteStore(private val delegate: EncryptedStore) : 
 
 internal fun loadOrMigrateProfileIndex(
     storage: ProfileByteStore,
+    recordNames: () -> Set<String>?,
     validateDeviceState: (ByteArray) -> Unit,
 ): ProfileIndex {
     storage.get(PROFILE_INDEX_KEY)?.let { body ->
         val index = decodeProfileIndex(body)
+        if (legacyPrimaryProfile in index.profiles) {
+            val records = recordNames() ?: return index
+            val hasUncopiedLegacyRecord = legacySlots.any { slot ->
+                (slot.oldKey in records && slot.newKey !in records) || ".${slot.oldKey}.tmp" in records
+            }
+            if (hasUncopiedLegacyRecord) return index
+            // Older apps inserted this reserved row even when the protected slot was empty.
+            val primaryPrefix = "p.${legacyPrimaryProfile.id}."
+            if (records.none { it.removePrefix(".").startsWith(primaryPrefix) }) {
+                return index.withoutProfile(legacyPrimaryProfile.id).also { persistProfileIndex(storage, it) }
+            }
+        }
         // An index is the commit marker. Old keys are never read on this path; residual copies
         // from a crash after the commit can only be deleted.
         legacySlots.forEach { storage.remove(it.oldKey) }
@@ -212,6 +236,10 @@ internal fun loadOrMigrateProfileIndex(
     }
 
     val legacy = legacySlots.map { slot -> slot to storage.get(slot.oldKey) }
+    if (legacy.all { (_, body) -> body == null }) {
+        return ProfileIndex(emptyList(), "").also { persistProfileIndex(storage, it) }
+    }
+    check(legacy.first().second != null) { "旧目录缺少设备状态，原始资料已保留" }
     legacy.forEach { (slot, body) ->
         if (body != null && slot.validatesDeviceState) validateDeviceState(body)
     }
@@ -224,7 +252,7 @@ internal fun loadOrMigrateProfileIndex(
     }
 
     val index = ProfileIndex(
-        profiles = listOf(ConnectionProfile(ProfileStorage.PRIMARY_ID, DEFAULT_PROFILE_NAME)),
+        profiles = listOf(legacyPrimaryProfile),
         viewedProfileId = ProfileStorage.PRIMARY_ID,
     )
     persistProfileIndex(storage, index)

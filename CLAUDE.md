@@ -10,6 +10,7 @@
 - [Enrollment 与 Endpoint 模型](docs/core/enrollment-endpoint-model.md)
 - [客户端运行时模型](docs/clients/client-runtime-model.md)
 - [本机 `.env` 配置模型](docs/operations/configuration-model.md)
+- 本部署的网站根由维护代理管理。首次部署和后续更新由维护代理核对公开根、办理离线签发，承载中控执行[网站证书的自动安装](docs/operations/configuration-model.md#中控网站证书的自动安装)。
 - [控制面 Web 投影](docs/clients/web-ui-projection.md)
 - [白名单移植项](docs/migration-whitelist.md)
 

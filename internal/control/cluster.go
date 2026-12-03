@@ -316,22 +316,35 @@ func validateRemoteFrontier(values []FactFrontier) error {
 	return nil
 }
 func (runtime *Runtime) reconcilePeer(ctx context.Context, member Member) error {
-	remote, confirmed, noConflicts, err := runtime.peerFrontier(ctx, member)
+	var remoteRange InternetRangeFrontier
+	remote, confirmed, noConflicts, err := runtime.peerFrontier(ctx, member, &remoteRange)
 	if err != nil || !confirmed {
 		// A denied ordinary read can be the only remaining withdrawal signal.
 		// Never consume the provisional frontier before the full proof path.
 		if err := runtime.reconcileControlProof(ctx, member); err != nil {
 			return err
 		}
-		remote, noConflicts = nil, false
-		if err := runtime.peerJSON(ctx, member, http.MethodGet, "/internal/frontier", nil, &remote); err != nil {
+		remote, err = runtime.peerFullFrontier(ctx, member, &remoteRange)
+		if err != nil {
 			return err
 		}
+		noConflicts = false
 	}
 	if remote == nil {
 		return errors.New("peer frontier is missing")
 	}
 	if err := validateRemoteFrontier(remote); err != nil {
+		return err
+	}
+	if remoteRange.Sequence != 0 {
+		if err := runtime.reconcileInternetRanges(ctx, member, remoteRange); err != nil {
+			return err
+		}
+	}
+	runtime.Authority.mu.RLock()
+	localRange := runtime.Authority.internetRanges.frontier
+	runtime.Authority.mu.RUnlock()
+	if err := runtime.pushInternetRanges(ctx, member, remote, remoteRange, localRange, nil); err != nil {
 		return err
 	}
 	conflicts, err := runtime.Authority.materialConflictsAfter("")

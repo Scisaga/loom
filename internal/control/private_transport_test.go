@@ -278,7 +278,7 @@ func TestPrivateMemberDeltaAndBrowserTLSUseCurrentAuthority(t *testing.T) {
 
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.certificate)
-	request := func(pair *tls.Certificate, path string) int {
+	request := func(pair *tls.Certificate, path string) (int, string) {
 		config := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13}
 		if pair != nil {
 			config.Certificates = []tls.Certificate{*pair}
@@ -289,16 +289,24 @@ func TestPrivateMemberDeltaAndBrowserTLSUseCurrentAuthority(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer response.Body.Close()
-		_, _ = io.Copy(io.Discard, response.Body)
-		return response.StatusCode
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response.StatusCode, string(body)
 	}
-	if status := request(nil, "/"); status != http.StatusOK {
-		t.Fatalf("ordinary entry page rejected: %d", status)
+	if status, body := request(nil, "/devices"); status != http.StatusOK ||
+		!strings.Contains(body, "Private site reached") || !strings.Contains(body, "admin.p12") ||
+		strings.Contains(body, "modulepreload") || strings.Contains(body, "/assets/app.js") || strings.Contains(body, "<nav") {
+		t.Fatalf("private guest entry did not serve certificate instructions: %d", status)
 	}
-	if status := request(nil, "/api/control/ui/snapshot"); status != http.StatusForbidden {
+	if status, body := request(&adminPair, "/devices"); status != http.StatusOK || !strings.Contains(body, "/assets/app.js") {
+		t.Fatalf("trusted administrator did not receive the control application: %d", status)
+	}
+	if status, _ := request(nil, "/api/control/ui/snapshot"); status != http.StatusForbidden {
 		t.Fatalf("missing admin leaf accessed authority: %d", status)
 	}
-	if status := request(&adminPair, "/api/control/ui/snapshot"); status != http.StatusOK {
+	if status, _ := request(&adminPair, "/api/control/ui/snapshot"); status != http.StatusOK {
 		t.Fatalf("exact admin leaf rejected: %d", status)
 	}
 

@@ -3455,7 +3455,15 @@
 +}
 --- a/.loom-wireguard/device/peer.go
 +++ b/.loom-wireguard/device/peer.go
-@@ -16,14 +16,13 @@
+@@ -8,6 +8,7 @@
+ import (
+ 	"container/list"
+ 	"errors"
++	"net/netip"
+ 	"sync"
+ 	"sync/atomic"
+ 	"time"
+@@ -16,20 +17,20 @@
  )
  
  type Peer struct {
@@ -3477,7 +3485,14 @@
  
  	endpoint struct {
  		sync.Mutex
-@@ -88,6 +87,14 @@
+ 		val            conn.Endpoint
+ 		clearSrcOnTx   bool // signal to val.ClearSrc() prior to next packet transmission
+ 		disableRoaming bool
++		pinnedPort     uint16
+ 	}
+
+ 	timers struct {
+@@ -88,6 +89,14 @@
  	_, ok := device.peers.keyMap[pk]
  	if ok {
  		return nil, errors.New("adding existing peer")
@@ -3492,7 +3507,30 @@
  	}
  
  	// pre-compute DH
-@@ -297,3 +304,10 @@
+@@ -282,10 +291,21 @@
+ 	if peer.endpoint.disableRoaming {
+ 		return
+ 	}
+-	peer.endpoint.clearSrcOnTx = false
+ 	if ep, ok := endpoint.(conn.PeerAwareEndpoint); ok {
+ 		endpoint = ep.GetPeerEndpoint(peer.handshake.remoteStatic)
+ 	}
++	// A scoped recovery port also serves received traffic. Packets from the
++	// primary port may authenticate but cannot replace the selected port.
++	if peer.endpoint.pinnedPort != 0 {
++		if endpoint == nil {
++			return
++		}
++		address, err := netip.ParseAddrPort(endpoint.DstToString())
++		if err != nil || address.Port() != peer.endpoint.pinnedPort {
++			return
++		}
++	}
++	peer.endpoint.clearSrcOnTx = false
+ 	peer.endpoint.val = endpoint
+ }
+
+@@ -297,3 +317,10 @@
  	}
  	peer.endpoint.clearSrcOnTx = true
  }
@@ -3813,6 +3851,22 @@
  		if peer.pkaOn {
  			peer.SendKeepalive()
  		}
+@@ -336,6 +348,15 @@
+ 		if err != nil {
+ 			return ipcErrorf(ipc.IpcErrorInvalid, "failed to set preshared key: %w", err)
+ 		}
++
++	case "pin_remote_port":
++		port, err := strconv.ParseUint(value, 10, 16)
++		if err != nil {
++			return ipcErrorf(ipc.IpcErrorInvalid, "failed to pin remote port: %w", err)
++		}
++		peer.endpoint.Lock()
++		peer.endpoint.pinnedPort = uint16(port)
++		peer.endpoint.Unlock()
+
+ 	case "endpoint":
+ 		device.log.Verbosef("%v - UAPI: Updating endpoint", peer.Peer)
 --- a/adapter/endpoint/manager.go
 +++ b/adapter/endpoint/manager.go
 @@ -20,6 +20,7 @@
@@ -3913,7 +3967,7 @@
  	"net/netip"
  	"time"
  
-@@ -50,6 +51,28 @@
+@@ -50,6 +51,29 @@
  	Destination M.Socksaddr
  	User        string
  	Outbound    string
@@ -3923,8 +3977,9 @@
 +	ExecutionCandidate         string
 +	ExecutionSelectionRevision string
 +	// Ephemeral fixed diagnostics, never native wire or persistent authority.
-+	ExecutionAccessRejectReason         string `json:"-"`
-+	ExecutionAccessRejectRevision       string `json:"-"`
++	ExecutionAccessRejectReason         string        `json:"-"`
++	ExecutionRangeFence                 func() func() `json:"-"`
++	ExecutionAccessRejectRevision       string        `json:"-"`
 +	ExecutionEntry                      string
 +	ExecutionNextNodeID                 string
 +	ExecutionSenderTag                  string
@@ -3942,7 +3997,7 @@
  
  	// sniffer
  
-@@ -112,6 +135,9 @@
+@@ -112,6 +136,9 @@
  type inboundContextKey struct{}
  
  func WithContext(ctx context.Context, inboundContext *InboundContext) context.Context {
@@ -4469,15 +4524,16 @@
  	"fmt"
  	"io"
  	"os"
-@@ -13,6 +14,7 @@
+@@ -13,6 +14,8 @@
  	"github.com/sagernet/sing-box/adapter/inbound"
  	"github.com/sagernet/sing-box/adapter/outbound"
  	"github.com/sagernet/sing-box/common/dialer"
++	"github.com/sagernet/sing-box/common/execution"
 +	"github.com/sagernet/sing-box/common/sourcepool"
  	"github.com/sagernet/sing-box/common/taskmonitor"
  	"github.com/sagernet/sing-box/common/tls"
  	C "github.com/sagernet/sing-box/constant"
-@@ -44,6 +46,7 @@
+@@ -44,6 +47,7 @@
  	connection *route.ConnectionManager
  	router     *route.Router
  	services   []adapter.LifecycleService
@@ -4485,7 +4541,24 @@
  	done       chan struct{}
  }
  
-@@ -290,6 +293,7 @@
+@@ -84,6 +88,16 @@
+ 		ctx = context.Background()
+ 	}
+ 	ctx = service.ContextWithDefaultRegistry(ctx)
++	if options.LoomInternetRanges != nil {
++		if *options.LoomInternetRanges == nil {
++			return nil, E.New("Internet range table must be an object")
++		}
++		ranges, err := execution.NewRangeTable(*options.LoomInternetRanges)
++		if err != nil {
++			return nil, E.Cause(err, "Internet range table")
++		}
++		ctx = service.ContextWith(ctx, ranges)
++	}
+ 
+ 	endpointRegistry := service.FromContext[adapter.EndpointRegistry](ctx)
+ 	inboundRegistry := service.FromContext[adapter.InboundRegistry](ctx)
+@@ -290,6 +304,7 @@
  		logFactory: logFactory,
  		logger:     logFactory.Logger(),
  		services:   services,
@@ -4493,7 +4566,7 @@
  		done:       make(chan struct{}),
  	}, nil
  }
-@@ -398,9 +402,13 @@
+@@ -398,9 +413,13 @@
  	default:
  		close(s.done)
  	}
@@ -5041,12 +5114,13 @@
 +}
 --- /dev/null
 +++ b/common/execution/receiver.go
-@@ -0,0 +1,374 @@
+@@ -0,0 +1,402 @@
 +package execution
 +
 +import (
 +	"context"
 +	"errors"
++	"maps"
 +	"net"
 +	"slices"
 +	"strconv"
@@ -5060,13 +5134,13 @@
 +	"github.com/sagernet/sing-box/common/sourcepool"
 +	"github.com/sagernet/sing-box/option"
 +	M "github.com/sagernet/sing/common/metadata"
-+	"maps"
 +)
 +
 +type Policy struct {
 +	compiled *P.CompiledPolicy
 +	options  option.ExecutionPolicy
 +	targets  map[string]struct{}
++	ranges   *RangeTable
 +}
 +type State struct {
 +	Revision   string `json:"revision"`
@@ -5088,16 +5162,20 @@
 +	fence       sync.RWMutex
 +	transportMu sync.Mutex
 +	current     atomic.Pointer[snapshot]
++	ranges      *RangeTable
 +}
 +
-+func New(options option.ExecutionOptions) (*Receiver, error) {
++func New(options option.ExecutionOptions, ranges ...*RangeTable) (*Receiver, error) {
 +	r := &Receiver{}
++	if len(ranges) != 0 {
++		r.ranges = ranges[0]
++	}
 +	if err := r.Update(options); err != nil {
 +		return nil, err
 +	}
 +	return r, nil
 +}
-+func compile(options option.ExecutionOptions) (*snapshot, error) {
++func compile(options option.ExecutionOptions, ranges *RangeTable) (*snapshot, error) {
 +	if P.ValidateID(options.NodeID) != nil || options.NodeID == "direct" || options.Policies == nil || options.Bindings == nil || options.SenderAuthenticationDigests == nil {
 +		return nil, errors.New("incomplete receiving execution projection")
 +	}
@@ -5108,7 +5186,7 @@
 +		if _, exists := policies[value.Policy.PolicyID]; exists {
 +			return nil, errors.New("duplicated receiving Policy")
 +		}
-+		p, err := NewPolicy(value)
++		p, err := NewPolicy(value, ranges)
 +		if err != nil {
 +			return nil, err
 +		}
@@ -5255,6 +5333,19 @@
 +			return errors.New("target is outside the exact allowed endpoints")
 +		}
 +	}
++	if p.ranges != nil {
++		serviceID := p.options.Policy.ServiceID
++		index := p.ranges.Index()
++		empty, present := index.ServiceRange(serviceID)
++		if !present {
++			return errors.New("Internet Policy range is missing")
++		}
++		if !empty {
++			if _, ok := index.Match(host, destination.Port, func(id string) bool { return id == serviceID }); !ok {
++				return errors.New("target is outside its Internet Service range")
++			}
++		}
++	}
 +	return nil
 +}
 +func (r *Receiver) Admit(ctx context.Context, key string, connection P.Connection, destination M.Socksaddr) (context.Context, string, error) {
@@ -5334,7 +5425,7 @@
 +	return P.WithConnection(ctx, value), value, nil
 +}
 +
-+func NewPolicy(value option.ExecutionPolicy) (*Policy, error) {
++func NewPolicy(value option.ExecutionPolicy, ranges ...*RangeTable) (*Policy, error) {
 +	compiled, err := value.Policy.Compile()
 +	if err != nil {
 +		return nil, err
@@ -5357,6 +5448,16 @@
 +		}
 +	}
 +	p := &Policy{compiled: compiled, options: value, targets: map[string]struct{}{}}
++	hasTable := len(ranges) != 0 && ranges[0] != nil
++	if value.RangeScoped != (value.Policy.Kind == "internet" && hasTable) {
++		return nil, errors.New("Internet Policy and range table do not agree")
++	}
++	if value.RangeScoped {
++		if _, exists := ranges[0].Index().ServiceRange(value.Policy.ServiceID); !exists || value.AllowedTargets != nil {
++			return nil, errors.New("Internet Policy lacks its scoped range")
++		}
++		p.ranges = ranges[0]
++	}
 +	if value.AllowedTargets != nil {
 +		for _, target := range *value.AllowedTargets {
 +			if !P.CanonicalHost(target.Host) || target.Port == 0 {
@@ -5515,7 +5616,7 @@
 +}
 --- /dev/null
 +++ b/common/execution/target_permissions_test.go
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,155 @@
 +package execution
 +
 +import (
@@ -5527,6 +5628,71 @@
 +	"github.com/sagernet/sing-box/option"
 +	M "github.com/sagernet/sing/common/metadata"
 +)
++
++func TestReceiverScopedPermissionsBindOriginalTarget(t *testing.T) {
++	options := receivingFixture()
++	options.Policies[0].RangeScoped = true
++	if _, err := New(options); err == nil {
++		t.Fatal("accepted a scoped Internet receiver without the range table")
++	}
++	ranges, err := NewRangeTable(map[string]P.InternetRangeManifest{
++		"demo-service": {Schema: 3, Rules: []P.InternetRule{"+.demo.example", "api.demo-other.example:443"}},
++		"demo-default": {Schema: 3, Rules: []P.InternetRule{}},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	policy := options.Policies[0]
++	policy.Policy.ServiceID, policy.Policy.PolicyID = "demo-default", "demo-fallback"
++	options.Policies = append(options.Policies, policy)
++	r, err := New(options, ranges)
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, test := range []struct {
++		policy, target string
++		allowed        bool
++	}{
++		{"demo-policy", "api.demo.example:8443", true},
++		{"demo-policy", "api.demo-other.example:443", true},
++		{"demo-policy", "api.demo-other.example:8443", false},
++		{"demo-policy", "demo-other.example:443", false},
++		{"demo-policy", "192.0.2.4:443", false},
++		{"demo-fallback", "demo-other.example:443", true},
++		{"demo-fallback", "api.demo.example:8443", true},
++		{"demo-fallback", "192.0.2.4:443", false},
++	} {
++		value := P.Connection{PolicyID: test.policy, Path: P.PathContext{OriginID: "demo-access", FinalExitID: "demo-exit", Visited: []string{}}}
++		_, _, err := r.Admit(context.Background(), "demo-principal", value, M.ParseSocksaddr(test.target))
++		if (err == nil) != test.allowed {
++			t.Errorf("%s %s: %v", test.policy, test.target, err)
++		}
++	}
++	value := P.Connection{PolicyID: "demo-policy", Path: P.PathContext{OriginID: "demo-access", FinalExitID: "demo-exit", Visited: []string{}}}
++	revoked, _, err := r.Admit(context.Background(), "demo-principal", value, M.ParseSocksaddr("api.demo.example:443"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	retained, _, err := r.Admit(context.Background(), "demo-principal", value, M.ParseSocksaddr("api.demo-other.example:443"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := ranges.Replace(map[string]P.InternetRangeManifest{
++		"demo-service": {Schema: 3, Rules: []P.InternetRule{"api.demo-other.example:443"}},
++		"demo-default": {Schema: 3, Rules: []P.InternetRule{}},
++	}, ranges.State().Revision, nil); err != nil {
++		t.Fatal(err)
++	}
++	if release, _, _, err := TrackFence(trackedReceiverContext(revoked)); err == nil {
++		release()
++		t.Fatal("revoked range target was admitted after replacement")
++	}
++	if release, _, _, err := TrackFence(trackedReceiverContext(retained)); err != nil {
++		t.Fatal("unaffected original target was rejected", err)
++	} else {
++		release()
++	}
++}
 +
 +func TestReceiverExactEndpointsRejectBeforeDialAndRevokeOnlyLostTarget(t *testing.T) {
 +	options := receivingFixture()
@@ -5608,7 +5774,7 @@
 +}
 --- /dev/null
 +++ b/common/execution/update.go
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,190 @@
 +package execution
 +
 +import (
@@ -5658,7 +5824,7 @@
 +// the tracker-registration fence immediately after accepting permission. Actual
 +// transport operations serialize outside that fence, including slow teardown.
 +func (r *Receiver) Replace(options option.ExecutionOptions, expected, hash string, apply func(State) error, invalidate func()) (State, error) {
-+	next, err := compile(options)
++	next, err := compile(options, r.ranges)
 +	if err != nil {
 +		return State{}, err
 +	}
@@ -5742,37 +5908,45 @@
 +// TrackFence is held only for current-grant recheck and tracker registration,
 +// never DNS, dialing, stream handshakes or other network work.
 +func TrackFence(ctx context.Context) (func(), string, M.Socksaddr, error) {
++	admitted, ok := ctx.Value(admissionKey{}).(admission)
++	metadata := adapter.ContextFrom(ctx)
++	releaseRange := func() {}
++	if ok && admitted.receiver.ranges != nil {
++		releaseRange = admitted.receiver.ranges.Track()
++	} else if metadata != nil && metadata.ExecutionRangeFence != nil {
++		releaseRange = metadata.ExecutionRangeFence()
++	}
 +	releaseSource := func() {}
-+	if metadata := adapter.ContextFrom(ctx); metadata != nil && metadata.ExecutionSourceCheck != nil {
++	if metadata != nil && metadata.ExecutionSourceCheck != nil {
 +		var err error
 +		releaseSource, err = metadata.ExecutionSourceCheck()
 +		if err != nil {
++			releaseRange()
 +			return nil, "", M.Socksaddr{}, err
 +		}
 +	}
-+	admitted, ok := ctx.Value(admissionKey{}).(admission)
++	release := func() { releaseSource(); releaseRange() }
 +	if !ok {
-+		return releaseSource, "", M.Socksaddr{}, nil
++		return release, "", M.Socksaddr{}, nil
 +	}
 +	admitted.receiver.fence.RLock()
 +	connection, ok := P.ConnectionFrom(ctx)
 +	if !ok {
 +		admitted.receiver.fence.RUnlock()
-+		releaseSource()
++		release()
 +		return nil, "", M.Socksaddr{}, errors.New("missing admitted connection")
 +	}
 +	if _, _, err := admitted.receiver.Restore(ctx, admitted.principal, connection, admitted.target); err != nil {
 +		admitted.receiver.fence.RUnlock()
-+		releaseSource()
++		release()
 +		return nil, "", M.Socksaddr{}, err
 +	}
-+	metadata := adapter.ContextFrom(ctx)
 +	if metadata == nil || admitted.receiver.CheckSenderAuthentication(*metadata) != nil {
 +		admitted.receiver.fence.RUnlock()
-+		releaseSource()
++		release()
 +		return nil, "", M.Socksaddr{}, ErrDenied
 +	}
-+	return func() { admitted.receiver.fence.RUnlock(); releaseSource() }, admitted.principal, admitted.target, nil
++	return func() { admitted.receiver.fence.RUnlock(); release() }, admitted.principal, admitted.target, nil
 +}
 +
 +// WithState holds only a short current-permission fence. The callback must not
@@ -7063,6 +7237,634 @@
 +	again, ok := ConnectionFrom(ctx)
 +	if !ok || !reflect.DeepEqual(again, want) {
 +		t.Fatal("reader changed the stored connection", again)
++	}
++}
+--- /dev/null
++++ b/common/loomprotocol/internet_range.go
+@@ -0,0 +1,221 @@
++package protocol
++
++import (
++	"errors"
++	"fmt"
++	"net"
++	"net/netip"
++	"net/url"
++	"strconv"
++	"strings"
++
++	"golang.org/x/net/idna"
++)
++
++// InternetRule is the canonical key of a rule within a Loom network.
++type InternetRule string
++
++type internetRule struct {
++	host    string
++	port    uint16
++	suffix  bool
++	prefix  netip.Prefix
++	address netip.Addr
++}
++
++var registrationIDNA = idna.New(idna.ValidateForRegistration())
++
++func canonicalRangeName(name string) bool {
++	if !CanonicalHost(name) || strings.Contains(name, ":") {
++		return false
++	}
++	// Keep numeric address aliases out of the DNS namespace.
++	numeric := true
++	for rest := name; numeric && rest != ""; {
++		label, next, _ := strings.Cut(rest, ".")
++		rest = next
++		base := 10
++		if strings.HasPrefix(label, "0x") {
++			label = label[2:]
++			base = 16
++		}
++		if _, err := strconv.ParseUint(label, base, 64); err != nil {
++			numeric = false
++		}
++	}
++	if numeric {
++		return false
++	}
++	// Plain ASCII labels are already checked by CanonicalHost. IDNA also
++	// validates A-labels and the reserved hyphen positions.
++	if !strings.Contains(name, "--") {
++		return true
++	}
++	ascii, err := registrationIDNA.ToASCII(name)
++	return err == nil && ascii == name
++}
++
++func normalizeRangeHost(raw string) (string, netip.Addr, error) {
++	if addr, err := netip.ParseAddr(raw); err == nil {
++		if addr.Zone() != "" {
++			return "", netip.Addr{}, errors.New("Internet range address has a zone")
++		}
++		addr = addr.Unmap()
++		return addr.String(), addr, nil
++	}
++	if canonicalRangeName(raw) {
++		return raw, netip.Addr{}, nil
++	}
++	ascii, err := idna.Lookup.ToASCII(raw)
++	ascii = strings.TrimSuffix(ascii, ".")
++	if err != nil || !canonicalRangeName(ascii) {
++		return "", netip.Addr{}, errors.New("invalid Internet range host")
++	}
++	return ascii, netip.Addr{}, nil
++}
++
++// NormalizeInternetTarget converts a connection's original host to the
++// matching identity. Callers retain the ordinary internet boundary checks.
++func NormalizeInternetTarget(host string) (string, error) {
++	canonical, _, err := normalizeRangeHost(host)
++	return canonical, err
++}
++
++// NormalizeInternetRule is for editing and import. The canonical decoder uses
++// Validate and rejects aliases rather than normalizing a signed value.
++func NormalizeInternetRule(input string) (InternetRule, error) {
++	if strings.Contains(input, "://") {
++		value, err := url.Parse(input)
++		if err != nil || value.User != nil || value.Host == "" ||
++			value.Scheme != "http" && value.Scheme != "https" ||
++			strings.HasSuffix(value.Host, ":") || strings.Contains(input, "#") {
++			return "", errors.New("Internet range URL needs an HTTP or HTTPS host and valid port")
++		}
++		port := value.Port()
++		if port == "" {
++			port = "80"
++			if value.Scheme == "https" {
++				port = "443"
++			}
++		}
++		return normalizeInternetEndpoint(value.Hostname(), port, strings.HasPrefix(value.Host, "["))
++	}
++	if suffix, ok := strings.CutPrefix(input, "+."); ok {
++		host, addr, err := normalizeRangeHost(suffix)
++		if err != nil || addr.IsValid() {
++			return "", errors.New("Internet range suffix needs a DNS name")
++		}
++		return InternetRule("+." + host), nil
++	}
++	if strings.Contains(input, "/") {
++		prefix, err := netip.ParsePrefix(input)
++		if err != nil {
++			return "", errors.New("invalid Internet range prefix")
++		}
++		if prefix.Addr().Is4In6() {
++			if prefix.Bits() < 96 {
++				return "", errors.New("mapped IPv4 prefix crosses address families")
++			}
++			prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
++		}
++		return InternetRule(prefix.Masked().String()), nil
++	}
++	if host, port, err := net.SplitHostPort(input); err == nil {
++		return normalizeInternetEndpoint(host, port, strings.HasPrefix(input, "["))
++	}
++	host, addr, err := normalizeRangeHost(input)
++	if err != nil {
++		return "", err
++	}
++	if addr.IsValid() {
++		return InternetRule(netip.PrefixFrom(addr, addr.BitLen()).String()), nil
++	}
++	return InternetRule(host), nil
++}
++
++func normalizeInternetEndpoint(host, port string, bracketed bool) (InternetRule, error) {
++	number, err := strconv.ParseUint(port, 10, 16)
++	if err != nil || number == 0 || bracketed != strings.Contains(host, ":") {
++		return "", errors.New("invalid Internet range endpoint")
++	}
++	host, _, err = normalizeRangeHost(host)
++	if err != nil {
++		return "", err
++	}
++	return InternetRule(net.JoinHostPort(host, strconv.FormatUint(number, 10))), nil
++}
++
++func parseInternetRule(rule InternetRule) (internetRule, error) {
++	text := string(rule)
++	if name, ok := strings.CutPrefix(text, "+."); ok && canonicalRangeName(name) {
++		return internetRule{host: name, suffix: true}, nil
++	}
++	if strings.Contains(text, "/") {
++		prefix, err := netip.ParsePrefix(text)
++		if err == nil && !prefix.Addr().Is4In6() && prefix.Masked().String() == text {
++			return internetRule{prefix: prefix}, nil
++		}
++		return internetRule{}, errors.New("noncanonical Internet range prefix")
++	}
++	if host, port, err := net.SplitHostPort(text); err == nil {
++		number, err := strconv.ParseUint(port, 10, 16)
++		if err == nil && number > 0 && net.JoinHostPort(host, strconv.FormatUint(number, 10)) == text {
++			if address, err := netip.ParseAddr(host); err == nil && CanonicalHost(host) {
++				return internetRule{address: address, port: uint16(number)}, nil
++			}
++			if canonicalRangeName(host) {
++				return internetRule{host: host, port: uint16(number)}, nil
++			}
++		}
++		return internetRule{}, errors.New("noncanonical Internet range endpoint")
++	}
++	if canonicalRangeName(text) {
++		return internetRule{host: text}, nil
++	}
++	return internetRule{}, errors.New("noncanonical Internet range rule")
++}
++
++func (rule InternetRule) Validate() error {
++	_, err := parseInternetRule(rule)
++	return err
++}
++
++type InternetRangeManifest struct {
++	Rules  []InternetRule `json:"rules"`
++	Schema int            `json:"schema"`
++}
++
++func (manifest InternetRangeManifest) Validate() error {
++	return manifest.visitRules(nil)
++}
++
++func (manifest InternetRangeManifest) visitRules(visit func(InternetRule, internetRule) error) error {
++	if manifest.Schema != Schema || manifest.Rules == nil {
++		return errors.New("Internet range requires a schema-3 manifest and explicit rules")
++	}
++	for i, rule := range manifest.Rules {
++		parsed, err := parseInternetRule(rule)
++		if err != nil {
++			return fmt.Errorf("Internet range rule %d: %w", i+1, err)
++		}
++		if i > 0 && manifest.Rules[i-1] >= rule {
++			return errors.New("Internet range rules must be uniquely sorted")
++		}
++		if visit != nil {
++			if err := visit(rule, parsed); err != nil {
++				return err
++			}
++		}
++	}
++	return nil
++}
++
++// AllowsAuto is true only for the single-endpoint range shape. Use it after
++// verifying the manifest and its authenticated digest.
++func (manifest InternetRangeManifest) AllowsAuto() bool {
++	if len(manifest.Rules) != 1 {
++		return false
++	}
++	rule, err := parseInternetRule(manifest.Rules[0])
++	return err == nil && rule.port != 0
++}
+--- /dev/null
++++ b/common/loomprotocol/internet_range_index.go
+@@ -0,0 +1,230 @@
++package protocol
++
++import (
++	"errors"
++	"fmt"
++	"net/netip"
++	"sort"
++	"strings"
++)
++
++type InternetRangeMatch struct {
++	ServiceID string
++	Rule      InternetRule
++}
++
++type InternetRangeConflict struct {
++	Rule               InternetRule
++	OwnerServiceID     string
++	RequestedServiceID string
++}
++
++func (conflict *InternetRangeConflict) Error() string {
++	return fmt.Sprintf("Internet range rule %q belongs to Service %q", conflict.Rule, conflict.OwnerServiceID)
++}
++
++type internetDomainEndpoint struct {
++	host string
++	port uint16
++}
++
++type InternetRangeIndex struct {
++	emptyScopes     map[string]bool
++	domainEndpoints map[internetDomainEndpoint]InternetRangeMatch
++	domains         map[string]InternetRangeMatch
++	suffixes        map[string]InternetRangeMatch
++	ipEndpoints     map[netip.AddrPort]InternetRangeMatch
++	prefixes        map[netip.Prefix]InternetRangeMatch
++	ipv4Lengths     []int
++	ipv6Lengths     []int
++}
++
++func (index *InternetRangeIndex) ServiceRange(serviceID string) (empty, present bool) {
++	empty, present = index.emptyScopes[serviceID]
++	return empty, present
++}
++
++// NewInternetRangeIndex copies rule ownership into an immutable search index.
++// Callers may share it across concurrent connections or replace it as a unit.
++func NewInternetRangeIndex(manifests map[string]InternetRangeManifest) (*InternetRangeIndex, error) {
++	index := &InternetRangeIndex{
++		emptyScopes:     make(map[string]bool),
++		domainEndpoints: make(map[internetDomainEndpoint]InternetRangeMatch),
++		domains:         make(map[string]InternetRangeMatch),
++		suffixes:        make(map[string]InternetRangeMatch),
++		ipEndpoints:     make(map[netip.AddrPort]InternetRangeMatch),
++		prefixes:        make(map[netip.Prefix]InternetRangeMatch),
++	}
++	serviceIDs := make([]string, 0, len(manifests))
++	for id := range manifests {
++		serviceIDs = append(serviceIDs, id)
++	}
++	sort.Strings(serviceIDs)
++	var ipv4Lengths [33]bool
++	var ipv6Lengths [129]bool
++	for _, id := range serviceIDs {
++		if err := ValidateID(id); err != nil {
++			return nil, err
++		}
++		err := manifests[id].visitRules(func(rule InternetRule, parsed internetRule) error {
++			entry := InternetRangeMatch{ServiceID: id, Rule: rule}
++			switch {
++			case parsed.prefix.IsValid():
++				if parsed.prefix.Addr().Is4() {
++					ipv4Lengths[parsed.prefix.Bits()] = true
++				} else {
++					ipv6Lengths[parsed.prefix.Bits()] = true
++				}
++				return addInternetRangeRule(index.prefixes, parsed.prefix, entry)
++			case parsed.address.IsValid():
++				return addInternetRangeRule(index.ipEndpoints, netip.AddrPortFrom(parsed.address, parsed.port), entry)
++			case parsed.suffix:
++				return addInternetRangeRule(index.suffixes, parsed.host, entry)
++			case parsed.port != 0:
++				return addInternetRangeRule(index.domainEndpoints, internetDomainEndpoint{parsed.host, parsed.port}, entry)
++			default:
++				return addInternetRangeRule(index.domains, parsed.host, entry)
++			}
++		})
++		if err != nil {
++			return nil, fmt.Errorf("Service %q: %w", id, err)
++		}
++		index.emptyScopes[id] = len(manifests[id].Rules) == 0
++	}
++	index.ipv4Lengths = internetPrefixLengths(ipv4Lengths[:])
++	index.ipv6Lengths = internetPrefixLengths(ipv6Lengths[:])
++	return index, nil
++}
++
++func addInternetRangeRule[K comparable](rules map[K]InternetRangeMatch, key K, entry InternetRangeMatch) error {
++	if owner, exists := rules[key]; exists {
++		return &InternetRangeConflict{
++			Rule: entry.Rule, OwnerServiceID: owner.ServiceID, RequestedServiceID: entry.ServiceID,
++		}
++	}
++	rules[key] = entry
++	return nil
++}
++
++func internetPrefixLengths(lengths []bool) []int {
++	values := make([]int, 0, len(lengths))
++	for bits := len(lengths) - 1; bits >= 0; bits-- {
++		if lengths[bits] {
++			values = append(values, bits)
++		}
++	}
++	return values
++}
++
++func permitsRangeMatch(entry InternetRangeMatch, eligible func(string) bool) bool {
++	return entry.ServiceID != "" && (eligible == nil || eligible(entry.ServiceID))
++}
++
++// Match takes the canonical original host and port of the new connection.
++// Pass an eligibility predicate to restrict the search to this device's
++// granted and enabled Services. An empty manifest has no matching key.
++func (index *InternetRangeIndex) Match(host string, port uint16, eligible func(string) bool) (InternetRangeMatch, bool) {
++	if port == 0 {
++		return InternetRangeMatch{}, false
++	}
++	if address, err := netip.ParseAddr(host); err == nil {
++		return index.matchIP(address, port, eligible)
++	}
++	if !canonicalRangeName(host) {
++		return InternetRangeMatch{}, false
++	}
++	return index.matchDomain(host, port, eligible)
++}
++
++func (index *InternetRangeIndex) matchDomain(host string, port uint16, eligible func(string) bool) (InternetRangeMatch, bool) {
++	if entry := index.domainEndpoints[internetDomainEndpoint{host, port}]; permitsRangeMatch(entry, eligible) {
++		return entry, true
++	}
++	if entry := index.domains[host]; permitsRangeMatch(entry, eligible) {
++		return entry, true
++	}
++	for {
++		if entry := index.suffixes[host]; permitsRangeMatch(entry, eligible) {
++			return entry, true
++		}
++		_, rest, ok := strings.Cut(host, ".")
++		if !ok {
++			return InternetRangeMatch{}, false
++		}
++		host = rest
++	}
++}
++
++var ErrNoDefaultInternetExit = errors.New("no default Internet exit is enabled")
++
++// InternetRangeSelection is a device's projection of its granted and enabled
++// choices. It can be replaced without rebuilding the verified rule index.
++type InternetRangeSelection struct {
++	index     *InternetRangeIndex
++	policies  map[string]string
++	defaultID string
++}
++
++func (index *InternetRangeIndex) SelectServices(enabled map[string]string) (InternetRangeSelection, error) {
++	selection := InternetRangeSelection{index: index, policies: make(map[string]string, len(enabled))}
++	for serviceID, policyID := range enabled {
++		empty, found := index.emptyScopes[serviceID]
++		if !found || ValidateID(policyID) != nil {
++			return InternetRangeSelection{}, errors.New("enabled Internet choice lacks a Policy or verified range")
++		}
++		if empty {
++			if selection.defaultID != "" {
++				return InternetRangeSelection{}, errors.New("only one Internet fallback may be enabled")
++			}
++			selection.defaultID = serviceID
++		}
++		selection.policies[serviceID] = policyID
++	}
++	return selection, nil
++}
++
++// Pick selects once for a new TCP connection or UDP session. The caller
++// checks public Internet eligibility and actual target address separately.
++// Route availability never changes the selected Service or Policy.
++func (selection InternetRangeSelection) Pick(originalHost string, port uint16) (InternetRangeMatch, string, error) {
++	host, address, err := normalizeRangeHost(originalHost)
++	if err != nil || port == 0 || selection.index == nil {
++		return InternetRangeMatch{}, "", errors.New("invalid Internet range connection input")
++	}
++	eligible := func(id string) bool { return selection.policies[id] != "" }
++	var match InternetRangeMatch
++	var found bool
++	if address.IsValid() {
++		match, found = selection.index.matchIP(address, port, eligible)
++	} else {
++		match, found = selection.index.matchDomain(host, port, eligible)
++	}
++	if found {
++		return match, selection.policies[match.ServiceID], nil
++	}
++	if selection.defaultID == "" {
++		return InternetRangeMatch{}, "", ErrNoDefaultInternetExit
++	}
++	return InternetRangeMatch{ServiceID: selection.defaultID}, selection.policies[selection.defaultID], nil
++}
++
++func (index *InternetRangeIndex) matchIP(address netip.Addr, port uint16, eligible func(string) bool) (InternetRangeMatch, bool) {
++	if address.Zone() != "" {
++		return InternetRangeMatch{}, false
++	}
++	address = address.Unmap()
++	if entry := index.ipEndpoints[netip.AddrPortFrom(address, port)]; permitsRangeMatch(entry, eligible) {
++		return entry, true
++	}
++	lengths := index.ipv6Lengths
++	if address.Is4() {
++		lengths = index.ipv4Lengths
++	}
++	for _, bits := range lengths {
++		key := netip.PrefixFrom(address, bits).Masked()
++		if entry := index.prefixes[key]; permitsRangeMatch(entry, eligible) {
++			return entry, true
++		}
++	}
++	return InternetRangeMatch{}, false
++}
+--- /dev/null
++++ b/common/loomprotocol/internet_range_test.go
+@@ -0,0 +1,168 @@
++package protocol
++
++import (
++	"errors"
++	"sort"
++	"testing"
++)
++
++func TestInternetRuleNormalization(t *testing.T) {
++	for input, want := range map[string]InternetRule{
++		"https://API.example./health?id=1": "api.example:443",
++		"https://api.example:443/v1":       "api.example:443",
++		"http://api.example":               "api.example:80",
++		"api.example:08443":                "api.example:8443",
++		"BÜCHER.example.":                  "xn--bcher-kva.example",
++		"\u1c8a.example":                   "xn--d4f.example",
++		"+.EXAMPLE.":                       "+.example",
++		"192.0.2.9":                        "192.0.2.9/32",
++		"192.0.2.9/24":                     "192.0.2.0/24",
++		"2001:0DB8::0001":                  "2001:db8::1/128",
++		"[2001:0DB8::0001]:443":            "[2001:db8::1]:443",
++		"[::ffff:192.0.2.9]:443":           "192.0.2.9:443",
++		"::ffff:192.0.2.9/120":             "192.0.2.0/24",
++	} {
++		got, err := NormalizeInternetRule(input)
++		if err != nil || got != want || got.Validate() != nil {
++			t.Errorf("NormalizeInternetRule(%q) = %q, %v; want %q", input, got, err, want)
++		}
++		if got != InternetRule(input) && InternetRule(input).Validate() == nil {
++			t.Errorf("accepted noncanonical rule %q", input)
++		}
++	}
++	for _, input := range []string{
++		"", "api.example:0", "api.example:65536", "*.example", "+.192.0.2.9",
++		"api..example", "api.example:", "https://api.example:", "https://[api.example]/",
++		"https://user@api.example/", "https://api.example/#fragment",
++		"192.000.2.9", "[2001:db8::1%demo]:443", "::ffff:192.0.2.9/64",
++	} {
++		if _, err := NormalizeInternetRule(input); err == nil || InternetRule(input).Validate() == nil {
++			t.Errorf("accepted invalid rule %q", input)
++		}
++	}
++}
++
++func internetRangeFixture(rules ...InternetRule) InternetRangeManifest {
++	values := append([]InternetRule{}, rules...)
++	sort.Slice(values, func(i, j int) bool { return values[i] < values[j] })
++	return InternetRangeManifest{Rules: values, Schema: 3}
++}
++
++func TestInternetRangeMatchSpecificityAndEligibility(t *testing.T) {
++	index, err := NewInternetRangeIndex(map[string]InternetRangeManifest{
++		"demo-wide":     internetRangeFixture("+.example", "192.0.2.0/24", "2001:db8::/32"),
++		"demo-narrow":   internetRangeFixture("+.media.example", "192.0.2.0/28", "2001:db8:1::/48"),
++		"demo-host":     internetRangeFixture("api.media.example"),
++		"demo-endpoint": internetRangeFixture("api.media.example:443", "192.0.2.9:443", "[2001:db8:1::1]:443"),
++		"demo-default":  internetRangeFixture(),
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, tt := range []struct {
++		host     string
++		port     uint16
++		disabled string
++		rule     InternetRule
++		service  string
++	}{
++		{"api.media.example", 443, "", "api.media.example:443", "demo-endpoint"},
++		{"api.media.example", 8443, "", "api.media.example", "demo-host"},
++		{"api.media.example", 443, "demo-endpoint", "api.media.example", "demo-host"},
++		{"api.media.example", 8443, "demo-host", "+.media.example", "demo-narrow"},
++		{"media.example", 443, "", "+.media.example", "demo-narrow"},
++		{"othermedia.example", 443, "", "+.example", "demo-wide"},
++		{"example", 443, "", "+.example", "demo-wide"},
++		{"noyexample.invalid", 443, "", "", ""},
++		{"192.0.2.9", 443, "", "192.0.2.9:443", "demo-endpoint"},
++		{"192.0.2.9", 8443, "", "192.0.2.0/28", "demo-narrow"},
++		{"192.0.2.9", 8443, "demo-narrow", "192.0.2.0/24", "demo-wide"},
++		{"2001:db8:1::1", 443, "", "[2001:db8:1::1]:443", "demo-endpoint"},
++		{"2001:db8:1::1", 8443, "", "2001:db8:1::/48", "demo-narrow"},
++		{"2001:db8:1::1", 8443, "demo-narrow", "2001:db8::/32", "demo-wide"},
++	} {
++		got, ok := index.Match(tt.host, tt.port, func(id string) bool { return id != tt.disabled })
++		if ok != (tt.service != "") || got.Rule != tt.rule || got.ServiceID != tt.service {
++			t.Errorf("Match(%q, %d, disabled %q) = %+v", tt.host, tt.port, tt.disabled, got)
++		}
++	}
++	if match, found := index.Match("api.media.example", 443, func(id string) bool { return id == "demo-default" }); found {
++		t.Errorf("a scoped rule leaked into a device with only fallback enabled: %+v", match)
++	}
++}
++
++func TestInternetRangeRejectsDuplicateOwnershipAndMissingManifest(t *testing.T) {
++	first := internetRangeFixture("api.example:443")
++	equivalent, _ := NormalizeInternetRule("https://api.example/health")
++	index, err := NewInternetRangeIndex(map[string]InternetRangeManifest{
++		"demo-a": first,
++		"demo-b": internetRangeFixture("api.example:8443", equivalent),
++	})
++	var conflict *InternetRangeConflict
++	if index != nil || !errors.As(err, &conflict) || conflict.Rule != equivalent || conflict.OwnerServiceID != "demo-a" {
++		t.Fatalf("duplicate ownership returned index %v, error %v", index != nil, err)
++	}
++	if _, err := NewInternetRangeIndex(map[string]InternetRangeManifest{"demo-a": {Schema: 3}}); err == nil {
++		t.Fatal("missing rules became an empty fallback")
++	}
++	if !first.AllowsAuto() || internetRangeFixture("api.example").AllowsAuto() || internetRangeFixture("+.example").AllowsAuto() ||
++		internetRangeFixture("192.0.2.9/32").AllowsAuto() || internetRangeFixture().AllowsAuto() {
++		t.Fatal("Auto did not require exactly one endpoint with a port")
++	}
++}
++
++func TestInternetRangeSelectionUsesEachDevicesOwnFallback(t *testing.T) {
++	index, err := NewInternetRangeIndex(map[string]InternetRangeManifest{
++		"demo-domestic":      internetRangeFixture("+.local-sites.example"),
++		"demo-international": internetRangeFixture("+.media.example"),
++		"demo-default":       internetRangeFixture(),
++		"demo-other-default": internetRangeFixture(),
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	enabled := map[string]string{"demo-domestic": "demo-a", "demo-international": "demo-b", "demo-default": "demo-c"}
++	first, err := index.SelectServices(enabled)
++	if err != nil {
++		t.Fatal(err)
++	}
++	second, err := index.SelectServices(map[string]string{"demo-default": "demo-d"})
++	if err != nil {
++		t.Fatal(err)
++	}
++	enabled["demo-international"] = "demo-new-b"
++	updated, err := index.SelectServices(enabled)
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, tt := range []struct {
++		selection InternetRangeSelection
++		host      string
++		service   string
++		policy    string
++	}{
++		{first, "CDN.media.example.", "demo-international", "demo-b"},
++		{second, "cdn.media.example", "demo-default", "demo-d"},
++		{updated, "cdn.media.example", "demo-international", "demo-new-b"},
++		{updated, "local-sites.example", "demo-domestic", "demo-a"},
++		{updated, "unmatched.example", "demo-default", "demo-c"},
++	} {
++		match, policy, err := tt.selection.Pick(tt.host, 443)
++		if err != nil || match.ServiceID != tt.service || policy != tt.policy {
++			t.Errorf("Pick(%q) = %+v, %q, %v", tt.host, match, policy, err)
++		}
++	}
++	onlyScoped, err := index.SelectServices(map[string]string{"demo-international": "demo-b"})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, _, err := onlyScoped.Pick("unmatched.example", 443); !errors.Is(err, ErrNoDefaultInternetExit) {
++		t.Fatal("unmatched request did not report a missing default exit")
++	}
++	if _, err := index.SelectServices(map[string]string{"demo-default": "demo-c", "demo-other-default": "demo-d"}); err == nil {
++		t.Fatal("accepted two default Services on one device")
++	}
++	if _, err := index.SelectServices(map[string]string{"demo-missing": "demo-d"}); err == nil {
++		t.Fatal("missing manifest was treated as an empty fallback")
 +	}
 +}
 --- /dev/null
@@ -11357,6 +12159,15 @@
  func (c *CacheFile) LoadGroupExpand(group string) (isExpand bool, loaded bool) {
 --- a/experimental/cachefile/fakeip.go
 +++ b/experimental/cachefile/fakeip.go
+@@ -23,7 +23,7 @@
+ 
+ func (c *CacheFile) FakeIPMetadata() *adapter.FakeIPMetadata {
+ 	var metadata adapter.FakeIPMetadata
+-	err := c.DB.Batch(func(tx *bbolt.Tx) error {
++	err := c.DB.View(func(tx *bbolt.Tx) error {
+ 		bucket := tx.Bucket(bucketFakeIP)
+ 		if bucket == nil {
+ 			return os.ErrNotExist
 @@ -31,10 +31,6 @@
  		metadataBinary := bucket.Get(keyMetadata)
  		if len(metadataBinary) == 0 {
@@ -11368,6 +12179,79 @@
  		}
  		return metadata.UnmarshalBinary(metadataBinary)
  	})
+@@ -68,32 +64,47 @@
+ 	}
+ }
+ 
++func (c *CacheFile) FakeIPStoreAllocation(address netip.Addr, domain string, metadata *adapter.FakeIPMetadata) error {
++	cursor, err := metadata.MarshalBinary()
++	if err != nil {
++		return err
++	}
++	return c.DB.Update(func(tx *bbolt.Tx) error {
++		if err := storeFakeIP(tx, address, domain); err != nil {
++			return err
++		}
++		return tx.Bucket(bucketFakeIP).Put(keyMetadata, cursor)
++	})
++}
++
+ func (c *CacheFile) FakeIPStore(address netip.Addr, domain string) error {
+-	return c.DB.Batch(func(tx *bbolt.Tx) error {
+-		bucket, err := tx.CreateBucketIfNotExists(bucketFakeIP)
+-		if err != nil {
+-			return err
+-		}
+-		oldDomain := bucket.Get(address.AsSlice())
+-		err = bucket.Put(address.AsSlice(), []byte(domain))
+-		if err != nil {
+-			return err
+-		}
+-		if address.Is4() {
+-			bucket, err = tx.CreateBucketIfNotExists(bucketFakeIPDomain4)
+-		} else {
+-			bucket, err = tx.CreateBucketIfNotExists(bucketFakeIPDomain6)
+-		}
+-		if err != nil {
+-			return err
+-		}
+-		if oldDomain != nil {
+-			if err := bucket.Delete(oldDomain); err != nil {
+-				return err
+-			}
+-		}
+-		return bucket.Put([]byte(domain), address.AsSlice())
+-	})
++	return c.DB.Batch(func(tx *bbolt.Tx) error { return storeFakeIP(tx, address, domain) })
++}
++
++func storeFakeIP(tx *bbolt.Tx, address netip.Addr, domain string) error {
++	bucket, err := tx.CreateBucketIfNotExists(bucketFakeIP)
++	if err != nil {
++		return err
++	}
++	oldDomain := bucket.Get(address.AsSlice())
++	err = bucket.Put(address.AsSlice(), []byte(domain))
++	if err != nil {
++		return err
++	}
++	if address.Is4() {
++		bucket, err = tx.CreateBucketIfNotExists(bucketFakeIPDomain4)
++	} else {
++		bucket, err = tx.CreateBucketIfNotExists(bucketFakeIPDomain6)
++	}
++	if err != nil {
++		return err
++	}
++	if oldDomain != nil {
++		if err := bucket.Delete(oldDomain); err != nil {
++			return err
++		}
++	}
++	return bucket.Put([]byte(domain), address.AsSlice())
+ }
+ 
+ func (c *CacheFile) FakeIPStoreAsync(address netip.Addr, domain string, logger logger.Logger) {
 --- /dev/null
 +++ b/experimental/clashapi/access_tcp.go
 @@ -0,0 +1,254 @@
@@ -12729,7 +13613,7 @@
 +}
 --- /dev/null
 +++ b/experimental/clashapi/execution_receiver.go
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,116 @@
 +package clashapi
 +
 +import (
@@ -12754,6 +13638,23 @@
 +	UpdateRuntimeExecution(option.ExecutionUpdate, string, func()) (execution.State, error)
 +}
 +
++func (s *Server) receivingExecution(tag string) receivingExecution {
++	if s.endpoint != nil {
++		if value, ok := s.endpoint.Get(tag); ok {
++			if receiver, ok := value.(receivingExecution); ok {
++				return receiver
++			}
++		}
++	}
++	if s.inbound != nil {
++		if value, ok := s.inbound.Get(tag); ok {
++			receiver, _ := value.(receivingExecution)
++			return receiver
++		}
++	}
++	return nil
++}
++
 +// This endpoint only applies projections supplied by the local accepted-config
 +// consumer. It cannot sign, store, enlarge or independently author any grant.
 +func (s *Server) executionReceiver(authenticated bool) http.HandlerFunc {
@@ -12769,17 +13670,7 @@
 +			return
 +		}
 +		tag := getEscapeParam(r, "name")
-+		var endpoint receivingExecution
-+		if s.endpoint != nil {
-+			if value, ok := s.endpoint.Get(tag); ok {
-+				endpoint, _ = value.(receivingExecution)
-+			}
-+		}
-+		if endpoint == nil && s.inbound != nil {
-+			if value, ok := s.inbound.Get(tag); ok {
-+				endpoint, _ = value.(receivingExecution)
-+			}
-+		}
++		endpoint := s.receivingExecution(tag)
 +		if endpoint == nil || endpoint.RuntimeExecutionState().Revision == "" {
 +			http.Error(w, "receiving resource unavailable", http.StatusNotFound)
 +			return
@@ -13771,12 +14662,14 @@
  	s.urlTestHistory = service.PtrFromContext[urltest.HistoryStorage](ctx)
  	if s.urlTestHistory == nil {
  		s.urlTestHistory = urltest.NewHistoryStorage()
-@@ -111,6 +139,17 @@
+@@ -111,6 +139,19 @@
  		r.Get("/", hello(options.ExternalUI != ""))
  		r.Get("/logs", getLogs(logFactory))
  		r.Get("/traffic", traffic(trafficManager))
 +		r.Get("/loom/wireguard-counters", s.wireGuardCounters(options.Secret != ""))
 +		r.Get("/loom/tcp-observations", s.tcpObservations(options.Secret != ""))
++		r.Get("/loom/internet-ranges", s.internetRanges(options.Secret != ""))
++		r.Put("/loom/internet-ranges", s.internetRanges(options.Secret != ""))
 +		r.Get("/loom/receivers/{name}", s.executionReceiver(options.Secret != ""))
 +		r.Put("/loom/receivers/{name}", s.executionReceiver(options.Secret != ""))
 +		r.Get("/loom/access/{name}", s.executionAccess(options.Secret != ""))
@@ -13789,7 +14682,7 @@
  		r.Get("/version", version)
  		r.Mount("/configs", configRouter(s, logFactory))
  		r.Mount("/proxies", proxyRouter(s, s.router))
-@@ -132,6 +171,7 @@
+@@ -132,6 +173,7 @@
  			r.Handle("/ui/*", http.StripPrefix("/ui/", http.FileServer(Dir(s.externalUI))))
  		})
  	}
@@ -13797,7 +14690,7 @@
  	return s, nil
  }
  
-@@ -183,11 +223,17 @@
+@@ -183,11 +225,17 @@
  }
  
  func (s *Server) Close() error {
@@ -14933,7 +15826,38 @@
 +}
 --- a/go.mod
 +++ b/go.mod
-@@ -102,3 +102,13 @@
+@@ -1,6 +1,6 @@
+ module github.com/sagernet/sing-box
+ 
+-go 1.20
++go 1.25.0
+ 
+ require (
+ 	github.com/caddyserver/certmagic v0.20.0
+@@ -46,8 +46,8 @@
+-	golang.org/x/crypto v0.32.0
++	golang.org/x/crypto v0.54.0
+ 	golang.org/x/exp v0.0.0-20240719175910-8a7402abbf56
+-	golang.org/x/mod v0.20.0
+-	golang.org/x/net v0.34.0
+-	golang.org/x/sys v0.30.0
++	golang.org/x/mod v0.38.0
++	golang.org/x/net v0.57.0
++	golang.org/x/sys v0.47.0
+ 	golang.zx2c4.com/wireguard/wgctrl v0.0.0-20230429144221-925a1e7659e6
+ 	google.golang.org/grpc v1.63.2
+ 	google.golang.org/protobuf v1.33.0
+@@ -95,10 +95,20 @@
+-	golang.org/x/sync v0.10.0 // indirect
+-	golang.org/x/text v0.21.0 // indirect
++	golang.org/x/sync v0.22.0 // indirect
++	golang.org/x/text v0.41.0 // indirect
+ 	golang.org/x/time v0.7.0 // indirect
+-	golang.org/x/tools v0.24.0 // indirect
++	golang.org/x/tools v0.48.0 // indirect
+ 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
+ 	google.golang.org/genproto/googleapis/rpc v0.0.0-20240227224415-6ceb2ff114de // indirect
+ 	gopkg.in/check.v1 v1.0.0-20200227125254-8fa46927fb4f // indirect
  	gopkg.in/yaml.v3 v3.0.1 // indirect
  	lukechampine.com/blake3 v1.3.0 // indirect
  )
@@ -14947,6 +15871,77 @@
 +replace github.com/sagernet/sing => ./.loom-sing
 +
 +replace github.com/sagernet/wireguard-go => ./.loom-wireguard
+--- a/go.sum
++++ b/go.sum
+@@ -150,8 +150,15 @@
+ github.com/spf13/pflag v1.0.5 h1:iy+VFUOCP1a+8yFto/drg2CJ5u0yRoB7fZw3DKv/JXA=
+ github.com/spf13/pflag v1.0.5/go.mod h1:McXfInJRrz4CZXVZOBLb0bTZqETkiAhM9Iw0y3An2Bg=
+ github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=
++github.com/stretchr/objx v0.4.0/go.mod h1:YvHI0jy2hoMjB+UWwv71VJQ9isScKT/TqJzVSSt89Yw=
++github.com/stretchr/objx v0.5.0/go.mod h1:Yh+to48EsGEfYuaHDzXPcE3xhTkx73EhmCGUpEOglKo=
++github.com/stretchr/objx v0.5.2/go.mod h1:FRsXN1f5AsAjCGJKqEizvkpNtU+EGNCLh3NxZ/8L+MA=
+ github.com/stretchr/testify v1.6.1/go.mod h1:6Fq8oRcR53rry900zMqJjRRixrwX3KX962/h/Wwjteg=
+ github.com/stretchr/testify v1.7.0/go.mod h1:6Fq8oRcR53rry900zMqJjRRixrwX3KX962/h/Wwjteg=
++github.com/stretchr/testify v1.7.1/go.mod h1:6Fq8oRcR53rry900zMqJjRRixrwX3KX962/h/Wwjteg=
++github.com/stretchr/testify v1.8.0/go.mod h1:yNjHg4UonilssWZ8iaSj1OCr/vHnekPRkoO+kdMU+MU=
++github.com/stretchr/testify v1.8.4/go.mod h1:sz/lmYIOXD/1dqDmKjjqLyZ2RngseejIcXlSw2iwfAo=
++github.com/stretchr/testify v1.9.0/go.mod h1:r2ic/lqez/lEtzL7wO/rwa5dbSLXVDPFyf8C91i36aY=
+ github.com/stretchr/testify v1.10.0 h1:Xv5erBjTwe/5IxqUQTdXv5kgmIvbHo3QQyRwhJsOfJA=
+ github.com/stretchr/testify v1.10.0/go.mod h1:r2ic/lqez/lEtzL7wO/rwa5dbSLXVDPFyf8C91i36aY=
+ github.com/u-root/uio v0.0.0-20230220225925-ffce2a382923 h1:tHNk7XK9GkmKUR6Gh8gVBKXc2MVSZ4G/NnWLtzw4gNA=
+@@ -174,16 +181,24 @@
+ golang.org/x/crypto v0.0.0-20210513164829-c07d793c2f9a/go.mod h1:P+XmwS30IXTQdn5tA2iutPOUgjI07+tq3H3K9MVA1s8=
+ golang.org/x/crypto v0.32.0 h1:euUpcYgM8WcP71gNpTqQCn6rC2t6ULUPiOzfWaXVVfc=
+ golang.org/x/crypto v0.32.0/go.mod h1:ZnnJkOaASj8g0AjIduWNlq2NRxL0PlBrbKVyZ6V/Ugc=
++golang.org/x/crypto v0.54.0 h1:YLIA59K4fiNzHzjnZt2tUJQjQtUWfWbeHBqKtk3eScw=
++golang.org/x/crypto v0.54.0/go.mod h1:KWL8ny2AZdGR2cWmzeHrp2azQPGogOv+HeQaVEXC2dk=
+ golang.org/x/exp v0.0.0-20240719175910-8a7402abbf56 h1:2dVuKD2vS7b0QIHQbpyTISPd0LeHDbnYEryqj5Q1ug8=
+ golang.org/x/exp v0.0.0-20240719175910-8a7402abbf56/go.mod h1:M4RDyNAINzryxdtnbRXRL/OHtkFuWGRjvuhBJpk2IlY=
+ golang.org/x/mod v0.20.0 h1:utOm6MM3R3dnawAiJgn0y+xvuYRsm1RKM/4giyfDgV0=
+ golang.org/x/mod v0.20.0/go.mod h1:hTbmBsO62+eylJbnUtE2MGJUyE7QWk4xUqPFrRgJ+7c=
++golang.org/x/mod v0.38.0 h1:MECBjubtXD7yj4HrhIUcywNaGeNVUdfVnxmPajOk4yk=
++golang.org/x/mod v0.38.0/go.mod h1:V6Xz0pq8TQ3dGqVQ1FVHuelZpAL0uNhSkk9ogYP3c40=
+ golang.org/x/net v0.0.0-20210226172049-e18ecbb05110/go.mod h1:m0MpNAwzfU5UDzcl9v0D8zg8gWTRqZa9RBIspLL5mdg=
+ golang.org/x/net v0.0.0-20210525063256-abc453219eb5/go.mod h1:9nx3DQGgdP8bBQD5qxJ1jj9UTztislL4KSBs9R2vV5Y=
+ golang.org/x/net v0.34.0 h1:Mb7Mrk043xzHgnRM88suvJFwzVrRfHEHJEl5/71CKw0=
+ golang.org/x/net v0.34.0/go.mod h1:di0qlW3YNM5oh6GqDGQr92MyTozJPmybPK4Ev/Gm31k=
++golang.org/x/net v0.57.0 h1:K5+3DljvIuDG9/Jv9rvyMywYNFCQ9RSUY6OOTTkT+tE=
++golang.org/x/net v0.57.0/go.mod h1:KpXc8iv+r3XplLAG/f7Jsf9RPszJzdR0f58q9vGOuEU=
+ golang.org/x/sync v0.10.0 h1:3NQrjDixjgGwUOCaF8w2+VYHv0Ve/vGYSbdkTa98gmQ=
+ golang.org/x/sync v0.10.0/go.mod h1:Czt+wKu1gCyEFDUtn0jG5QVvpJ6rzVqr5aXyt9drQfk=
++golang.org/x/sync v0.22.0 h1:SZjpbeLmrCk4xhRSZFNZW5gFUeCeFgjekvI/+gfScek=
++golang.org/x/sync v0.22.0/go.mod h1:9xrNwdLfx4jkKbNva9FpL6vEN7evnE43NNNJQ2LF3+0=
+ golang.org/x/sys v0.0.0-20201119102817-f84b799fce68/go.mod h1:h1NjWce9XRLGQEsW7wpKNCjG9DtNlClVuFLEZdDNbEs=
+ golang.org/x/sys v0.0.0-20210423082822-04245dca01da/go.mod h1:h1NjWce9XRLGQEsW7wpKNCjG9DtNlClVuFLEZdDNbEs=
+ golang.org/x/sys v0.0.0-20220622161953-175b2fd9d664/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+@@ -191,19 +206,27 @@
+ golang.org/x/sys v0.5.0/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+ golang.org/x/sys v0.6.0/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+ golang.org/x/sys v0.14.0/go.mod h1:/VUhepiaJMQUp4+oa/7Zr1D23ma6VTLIYjOOTFZPUcA=
++golang.org/x/sys v0.21.0/go.mod h1:/VUhepiaJMQUp4+oa/7Zr1D23ma6VTLIYjOOTFZPUcA=
+ golang.org/x/sys v0.30.0 h1:QjkSwP/36a20jFYWkSue1YwXzLmsV5Gfq7Eiy72C1uc=
+ golang.org/x/sys v0.30.0/go.mod h1:/VUhepiaJMQUp4+oa/7Zr1D23ma6VTLIYjOOTFZPUcA=
++golang.org/x/sys v0.47.0 h1:o7XGOvZQCADBQQ4Y7VNq2dRWQR7JmOUW8Kxx4ZsNgWs=
++golang.org/x/sys v0.47.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=
+ golang.org/x/term v0.0.0-20201126162022-7de9c90e9dd1/go.mod h1:bj7SfCRtBDWHUb9snDiAeCFNEtKQo2Wmx5Cou7ajbmo=
+ golang.org/x/term v0.28.0 h1:/Ts8HFuMR2E6IP/jlo7QVLZHggjKQbhu/7H0LJFr3Gg=
++golang.org/x/term v0.45.0 h1:NwWyBmoJCbfTHpxrWoZ9C6/VxOf7ic219I8xZZFdrf0=
+ golang.org/x/text v0.3.3/go.mod h1:5Zoc/QRtKVWzQhOtBMvqHzDpF6irO9z98xDceosuGiQ=
+ golang.org/x/text v0.3.6/go.mod h1:5Zoc/QRtKVWzQhOtBMvqHzDpF6irO9z98xDceosuGiQ=
+ golang.org/x/text v0.21.0 h1:zyQAAkrwaneQ066sspRyJaG9VNi/YJ1NfzcGB3hZ/qo=
+ golang.org/x/text v0.21.0/go.mod h1:4IBbMaMmOPCJ8SecivzSH54+73PCFmPWxNTLm+vZkEQ=
++golang.org/x/text v0.41.0 h1:vz/seA0lnX87Othu2f/0L24RcgrXD9/YFTSuGjj3rH8=
++golang.org/x/text v0.41.0/go.mod h1:jvf1O8ajNzZqhSrQBPbutR/EB83Cc0CFrezNQIwbb5M=
+ golang.org/x/time v0.7.0 h1:ntUhktv3OPE6TgYxXWv9vKvUSJyIFJlyohwbkEwPrKQ=
+ golang.org/x/time v0.7.0/go.mod h1:3BpzKBy/shNhVucY/MWOyx10tF3SFh9QdLuxbVysPQM=
+ golang.org/x/tools v0.0.0-20180917221912-90fa682c2a6e/go.mod h1:n7NCudcB/nEzxVGmLbDWY5pfWTLqBcC2KZ6jyYvM4mQ=
+ golang.org/x/tools v0.24.0 h1:J1shsA93PJUEVaUSaay7UXAyE8aimq3GW0pjlolpa24=
+ golang.org/x/tools v0.24.0/go.mod h1:YhNqVBIfWHdzvTLs0d8LCuMhkKUgSUKldakyV7W/WDQ=
++golang.org/x/tools v0.48.0 h1:3+hClM1aLL5mjMKm5ovokw9epgRXPuu2tILgismM6RE=
++golang.org/x/tools v0.48.0/go.mod h1:08xX0orndb/F7jJxGDicx061tyd5pcMto75YMAXr6lk=
+ golang.org/x/xerrors v0.0.0-20191204190536-9bdfabe68543 h1:E7g+9GITq07hpfrRu66IVDexMakfv52eLZ2CXBWiKr4=
+ golang.org/x/xerrors v0.0.0-20191204190536-9bdfabe68543/go.mod h1:I/5z698sn9Ka8TeJc9MKroUUfqBBauWjQqLJ2OPfmY0=
+ golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 h1:B82qJJgjvYKsXS9jeunTOisW56dUokqW/FOteYJJ/yg=
 --- a/option/direct.go
 +++ b/option/direct.go
 @@ -15,13 +15,26 @@
@@ -14988,7 +15983,7 @@
  	AddressResolver      string                `json:"address_resolver,omitempty"`
 --- /dev/null
 +++ b/option/execution.go
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,86 @@
 +package option
 +
 +import (
@@ -15013,6 +16008,7 @@
 +	ForwardOutbound string                  `json:"forward_outbound"`
 +	EgressOutbound  string                  `json:"egress_outbound"`
 +	PublicInternet  bool                    `json:"public_internet"`
++	RangeScoped     bool                    `json:"range_scoped,omitempty"`
 +	AllowedTargets  *[]DirectTarget         `json:"allowed_targets,omitempty"`
 +	LANPrefix       netip.Prefix            `json:"lan_prefix,omitempty"`
 +	LANRecords      map[string][]netip.Addr `json:"lan_records,omitempty"`
@@ -15076,13 +16072,14 @@
 +}
 --- a/option/group.go
 +++ b/option/group.go
-@@ -3,9 +3,13 @@
+@@ -3,9 +3,14 @@
  import "github.com/sagernet/sing/common/json/badoption"
  
  type SelectorOutboundOptions struct {
 -	Outbounds                 []string `json:"outbounds"`
 -	Default                   string   `json:"default,omitempty"`
 -	InterruptExistConnections bool     `json:"interrupt_exist_connections,omitempty"`
++	InternetServices          *[]string               `json:"internet_services,omitempty"`
 +	Access                    *ExecutionAccessOptions `json:"access,omitempty"`
 +	Hop                       *ExecutionHopOptions    `json:"hop,omitempty"`
 +	ExecutionSource           *ExecutionRoute         `json:"execution_source,omitempty"`
@@ -15182,7 +16179,7 @@
 +}
 --- a/option/wireguard.go
 +++ b/option/wireguard.go
-@@ -6,16 +6,27 @@
+@@ -6,22 +6,34 @@
  	"github.com/sagernet/sing/common/json/badoption"
  )
  
@@ -15219,6 +16216,13 @@
  	DialerOptions
  }
  
+ type WireGuardPeer struct {
+ 	Address                     string                           `json:"address,omitempty"`
+ 	Port                        uint16                           `json:"port,omitempty"`
++	PinnedPort                  uint16                           `json:"pinned_port,omitempty"`
+ 	PublicKey                   string                           `json:"public_key,omitempty"`
+ 	PreSharedKey                string                           `json:"pre_shared_key,omitempty"`
+ 	AllowedIPs                  badoption.Listable[netip.Prefix] `json:"allowed_ips,omitempty"`
 --- a/protocol/direct/outbound.go
 +++ b/protocol/direct/outbound.go
 @@ -2,6 +2,7 @@
@@ -15887,7 +16891,7 @@
  	E "github.com/sagernet/sing/common/exceptions"
  	"github.com/sagernet/sing/common/logger"
  	M "github.com/sagernet/sing/common/metadata"
-@@ -37,7 +41,13 @@
+@@ -37,7 +41,14 @@
  	tags                         []string
  	defaultTag                   string
  	outbounds                    map[string]adapter.Outbound
@@ -15896,13 +16900,14 @@
 +	candidatePolicies            map[string]string
 +	hop                          *hopSelector
 +	access                       atomic.Pointer[accessSelector]
++	internet                     *internetDispatch
 +	accessFence                  sync.RWMutex
 +	accessState                  execution.State
 +	executionSource              *option.ExecutionRoute
  	interruptGroup               *interrupt.Group
  	interruptExternalConnections bool
  }
-@@ -51,12 +61,51 @@
+@@ -51,12 +62,62 @@
  		logger:                       logger,
  		tags:                         options.Outbounds,
  		defaultTag:                   options.Default,
@@ -15912,13 +16917,24 @@
  		interruptExternalConnections: options.InterruptExistConnections,
  	}
 +	outbound.executionSource = options.ExecutionSource
++	ranges := service.FromContext[*execution.RangeTable](ctx)
++	if options.InternetServices != nil {
++		dispatch, err := newInternetDispatch(tag, options, ranges)
++		if err != nil {
++			return nil, err
++		}
++		outbound.internet = dispatch
++	}
 +	if options.Access != nil {
 +		if options.Hop != nil || options.ExecutionSource != nil || options.CandidatePolicies != nil || options.InterruptExistConnections || options.Default != "reject" {
 +			return nil, E.New("access requires its own atomic permission-checked choices")
 +		}
-+		compiledAccess, err := newAccessSelector(*options.Access)
++		compiledAccess, err := newAccessSelector(*options.Access, ranges)
 +		if err != nil {
 +			return nil, err
++		}
++		if tag == "access" && ranges != nil || compiledAccess.scopedInternet() && tag != internetScope(options.Access.ServiceID) {
++			return nil, E.New("invalid Internet source scope tag")
 +		}
 +		outbound.access.Store(compiledAccess)
 +	}
@@ -15954,7 +16970,7 @@
  	}
  	return outbound, nil
  }
-@@ -66,11 +115,27 @@
+@@ -66,11 +127,27 @@
  	if selected == nil {
  		return []string{N.NetworkTCP, N.NetworkUDP}
  	}
@@ -15984,11 +17000,14 @@
  		detour, loaded := s.outbound.Outbound(tag)
  		if !loaded {
  			return E.New("outbound ", i, " not found: ", tag)
-@@ -78,14 +143,14 @@
+@@ -78,14 +155,17 @@
  		s.outbounds[tag] = detour
  	}
  
 -	if s.Tag() != "" {
++	if s.internet != nil {
++		return s.internet.bind(s.outbounds)
++	}
 +	if s.Tag() != "" && s.candidatePolicies == nil && s.access.Load() == nil {
  		cacheFile := service.FromContext[adapter.CacheFile](s.ctx)
  		if cacheFile != nil {
@@ -16001,7 +17020,7 @@
  					return nil
  				}
  			}
-@@ -97,67 +162,101 @@
+@@ -97,67 +177,104 @@
  		if !loaded {
  			return E.New("default outbound not found: ", s.defaultTag)
  		}
@@ -16020,6 +17039,9 @@
  }
  
  func (s *Selector) Now() string {
++	if s.internet != nil {
++		return "reject"
++	}
 +	if s.access.Load() != nil {
 +		return s.AccessSnapshot().Name
 +	}
@@ -16132,7 +17154,7 @@
  		outboundHandler.NewConnectionEx(ctx, conn, metadata, onClose)
  	} else {
  		s.connection.NewConnection(ctx, selected, conn, metadata, onClose)
-@@ -166,8 +265,11 @@
+@@ -166,8 +283,11 @@
  
  func (s *Selector) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
  	ctx = interrupt.ContextWithIsExternalConnection(ctx)
@@ -16146,7 +17168,7 @@
  		outboundHandler.NewPacketConnectionEx(ctx, conn, metadata, onClose)
  	} else {
  		s.connection.NewPacketConnection(ctx, selected, conn, metadata, onClose)
-@@ -180,3 +282,19 @@
+@@ -180,3 +300,19 @@
  	}
  	return detour.Tag()
  }
@@ -16168,7 +17190,7 @@
 +}
 --- /dev/null
 +++ b/protocol/group/selector_access.go
-@@ -0,0 +1,446 @@
+@@ -0,0 +1,461 @@
 +package group
 +
 +import (
@@ -16207,6 +17229,11 @@
 +type accessSelector struct {
 +	options  option.ExecutionAccessOptions
 +	policies map[string]accessPolicy
++	ranges   *execution.RangeTable
++}
++
++func (access *accessSelector) scopedInternet() bool {
++	return access.options.Kind == "internet" && access.options.ServiceID != ""
 +}
 +
 +func cloneTargets(value map[string]string) map[string]string { return maps.Clone(value) }
@@ -16215,7 +17242,7 @@
 +	value.Choices = maps.Clone(value.Choices)
 +	return value
 +}
-+func newAccessSelector(options option.ExecutionAccessOptions) (*accessSelector, error) {
++func newAccessSelector(options option.ExecutionAccessOptions, ranges ...*execution.RangeTable) (*accessSelector, error) {
 +	// Own the accepted projection; caller-owned maps cannot rewrite a live grant.
 +	body, err := json.Marshal(options)
 +	if err != nil {
@@ -16227,21 +17254,31 @@
 +	}
 +	options = owned
 +
-+	if P.ValidateID(options.NodeID) != nil || options.Kind != "internet" && options.Kind != "local_network" || options.Kind == "local_network" && P.ValidateID(options.ServiceID) != nil || options.Kind == "internet" && options.ServiceID != "" || options.Policies == nil || options.Entries == nil || options.EgressOutbounds == nil || options.ForwardOutbounds == nil {
++	if P.ValidateID(options.NodeID) != nil || options.Kind != "internet" && options.Kind != "local_network" || options.Kind == "local_network" && P.ValidateID(options.ServiceID) != nil || options.Policies == nil || options.Entries == nil || options.EgressOutbounds == nil || options.ForwardOutbounds == nil {
 +		return nil, errors.New("invalid stable access authorization projection")
 +	}
 +	result := &accessSelector{options: options, policies: map[string]accessPolicy{}}
++	if options.Kind == "internet" {
++		if len(ranges) != 0 && ranges[0] != nil {
++			if _, present := ranges[0].Index().ServiceRange(options.ServiceID); !present {
++				return nil, errors.New("Internet access range is missing")
++			}
++			result.ranges = ranges[0]
++		} else if options.ServiceID != "" {
++			return nil, errors.New("Internet access requires its range table")
++		}
++	}
 +	for _, value := range options.Policies {
 +		if value.Policy.Nodes != nil || value.Policy.Edges != nil {
 +			return nil, errors.New("source Policy must reuse its one qualified topology")
 +		}
 +		value.Policy.Nodes = options.Nodes
 +		value.Policy.Edges = options.Edges
-+		compiled, err := execution.NewPolicy(value)
++		compiled, err := execution.NewPolicy(value, ranges...)
 +		if err != nil {
 +			return nil, err
 +		}
-+		if value.Policy.Kind != options.Kind || options.Kind == "local_network" && value.Policy.ServiceID != options.ServiceID || !compiled.Compiled().AllowsOrigin(options.NodeID) {
++		if value.Policy.Kind != options.Kind || options.ServiceID != "" && value.Policy.ServiceID != options.ServiceID || !compiled.Compiled().AllowsOrigin(options.NodeID) {
 +			return nil, errors.New("access Policy is not granted to this source")
 +		}
 +		if _, exists := result.policies[value.Policy.PolicyID]; exists {
@@ -16384,7 +17421,7 @@
 +		}
 +		used := map[string]bool{}
 +		if desired.Name == "reject" {
-+			if desired.PolicyID != "" || len(desired.Targets) > 0 || len(desired.Choices) > 0 {
++			if desired.PolicyID != "" && !authorization.scopedInternet() || len(desired.Targets) > 0 || len(desired.Choices) > 0 {
 +				return errors.New("rejection cannot carry path choices")
 +			}
 +		} else {
@@ -17620,7 +18657,7 @@
 +}
 --- /dev/null
 +++ b/protocol/group/selector_access_update.go
-@@ -0,0 +1,239 @@
+@@ -0,0 +1,245 @@
 +package group
 +
 +import (
@@ -17634,6 +18671,7 @@
 +	"github.com/sagernet/sing-box/common/sourcepool"
 +	"github.com/sagernet/sing-box/option"
 +	M "github.com/sagernet/sing/common/metadata"
++	"github.com/sagernet/sing/service"
 +)
 +
 +func accessRevision() (string, error) {
@@ -17756,7 +18794,7 @@
 +	return s.checkAccessConnection(metadata.Execution.PolicyID, P.RouteChoice{EntryNodeID: metadata.ExecutionEntry, FirstResourceID: metadata.ExecutionResource, FinalExit: metadata.Execution.Path.FinalExitID}, metadata.ExecutionSourceTarget)
 +}
 +func (s *Selector) ReplaceAccess(options option.ExecutionAccessOptions, expected, hash string, invalidate func()) (execution.State, error) {
-+	next, err := newAccessSelector(options)
++	next, err := newAccessSelector(options, service.FromContext[*execution.RangeTable](s.ctx))
 +	if err != nil {
 +		return execution.State{}, err
 +	}
@@ -17787,10 +18825,9 @@
 +	// individually below, even if the new default has changed or becomes reject.
 +	previousSelection := s.selected.Load()
 +	snapshot := s.AccessSnapshot()
-+	valid := snapshot.Name == "reject"
-+	if !valid {
-+		policy, ok := next.policies[snapshot.PolicyID]
-+		valid = ok
++	policy, granted := next.policies[snapshot.PolicyID]
++	valid := snapshot.PolicyID == "" && snapshot.Name == "reject" || granted
++	if snapshot.Name != "reject" {
 +		if valid {
 +			for _, choice := range snapshot.Choices {
 +				tag, err := next.choice(policy, choice)
@@ -17817,6 +18854,9 @@
 +
 +	if !valid {
 +		snapshot = AccessSnapshot{Name: "reject", Targets: map[string]string{}, Choices: map[string]P.RouteChoice{}}
++		if next.scopedInternet() && granted {
++			snapshot.PolicyID = policy.value.Policy.PolicyID
++		}
 +	}
 +	snapshot.Revision = revision
 +	nextSelection := &selectorChoice{revision: revision, fallback: s.outbounds["reject"], targets: map[string]adapter.Outbound{}, access: &snapshot}
@@ -17851,6 +18891,9 @@
 +// BindAccessConnectionFence captures this already-pinned local connection,
 +// including its actual leaf identity, before tracker registration.
 +func (s *Selector) BindAccessConnectionFence(metadata *adapter.InboundContext) {
++	if access := s.access.Load(); access != nil && access.ranges != nil {
++		metadata.ExecutionRangeFence = access.ranges.Track
++	}
 +	metadata.ExecutionSourceCheck = func() (func(), error) {
 +		s.accessFence.RLock()
 +		if err := s.CheckAccessConnection(*metadata); err != nil {
@@ -18830,7 +19873,7 @@
 +}
 --- /dev/null
 +++ b/protocol/group/selector_targets.go
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,216 @@
 +package group
 +
 +import (
@@ -18887,6 +19930,9 @@
 +}
 +
 +func (s *Selector) selectTargets(tag string, targets map[string]string, expected *string, expectedTargets map[string]string, expectedRevision *string) (string, error) {
++	if s.internet != nil {
++		return "", errors.New("Internet dispatch uses the enabled Service choices")
++	}
 +	if s.access.Load() != nil {
 +		if expected != nil || tag != "reject" || len(targets) != 0 {
 +			return "", errors.New("access requires a complete Policy/choice snapshot")
@@ -19005,6 +20051,9 @@
 +				return outbound
 +			}
 +		}
++	}
++	if s.internet != nil {
++		return s.internet.pick(metadata, destination)
 +	}
 +	choice := s.selected.Load()
 +	if choice == nil {
@@ -19890,7 +20939,15 @@
  	"time"
  
  	"github.com/sagernet/sing-box/adapter"
-@@ -30,12 +34,12 @@
+@@ -22,6 +26,7 @@
+ 	E "github.com/sagernet/sing/common/exceptions"
+ 	M "github.com/sagernet/sing/common/metadata"
+ 	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/sing/service"
+ )
+ 
+ func RegisterInbound(registry *inbound.Registry) {
+@@ -30,12 +35,12 @@
  
  type Inbound struct {
  	inbound.Adapter
@@ -19909,13 +20966,13 @@
  }
  
  func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.Hysteria2InboundOptions) (adapter.Inbound, error) {
-@@ -113,7 +117,13 @@
+@@ -113,7 +118,13 @@
  	} else {
  		udpTimeout = C.UDPTimeout
  	}
 -	service, err := hysteria2.NewService[int](hysteria2.ServiceOptions{
 +	if options.Execution != nil {
-+		inbound.execution, err = execution.New(*options.Execution)
++		inbound.execution, err = execution.New(*options.Execution, service.FromContext[*execution.RangeTable](ctx))
 +		if err != nil {
 +			return nil, err
 +		}
@@ -19924,7 +20981,7 @@
  		Context:               ctx,
  		Logger:                logger,
  		BrutalDebug:           options.BrutalDebug,
-@@ -124,22 +134,37 @@
+@@ -124,22 +135,37 @@
  		IgnoreClientBandwidth: options.IgnoreClientBandwidth,
  		UDPTimeout:            udpTimeout,
  		Handler:               inbound,
@@ -19968,7 +21025,7 @@
  	return inbound, nil
  }
  
-@@ -156,8 +181,26 @@
+@@ -156,8 +182,26 @@
  	metadata.Source = source
  	metadata.Destination = destination
  	h.logger.InfoContext(ctx, "inbound connection from ", metadata.Source)
@@ -19997,7 +21054,7 @@
  		metadata.User = userName
  		h.logger.InfoContext(ctx, "[", userName, "] inbound connection to ", metadata.Destination)
  	} else {
-@@ -179,8 +222,28 @@
+@@ -179,8 +223,28 @@
  	metadata.Source = source
  	metadata.Destination = destination
  	h.logger.InfoContext(ctx, "inbound packet connection from ", metadata.Source)
@@ -20201,7 +21258,15 @@
  	"time"
  
  	"github.com/sagernet/sing-box/adapter"
-@@ -33,20 +36,92 @@
+@@ -20,6 +23,7 @@
+ 	"github.com/sagernet/sing/common/logger"
+ 	M "github.com/sagernet/sing/common/metadata"
+ 	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/sing/service"
+ )
+ 
+ func RegisterEndpoint(registry *endpoint.Registry) {
+@@ -33,20 +37,92 @@
  
  type Endpoint struct {
  	endpoint.Adapter
@@ -20252,7 +21317,7 @@
 +	ep.initializerIdentity = identity
 +	if options.Execution != nil {
 +		var err error
-+		ep.execution, err = execution.New(*options.Execution)
++		ep.execution, err = execution.New(*options.Execution, service.FromContext[*execution.RangeTable](ctx))
 +		if err != nil {
 +			return nil, err
 +		}
@@ -20304,7 +21369,7 @@
  	}
  	if options.Detour == "" {
  		options.IsWireGuardListener = true
-@@ -62,12 +137,25 @@
+@@ -62,12 +138,25 @@
  		udpTimeout = C.UDPTimeout
  	}
  	wgEndpoint, err := wireguard.NewEndpoint(wireguard.EndpointOptions{
@@ -20336,7 +21401,15 @@
  		CreateDialer: func(interfaceName string) N.Dialer {
  			return common.Must1(dialer.NewDefault(ctx, option.DialerOptions{
  				BindInterface: interfaceName,
-@@ -114,6 +202,8 @@
+@@ -88,6 +177,7 @@
+ 		Peers: common.Map(options.Peers, func(it option.WireGuardPeer) wireguard.PeerOptions {
+ 			return wireguard.PeerOptions{
+ 				Endpoint:                    M.ParseSocksaddrHostPort(it.Address, it.Port),
++				PinnedPort:                  it.PinnedPort,
+ 				PublicKey:                   it.PublicKey,
+ 				PreSharedKey:                it.PreSharedKey,
+ 				AllowedIPs:                  it.AllowedIPs,
+@@ -114,6 +204,8 @@
  	return nil
  }
  
@@ -20345,7 +21418,7 @@
  func (w *Endpoint) Close() error {
  	return w.endpoint.Close()
  }
-@@ -124,90 +214,126 @@
+@@ -124,90 +216,126 @@
  }
  
  func (w *Endpoint) PrepareConnection(network string, source M.Socksaddr, destination M.Socksaddr) error {
@@ -22331,7 +23404,7 @@
 +	}
 +	transportPeers := make([]W.PeerOptions, 0, len(peers))
 +	for _, p := range peers {
-+		transportPeers = append(transportPeers, W.PeerOptions{Endpoint: M.ParseSocksaddrHostPort(p.Address, p.Port), PublicKey: p.PublicKey, PreSharedKey: p.PreSharedKey, AllowedIPs: append([]netip.Prefix{}, p.AllowedIPs...), PersistentKeepaliveInterval: p.PersistentKeepaliveInterval, Reserved: append([]uint8{}, p.Reserved...)})
++		transportPeers = append(transportPeers, W.PeerOptions{Endpoint: M.ParseSocksaddrHostPort(p.Address, p.Port), PinnedPort: p.PinnedPort, PublicKey: p.PublicKey, PreSharedKey: p.PreSharedKey, AllowedIPs: append([]netip.Prefix{}, p.AllowedIPs...), PersistentKeepaliveInterval: p.PersistentKeepaliveInterval, Reserved: append([]uint8{}, p.Reserved...)})
 +	}
 +	var apply func() error
 +	if cleanup {
@@ -24504,7 +25577,7 @@
  	if s.storage == nil {
  		return nil
  	}
-@@ -74,38 +80,51 @@
+@@ -74,38 +80,54 @@
  }
  
  func (s *Store) Create(domain string, isIPv6 bool) (netip.Addr, error) {
@@ -24545,19 +25618,30 @@
  		}
 -		s.inet4Current = nextAddress
 -		address = nextAddress
--	} else {
--		if !s.inet6Current.IsValid() {
--			return netip.Addr{}, E.New("missing IPv6 fakeip address range")
 +		address = next(address)
 +		if address == first {
 +			return netip.Addr{}, E.New("fakeip address pool exhausted")
- 		}
++		}
++	}
++	// A DNS answer may escape before the process closes. Commit the mapping
++	// before returning it, and never reuse an occupied address after a crash.
++	metadata := &adapter.FakeIPMetadata{
++		Inet4Range: s.inet4Range, Inet6Range: s.inet6Range,
++		Inet4Current: s.inet4Current, Inet6Current: s.inet6Current,
++	}
++	if isIPv6 {
++		metadata.Inet6Current = address
+ 	} else {
+-		if !s.inet6Current.IsValid() {
+-			return netip.Addr{}, E.New("missing IPv6 fakeip address range")
+-		}
 -		nextAddress := s.inet6Current.Next()
 -		if !s.inet6Range.Contains(nextAddress) {
 -			nextAddress = s.inet6Range.Addr().Next().Next()
 -		}
 -		s.inet6Current = nextAddress
 -		address = nextAddress
++		metadata.Inet4Current = address
  	}
 -	s.storage.FakeIPStoreAsync(address, domain, s.logger)
 -	s.storage.FakeIPSaveMetadataAsync(&adapter.FakeIPMetadata{
@@ -24566,21 +25650,21 @@
 -		Inet4Current: s.inet4Current,
 -		Inet6Current: s.inet6Current,
 -	})
-+	// A DNS answer may escape before the process closes. Commit the mapping
-+	// before returning it, and never reuse an occupied address after a crash.
-+	if err := s.storage.FakeIPStore(address, domain); err != nil {
++	if err := s.storage.FakeIPStoreAllocation(address, domain, metadata); err != nil {
 +		return netip.Addr{}, err
 +	}
 +	*current = address
-+	if err := s.storage.FakeIPSaveMetadata(&adapter.FakeIPMetadata{
-+		Inet4Range: s.inet4Range, Inet6Range: s.inet6Range,
-+		Inet4Current: s.inet4Current, Inet6Current: s.inet6Current,
-+	}); err != nil {
-+		return netip.Addr{}, err
-+	}
  	return address, nil
  }
  
+@@ -114,5 +136,7 @@
+ }
+ 
+ func (s *Store) Reset() error {
++	s.allocation.Lock()
++	defer s.allocation.Unlock()
+ 	return s.storage.FakeIPReset()
+ }
 --- /dev/null
 +++ b/transport/wireguard/bind_lifetime.go
 @@ -0,0 +1,38 @@
@@ -25362,7 +26446,23 @@
  	}
  }
  
-@@ -257,3 +334,42 @@
+@@ -238,11 +315,15 @@
+ 	preSharedKeyHex string
+ 	allowedIPs      []netip.Prefix
+ 	keepalive       uint16
++	pinnedPort      uint16
+ 	reserved        [3]uint8
+ }
+
+ func (c peerConfig) GenerateIpcLines() string {
+ 	ipcLines := "\npublic_key=" + c.publicKeyHex
++	if c.pinnedPort != 0 {
++		ipcLines += "\npin_remote_port=" + F.ToString(c.pinnedPort)
++	}
+ 	if c.endpoint.IsValid() {
+ 		ipcLines += "\nendpoint=" + c.endpoint.String()
+ 	}
+@@ -257,3 +338,46 @@
  	}
  	return ipcLines
  }
@@ -25373,11 +26473,15 @@
 +		peer := peerConfig{
 +			allowedIPs: rawPeer.AllowedIPs,
 +			keepalive:  rawPeer.PersistentKeepaliveInterval,
++			pinnedPort: rawPeer.PinnedPort,
 +		}
 +		if rawPeer.Endpoint.Addr.IsValid() {
 +			peer.endpoint = rawPeer.Endpoint.AddrPort()
 +		} else if rawPeer.Endpoint.IsFqdn() {
 +			peer.destination = rawPeer.Endpoint
++		}
++		if peer.pinnedPort != 0 && (!peer.endpoint.IsValid() && !peer.destination.IsFqdn() || rawPeer.Endpoint.Port != peer.pinnedPort) {
++			return nil, E.New("invalid pinned port for peer ", peerIndex)
 +		}
 +		publicKeyBytes, err := base64.StdEncoding.DecodeString(rawPeer.PublicKey)
 +		if err != nil || len(publicKeyBytes) != 32 || base64.StdEncoding.EncodeToString(publicKeyBytes) != rawPeer.PublicKey {
@@ -25407,7 +26511,7 @@
 +}
 --- a/transport/wireguard/endpoint_options.go
 +++ b/transport/wireguard/endpoint_options.go
-@@ -12,21 +12,25 @@
+@@ -12,25 +12,30 @@
  )
  
  type EndpointOptions struct {
@@ -25448,6 +26552,11 @@
  }
  
  type PeerOptions struct {
+ 	Endpoint                    M.Socksaddr
++	PinnedPort                  uint16
+ 	PublicKey                   string
+ 	PreSharedKey                string
+ 	AllowedIPs                  []netip.Prefix
 --- /dev/null
 +++ b/transport/wireguard/endpoint_stage_test.go
 @@ -0,0 +1,31 @@
@@ -25794,11 +26903,12 @@
 +}
 --- /dev/null
 +++ b/transport/wireguard/peer_reconcile.go
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,47 @@
 +package wireguard
 +
 +import (
 +	"slices"
++	"strconv"
 +	"strings"
 +)
 +
@@ -25833,6 +26943,7 @@
 +		for _, prefix := range peer.allowedIPs {
 +			body.WriteString("allowed_ip=" + prefix.String() + "\n")
 +		}
++		body.WriteString("pin_remote_port=" + strconv.Itoa(int(peer.pinnedPort)) + "\n")
 +		if peer.endpoint.IsValid() {
 +			body.WriteString("endpoint=" + peer.endpoint.String() + "\n")
 +		}
@@ -25927,7 +27038,7 @@
 +}
 --- /dev/null
 +++ b/transport/wireguard/peer_update.go
-@@ -0,0 +1,252 @@
+@@ -0,0 +1,255 @@
 +package wireguard
 +
 +import (
@@ -26000,6 +27111,9 @@
 +			for _, prefix := range peer.allowedIPs {
 +				fields.WriteString("allowed_ip=" + prefix.String() + "\n")
 +			}
++		}
++		if peer.pinnedPort != prior.pinnedPort {
++			fields.WriteString("pin_remote_port=" + strconv.Itoa(int(peer.pinnedPort)) + "\n")
 +		}
 +		if peer.endpoint.IsValid() && (!exists || peer.endpoint != prior.endpoint || peer.destination != prior.destination) {
 +			fields.WriteString("endpoint=" + peer.endpoint.String() + "\n")
@@ -28425,5 +29539,613 @@
 +	_, _ = s.measurementDial(context.Background(), "egress", func() (net.Conn, error) { return left, nil })
 +	if s.measurements.snapshot().Dials["egress"].Succeeded != 1 {
 +		t.Fatal("actual successful dial not counted")
++	}
++}
+--- a/option/options.go
++++ b/option/options.go
+@@ -4,20 +4,22 @@
+ 	"bytes"
+ 	"context"
+ 
++	P "github.com/sagernet/sing-box/common/loomprotocol"
+ 	"github.com/sagernet/sing/common/json"
+ )
+ 
+ type _Options struct {
+-	RawMessage   json.RawMessage      `json:"-"`
+-	Schema       string               `json:"$schema,omitempty"`
+-	Log          *LogOptions          `json:"log,omitempty"`
+-	DNS          *DNSOptions          `json:"dns,omitempty"`
+-	NTP          *NTPOptions          `json:"ntp,omitempty"`
+-	Endpoints    []Endpoint           `json:"endpoints,omitempty"`
+-	Inbounds     []Inbound            `json:"inbounds,omitempty"`
+-	Outbounds    []Outbound           `json:"outbounds,omitempty"`
+-	Route        *RouteOptions        `json:"route,omitempty"`
+-	Experimental *ExperimentalOptions `json:"experimental,omitempty"`
++	RawMessage         json.RawMessage                     `json:"-"`
++	Schema             string                              `json:"$schema,omitempty"`
++	Log                *LogOptions                         `json:"log,omitempty"`
++	DNS                *DNSOptions                         `json:"dns,omitempty"`
++	NTP                *NTPOptions                         `json:"ntp,omitempty"`
++	Endpoints          []Endpoint                          `json:"endpoints,omitempty"`
++	Inbounds           []Inbound                           `json:"inbounds,omitempty"`
++	Outbounds          []Outbound                          `json:"outbounds,omitempty"`
++	Route              *RouteOptions                       `json:"route,omitempty"`
++	Experimental       *ExperimentalOptions                `json:"experimental,omitempty"`
++	LoomInternetRanges *map[string]P.InternetRangeManifest `json:"loom_internet_ranges,omitempty"`
+ }
+ 
+ type Options _Options
+--- /dev/null
++++ b/protocol/group/selector_internet.go
+@@ -0,0 +1,95 @@
++package group
++
++import (
++	"errors"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/execution"
++	P "github.com/sagernet/sing-box/common/loomprotocol"
++	"github.com/sagernet/sing-box/option"
++	M "github.com/sagernet/sing/common/metadata"
++)
++
++type internetDispatch struct {
++	ranges *execution.RangeTable
++	scopes map[string]*Selector
++	reject adapter.Outbound
++}
++
++func internetScope(serviceID string) string { return "internet:" + serviceID }
++
++func newInternetDispatch(tag string, options option.SelectorOutboundOptions, ranges *execution.RangeTable) (*internetDispatch, error) {
++	if tag != "access" || ranges == nil || options.Default != "reject" || options.Access != nil || options.Hop != nil || options.ExecutionSource != nil || options.CandidatePolicies != nil || options.InterruptExistConnections ||
++		*options.InternetServices == nil || len(options.Outbounds) != len(*options.InternetServices)+1 {
++		return nil, errors.New("invalid Internet dispatch projection")
++	}
++	members := map[string]bool{}
++	for _, member := range options.Outbounds {
++		members[member] = true
++	}
++	if len(members) != len(options.Outbounds) || !members["reject"] {
++		return nil, errors.New("Internet dispatch requires unique scope selectors and reject")
++	}
++	dispatch := &internetDispatch{ranges: ranges, scopes: make(map[string]*Selector)}
++	for _, id := range *options.InternetServices {
++		if _, present := ranges.Index().ServiceRange(id); !present || !members[internetScope(id)] {
++			return nil, errors.New("Internet dispatch scope or range is missing")
++		}
++		delete(members, internetScope(id))
++		dispatch.scopes[id] = nil
++	}
++	return dispatch, nil
++}
++
++func (dispatch *internetDispatch) bind(outbounds map[string]adapter.Outbound) error {
++	dispatch.reject = outbounds["reject"]
++	for id := range dispatch.scopes {
++		selector, ok := outbounds[internetScope(id)].(*Selector)
++		if !ok {
++			return errors.New("Internet dispatch member must be a per-Service selector")
++		}
++		access := selector.access.Load()
++		if access == nil || !access.scopedInternet() || access.options.ServiceID != id {
++			return errors.New("Internet dispatch scope does not match its selector")
++		}
++		dispatch.scopes[id] = selector
++	}
++	return nil
++}
++
++func (dispatch *internetDispatch) enabled(id string) bool {
++	scope := dispatch.scopes[id]
++	if scope == nil {
++		return false
++	}
++	choice := scope.selected.Load()
++	return choice != nil && choice.access != nil && choice.access.PolicyID != ""
++}
++
++func (dispatch *internetDispatch) pick(metadata *adapter.InboundContext, destination M.Socksaddr) adapter.Outbound {
++	host, err := P.NormalizeInternetTarget(destination.AddrString())
++	if err != nil || destination.Port == 0 {
++		recordAccessRejection(metadata, "invalid-original-target", "")
++		return dispatch.reject
++	}
++	index := dispatch.ranges.Index()
++	if match, ok := index.Match(host, destination.Port, dispatch.enabled); ok {
++		return dispatch.scopes[match.ServiceID]
++	}
++	var fallback *Selector
++	for id, scope := range dispatch.scopes {
++		if empty, present := index.ServiceRange(id); !present || !empty || !dispatch.enabled(id) {
++			continue
++		}
++		if fallback != nil {
++			recordAccessRejection(metadata, "multiple-default-internet-services", "")
++			return dispatch.reject
++		}
++		fallback = scope
++	}
++	if fallback != nil {
++		return fallback
++	}
++	recordAccessRejection(metadata, "default-internet-exit-missing", "")
++	return dispatch.reject
++}
+--- /dev/null
++++ b/protocol/group/selector_internet_test.go
+@@ -0,0 +1,124 @@
++package group
++
++import (
++	"context"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/adapter/outbound"
++	"github.com/sagernet/sing-box/common/execution"
++	P "github.com/sagernet/sing-box/common/loomprotocol"
++	"github.com/sagernet/sing-box/option"
++	M "github.com/sagernet/sing/common/metadata"
++)
++
++func TestInternetDispatchPinsEnabledServiceAndRetainsUnhealthyMatch(t *testing.T) {
++	ranges, err := execution.NewRangeTable(map[string]P.InternetRangeManifest{
++		"demo-service": {Schema: 3, Rules: []P.InternetRule{"+.demo.example"}},
++		"demo-default": {Schema: 3, Rules: []P.InternetRule{}},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	newScope := func(id string, exitIndex int) (*Selector, P.RouteChoice) {
++		selector, options, a, b := accessFixture(t)
++		options.ServiceID = id
++		options.Policies[0].Policy.ServiceID = id
++		options.Policies[0].Policy.Exits = options.Policies[0].Policy.Exits[exitIndex : exitIndex+1]
++		options.Policies[0].RangeScoped = true
++		compiled, err := newAccessSelector(options, ranges)
++		if err != nil {
++			t.Fatal(err)
++		}
++		selector.Adapter = outbound.NewAdapter("selector", internetScope(id), []string{"tcp", "udp"}, nil)
++		selector.access.Store(compiled)
++		if _, err := selector.initializeAccess(); err != nil {
++			t.Fatal(err)
++		}
++		return selector, []P.RouteChoice{a, b}[exitIndex]
++	}
++	group, groupPath := newScope("demo-service", 0)
++	fallback, fallbackPath := newScope("demo-default", 1)
++	root := targetSelector()
++	root.Adapter = outbound.NewAdapter("selector", "access", []string{"tcp", "udp"}, nil)
++	serviceIDs := []string{"demo-default", "demo-service"}
++	root.outbounds[group.Tag()], root.outbounds[fallback.Tag()] = group, fallback
++	root.internet, err = newInternetDispatch(root.Tag(), option.SelectorOutboundOptions{
++		InternetServices: &serviceIDs, Outbounds: []string{"reject", group.Tag(), fallback.Tag()}, Default: "reject",
++	}, ranges)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := root.internet.bind(root.outbounds); err != nil {
++		t.Fatal(err)
++	}
++	apply := func(scope *Selector, policy string, path *P.RouteChoice) {
++		value := AccessSnapshot{Name: "reject", PolicyID: policy, Targets: map[string]string{}, Choices: map[string]P.RouteChoice{}}
++		if path != nil {
++			serviceID := scope.access.Load().options.ServiceID
++			id, err := P.CandidateID(serviceID, policy, *path)
++			if err != nil {
++				t.Fatal(err)
++			}
++			value.Name, value.Choices[id] = id, *path
++		}
++		if _, err := scope.CompareAndSelectAccess(context.Background(), value, scope.AccessSnapshot()); err != nil {
++			t.Fatal(err)
++		}
++	}
++	pick := func(network, address, expectedScope, expectedExit string) *adapter.InboundContext {
++		metadata := &adapter.InboundContext{Network: network, Destination: M.ParseSocksaddr(address)}
++		_, release, err := adapter.PinOutboundPath(context.Background(), nil, root, metadata)
++		defer release()
++		if err != nil || metadata.SelectedOutbounds["access"] != expectedScope {
++			t.Fatalf("dispatch of %s: %v, %v", address, metadata.SelectedOutbounds, err)
++		}
++		if expectedExit == "" {
++			if metadata.Execution != nil {
++				t.Fatalf("unexpected execution of %s: %+v", address, metadata.Execution)
++			}
++		} else if metadata.Execution == nil || metadata.Execution.Path.FinalExitID != expectedExit {
++			t.Fatalf("wrong Policy path for %s: %+v", address, metadata.Execution)
++		}
++		return metadata
++	}
++	apply(fallback, "demo-policy", &fallbackPath)
++	pick("tcp", "api.demo.example:443", fallback.Tag(), fallbackPath.FinalExit)
++	apply(group, "demo-policy", &groupPath)
++	retained := pick("tcp", "api.demo.example:443", group.Tag(), groupPath.FinalExit)
++	pick("udp", "demo-other.example:443", fallback.Tag(), fallbackPath.FinalExit)
++	apply(group, "demo-policy", nil)
++	pick("tcp", "api.demo.example:443", group.Tag(), "")
++	if err := group.CheckAccessConnection(*retained); err != nil {
++		t.Fatal("a new path choice removed an existing authorization", err)
++	}
++	apply(group, "", nil)
++	pick("udp", "api.demo.example:443", fallback.Tag(), fallbackPath.FinalExit)
++	apply(fallback, "", nil)
++	missing := pick("tcp", "api.demo.example:443", "reject", "")
++	if missing.ExecutionAccessRejectReason != "default-internet-exit-missing" {
++		t.Fatal(missing.ExecutionAccessRejectReason)
++	}
++	apply(group, "demo-policy", &groupPath)
++	apply(fallback, "demo-policy", &fallbackPath)
++	unaffected := pick("tcp", "demo-other.example:443", fallback.Tag(), fallbackPath.FinalExit)
++	before := ranges.State()
++	snapshot := map[string]P.InternetRangeManifest{
++		"demo-service": {Schema: 3, Rules: []P.InternetRule{"+.demo-new.example"}},
++		"demo-default": {Schema: 3, Rules: []P.InternetRule{}},
++	}
++	checked := false
++	if state, err := ranges.Replace(snapshot, before.Revision, func() {
++		checked = true
++		if group.CheckAccessConnection(*retained) == nil {
++			t.Fatal("removed target survived range replacement")
++		}
++		if err := fallback.CheckAccessConnection(*unaffected); err != nil {
++			t.Fatal("unrelated live fallback flow lost permission", err)
++		}
++	}); err != nil || !checked || state.Revision == before.Revision {
++		t.Fatal("new source range was not published under its own revision", err)
++	}
++	pick("tcp", "api.demo.example:443", fallback.Tag(), fallbackPath.FinalExit)
++	pick("tcp", "api.demo-new.example:443", group.Tag(), groupPath.FinalExit)
++}
+--- /dev/null
++++ b/common/execution/ranges.go
+@@ -0,0 +1,96 @@
++package execution
++
++import (
++	"crypto/sha256"
++	"encoding/hex"
++	"encoding/json"
++	"errors"
++	"sync"
++	"sync/atomic"
++
++	P "github.com/sagernet/sing-box/common/loomprotocol"
++)
++
++type rangeSnapshot struct {
++	index *P.InternetRangeIndex
++	state State
++}
++
++// RangeTable is one disposable process projection. Connections pin a Service
++// and Policy while this table supplies their current target permission.
++type RangeTable struct {
++	current  atomic.Pointer[rangeSnapshot]
++	fence    sync.RWMutex
++	services map[string]bool
++}
++
++func compileRangeTable(values map[string]P.InternetRangeManifest) (*rangeSnapshot, error) {
++	index, err := P.NewInternetRangeIndex(values)
++	if values == nil || err != nil {
++		return nil, errors.Join(errors.New("invalid Internet range table"), err)
++	}
++	canonical := make(map[string]map[string]any, len(values))
++	for id, manifest := range values {
++		canonical[id] = map[string]any{"schema": manifest.Schema, "rules": manifest.Rules}
++	}
++	body, err := json.Marshal(canonical)
++	if err != nil {
++		return nil, err
++	}
++	digest := sha256.Sum256(body)
++	state, err := NewState("sha256:" + hex.EncodeToString(digest[:]))
++	if err != nil {
++		return nil, err
++	}
++	return &rangeSnapshot{index, state}, nil
++}
++
++func NewRangeTable(values map[string]P.InternetRangeManifest) (*RangeTable, error) {
++	snapshot, err := compileRangeTable(values)
++	if err != nil {
++		return nil, err
++	}
++	table := &RangeTable{services: make(map[string]bool, len(values))}
++	for id := range values {
++		table.services[id] = true
++	}
++	table.current.Store(snapshot)
++	return table, nil
++}
++
++func (table *RangeTable) Index() *P.InternetRangeIndex { return table.current.Load().index }
++func (table *RangeTable) State() State                 { return table.current.Load().state }
++
++func (table *RangeTable) Track() func() {
++	table.fence.RLock()
++	return table.fence.RUnlock
++}
++
++func (table *RangeTable) Replace(values map[string]P.InternetRangeManifest, expected string, invalidate func()) (State, error) {
++	if len(values) != len(table.services) {
++		return State{}, errors.New("native Internet Service set changed")
++	}
++	for id := range values {
++		if !table.services[id] {
++			return State{}, errors.New("native Internet Service set changed")
++		}
++	}
++	next, err := compileRangeTable(values)
++	if err != nil {
++		return State{}, err
++	}
++	table.fence.Lock()
++	defer table.fence.Unlock()
++	current := table.current.Load()
++	if expected == "" || current.state.Revision != expected {
++		return State{}, ErrSuperseded
++	}
++	if current.state.ConfigHash == next.state.ConfigHash {
++		return current.state, nil
++	}
++	table.current.Store(next)
++	if invalidate != nil {
++		invalidate()
++	}
++	return next.state, nil
++}
+--- /dev/null
++++ b/experimental/clashapi/execution_ranges.go
+@@ -0,0 +1,80 @@
++package clashapi
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"io"
++	"net"
++	"net/http"
++
++	"github.com/go-chi/render"
++	"github.com/sagernet/sing-box/common/execution"
++	P "github.com/sagernet/sing-box/common/loomprotocol"
++	"github.com/sagernet/sing-box/protocol/group"
++	"github.com/sagernet/sing/service"
++)
++
++func (s *Server) internetRanges(authenticated bool) http.HandlerFunc {
++	return func(w http.ResponseWriter, r *http.Request) {
++		host, _, err := net.SplitHostPort(s.httpServer.Addr)
++		address := net.ParseIP(host)
++		if !authenticated || err != nil || address == nil || !address.IsLoopback() {
++			http.Error(w, "authenticated loopback required", http.StatusForbidden)
++			return
++		}
++		table := service.FromContext[*execution.RangeTable](s.ctx)
++		if table == nil || r.URL.RawQuery != "" {
++			http.NotFound(w, r)
++			return
++		}
++		if r.Method == http.MethodGet {
++			render.JSON(w, r, table.State())
++			return
++		}
++		var update struct {
++			Expected string                             `json:"expected_revision"`
++			Ranges   map[string]P.InternetRangeManifest `json:"ranges"`
++		}
++		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20))
++		decoder.DisallowUnknownFields()
++		if decoder.Decode(&update) != nil || decoder.Decode(new(any)) != io.EOF || update.Expected == "" || update.Ranges == nil {
++			http.Error(w, "invalid native Internet range projection", http.StatusBadRequest)
++			return
++		}
++		state, err := table.Replace(update.Ranges, update.Expected, s.closeInvalidRangeConnections)
++		if errors.Is(err, execution.ErrSuperseded) {
++			http.Error(w, "native Internet range projection superseded", http.StatusConflict)
++			return
++		}
++		if err != nil {
++			http.Error(w, "invalid native Internet range projection", http.StatusBadRequest)
++			return
++		}
++		render.JSON(w, r, state)
++	}
++}
++
++func (s *Server) closeInvalidRangeConnections() {
++	for _, tracker := range s.trafficManager.Snapshot().Connections {
++		metadata := tracker.Metadata().Metadata
++		if metadata.Execution == nil {
++			continue
++		}
++		if metadata.ExecutionSourceScope != "" {
++			outbound, _ := s.outbound.Outbound(metadata.ExecutionSourceScope)
++			if selector, ok := outbound.(*group.Selector); !ok || selector.CheckAccessConnection(metadata) != nil {
++				_ = tracker.Close()
++				continue
++			}
++		}
++		if metadata.ExecutionPrincipal != "" {
++			if endpoint := s.receivingExecution(metadata.Inbound); endpoint != nil {
++				receiver := endpoint.RuntimeExecutionReceiver()
++				if _, _, err := receiver.Restore(context.Background(), metadata.ExecutionPrincipal, *metadata.Execution, metadata.ExecutionTarget); err != nil {
++					_ = tracker.Close()
++				}
++			}
++		}
++	}
++}
+--- a/adapter/fakeip.go
++++ b/adapter/fakeip.go
+@@ -19,7 +19,7 @@
+ 	FakeIPMetadata() *FakeIPMetadata
+ 	FakeIPSaveMetadata(metadata *FakeIPMetadata) error
+ 	FakeIPSaveMetadataAsync(metadata *FakeIPMetadata)
+-	FakeIPStore(address netip.Addr, domain string) error
++	FakeIPStoreAllocation(address netip.Addr, domain string, metadata *FakeIPMetadata) error
+ 	FakeIPStoreAsync(address netip.Addr, domain string, logger logger.Logger)
+ 	FakeIPLoad(address netip.Addr) (string, bool)
+ 	FakeIPLoadDomain(domain string, isIPv6 bool) (netip.Addr, bool)
+--- a/transport/fakeip/memory.go
++++ b/transport/fakeip/memory.go
+@@ -58,6 +58,10 @@
+ 	return nil
+ }
+ 
++func (s *MemoryStorage) FakeIPStoreAllocation(address netip.Addr, domain string, _ *adapter.FakeIPMetadata) error {
++	return s.FakeIPStore(address, domain)
++}
++
+ func (s *MemoryStorage) FakeIPStoreAsync(address netip.Addr, domain string, logger logger.Logger) {
+ 	_ = s.FakeIPStore(address, domain)
+ }
+@@ -82,6 +86,10 @@
+ }
+ 
+ func (s *MemoryStorage) FakeIPReset() error {
++	s.addressAccess.Lock()
++	defer s.addressAccess.Unlock()
++	s.domainAccess.Lock()
++	defer s.domainAccess.Unlock()
+ 	s.addressCache = make(map[netip.Addr]string)
+ 	s.domainCache4 = make(map[string]netip.Addr)
+ 	s.domainCache6 = make(map[string]netip.Addr)
+--- /dev/null
++++ b/transport/fakeip/allocation_test.go
+@@ -0,0 +1,128 @@
++package fakeip
++
++import (
++	"context"
++	"errors"
++	"net/netip"
++	"path/filepath"
++	"testing"
++
++	"github.com/sagernet/bbolt"
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/experimental/cachefile"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/service"
++)
++
++func TestAllocationCommitsOnceAndSurvivesReopen(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "demo-cache.db")
++	open := func() (*cachefile.CacheFile, *Store) {
++		file := cachefile.New(context.Background(), option.CacheFileOptions{Path: path, StoreFakeIP: true})
++		if err := file.Start(adapter.StartStateInitialize); err != nil {
++			t.Fatal(err)
++		}
++		ctx := service.ContextWith[adapter.CacheFile](context.Background(), file)
++		store := NewStore(ctx, nil, netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::/64"))
++		if err := store.Start(); err != nil {
++			t.Fatal(err)
++		}
++		return file, store
++	}
++	txID := func(file *cachefile.CacheFile) int {
++		var id int
++		if err := file.DB.View(func(tx *bbolt.Tx) error { id = tx.ID(); return nil }); err != nil {
++			t.Fatal(err)
++		}
++		return id
++	}
++	file, store := open()
++	before := txID(file)
++	v4, err := store.Create("demo.example", false)
++	if err != nil || txID(file) != before+1 {
++		t.Fatal("cold IPv4 allocation", err)
++	}
++	v6, err := store.Create("demo.example", true)
++	if err != nil || txID(file) != before+2 {
++		t.Fatal("cold IPv6 allocation", err)
++	}
++	again, err := store.Create("demo.example", false)
++	if err != nil || again != v4 || txID(file) != before+2 {
++		t.Fatal("cache hit changed the database", err)
++	}
++	// Close the DB directly. The allocator has no opportunity for a shutdown write.
++	if err := file.Close(); err != nil {
++		t.Fatal(err)
++	}
++	file, store = open()
++	defer file.Close()
++	meta := file.FakeIPMetadata()
++	if meta == nil || meta.Inet4Current != v4 || meta.Inet6Current != v6 {
++		t.Fatal("lost allocation cursor")
++	}
++	for _, addr := range []netip.Addr{v4, v6} {
++		if name, ok := store.Lookup(addr); !ok || name != "demo.example" {
++			t.Fatal("lost reverse mapping")
++		}
++		if got, err := store.Create("demo.example", addr.Is6()); err != nil || got != addr {
++			t.Fatal("lost forward mapping", err)
++		}
++	}
++	if next, err := store.Create("next.example", false); err != nil || next != v4.Next() {
++		t.Fatal("cursor was not resumed", err)
++	}
++}
++
++type failedAllocation struct{ adapter.FakeIPStorage }
++
++func (failedAllocation) FakeIPStoreAllocation(netip.Addr, string, *adapter.FakeIPMetadata) error {
++	return errors.New("demo write failure")
++}
++
++func TestFailedAllocationRetainsCursorForRetry(t *testing.T) {
++	store := NewStore(context.Background(), nil, netip.MustParsePrefix("192.0.2.0/24"), netip.Prefix{})
++	if err := store.Start(); err != nil {
++		t.Fatal(err)
++	}
++	memory, before := store.storage, store.inet4Current
++	store.storage = failedAllocation{memory}
++	if addr, err := store.Create("demo.example", false); err == nil || addr.IsValid() || store.inet4Current != before {
++		t.Fatal("failed allocation escaped")
++	}
++	store.storage = memory
++	if addr, err := store.Create("demo.example", false); err != nil || addr != before.Next() {
++		t.Fatal("invalid retry", err)
++	}
++}
++
++func TestAllocationRollsBackMappingsWhenCursorWriteFails(t *testing.T) {
++	file := cachefile.New(context.Background(), option.CacheFileOptions{Path: filepath.Join(t.TempDir(), "demo-cache.db"), StoreFakeIP: true})
++	if err := file.Start(adapter.StartStateInitialize); err != nil {
++		t.Fatal(err)
++	}
++	defer file.Close()
++	store := NewStore(service.ContextWith[adapter.CacheFile](context.Background(), file), nil, netip.MustParsePrefix("192.0.2.0/24"), netip.Prefix{})
++	if err := store.Start(); err != nil {
++		t.Fatal(err)
++	}
++	// A nested bucket cannot be overwritten by the cursor value in the last Put.
++	if err := file.DB.Update(func(tx *bbolt.Tx) error {
++		b, err := tx.CreateBucketIfNotExists([]byte("fakeip_address"))
++		if err != nil {
++			return err
++		}
++		_, err = b.CreateBucket([]byte("fakeip_metadata"))
++		return err
++	}); err != nil {
++		t.Fatal(err)
++	}
++	before := store.inet4Current
++	if addr, err := store.Create("demo.example", false); err == nil || addr.IsValid() || store.inet4Current != before {
++		t.Fatal("failed write advanced the allocator")
++	}
++	if _, found := file.FakeIPLoad(before.Next()); found {
++		t.Fatal("partial reverse mapping")
++	}
++	if _, found := file.FakeIPLoadDomain("demo.example", false); found {
++		t.Fatal("partial forward mapping")
 +	}
 +}

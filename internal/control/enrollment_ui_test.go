@@ -66,12 +66,16 @@ func TestInviteQRSizeDoesNotGrowWithPrivateInvitation(t *testing.T) {
 				Invite    string `json:"invite"`
 				Available bool   `json:"qr_available"`
 				Error     string `json:"delivery_error"`
+				QR        []byte `json:"qr_png"`
 			}
 			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &readback) != nil || readback.Invite != extra.Invite || readback.Available != test.available {
 				t.Fatalf("capacity projection mismatch for %d-byte delivery: status=%d available=%v", len(extra.Invite), response.Code, readback.Available)
 			}
 			image := request(path + "/qr.png")
 			if test.available {
+				if !bytes.Equal(readback.QR, image.Body.Bytes()) || response.Header().Get("Cache-Control") != "no-store" {
+					t.Fatal("authenticated delivery did not include the same private QR image")
+				}
 				code, err := inviteQRCode(extra.Invite)
 				if err != nil || code.Level != test.level || code.Content != extra.Invite {
 					t.Fatalf("full invitation did not fit expected correction level: bytes=%d error=%v", len(extra.Invite), err)

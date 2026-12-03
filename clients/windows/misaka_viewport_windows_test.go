@@ -302,9 +302,8 @@ func TestGUIMisakaViewportFixedTUNActualHintCapture(t *testing.T) {
 		for x := app.scale(8); x < comboBounds.right-app.scale(28); x++ {
 			pixel, _, _ := portableGDI32.NewProc("GetPixel").Call(dc, uintptr(x), uintptr(y))
 			r, g, b := int(pixel&255), int(pixel>>8&255), int(pixel>>16&255)
-			// The confirmed exit label is green. Count its visible glyphs,
-			// excluding the pale green background and the arrow outside this area.
-			if g > r+30 && g > b+15 && g < 200 {
+			// Count visible label glyphs in the light fixture.
+			if r < 130 && g < 130 && b < 130 {
 				visibleInk++
 			}
 		}
@@ -318,16 +317,16 @@ func TestGUIMisakaViewportFixedTUNActualHintCapture(t *testing.T) {
 	}
 	picture := readProfileGUITestWindow(t, app)
 	area := misakaViewportControlRect(t, app.controls.message, app.hwnd)
-	green := 0
+	ink := 0
 	for y := area.top; y < area.bottom; y++ {
 		for x := area.left; x < area.right; x++ {
 			pixel := picture.NRGBAAt(int(x), int(y))
-			if int(pixel.G) > int(pixel.R)+30 && int(pixel.G) > int(pixel.B)+15 {
-				green++
+			if pixel.R < 150 && pixel.G < 150 && pixel.B < 150 {
+				ink++
 			}
 		}
 	}
-	if green < 20 {
-		t.Fatalf("[§7.2] 已连接状态的实际提示没有绿色高亮：像素数=%d", green)
+	if ink < 20 {
+		t.Fatalf("[§7.2] 已连接状态的实际提示未绘制：像素数=%d", ink)
 	}
 }

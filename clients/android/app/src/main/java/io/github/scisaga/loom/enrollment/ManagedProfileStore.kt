@@ -1,6 +1,8 @@
 package io.github.scisaga.loom.enrollment
 
 import android.content.Context
+import io.github.scisaga.loom.route.RouteCatalog
+import io.github.scisaga.loom.route.SelectorConfig
 import android.util.Log
 import io.github.scisaga.loom.profiles.ProfileByteStore
 import io.github.scisaga.loom.profiles.ProfileStorage
@@ -12,6 +14,10 @@ import java.io.File
 import java.security.MessageDigest
 
 internal fun libboxWorkingDirectory(filesDir: File): File = filesDir.resolve("libbox")
+private fun internetRangeDirectory(context: Context, profileId: String): String {
+    require(ProfileStorage.validId(profileId))
+    return context.filesDir.resolve("internet-ranges").resolve(profileId).absolutePath
+}
 
 data class ManagedProfile(
     val nodeID: String,
@@ -31,6 +37,10 @@ data class ManagedProfile(
     val policyCatalog: String = "[]",
     val serviceScopes: String = "[]",
 ) {
+    internal val selectorConfig by lazy { SelectorConfig(config) }
+    internal val routeCatalog = RouteCatalog(serviceCatalog, policyCatalog, routes, businessProbeTargets)
+    internal val selectorScopes by lazy { JSONArray(serviceScopes).let { array -> List(array.length(), array::getString) } }
+
     internal val hasLocalNetwork: Boolean
         get() = JSONArray(routes).let { values ->
             (0 until values.length()).any { values.getJSONObject(it).getString("scope").startsWith("local_network:") }
@@ -56,6 +66,7 @@ internal class ManagedProfileStore internal constructor(
     private val acceptImportedView: (ByteArray, ByteArray) -> ByteArray = Loomcore::acceptAndroidCertifiedView,
     private val advanceReportSequence: (ByteArray) -> ByteArray = Loomcore::reserveAndroidReportSequence,
     private val preferenceProjection: (ByteArray) -> ByteArray = Loomcore::androidPreference,
+    internal val rangeDirectory: String = "",
 ) {
     constructor(context: Context, profileId: String) : this(
         object : ProfileByteStore {
@@ -79,9 +90,16 @@ internal class ManagedProfileStore internal constructor(
         { body -> JSONObject(Loomcore.androidEnrollmentState(body).decodeToString()).getString("view_digest") },
         { body ->
             val status = JSONObject(Loomcore.androidEnrollmentState(body).decodeToString())
-            if (status.getBoolean("ready")) decodeManagedProfile(body) else null
+            if (status.getBoolean("ready")) decodeAndroidProfile(Loomcore.androidDeviceProfileWithRanges(body, internetRangeDirectory(context, profileId))) else null
         },
         { body -> JSONObject(Loomcore.androidEnrollmentState(body).decodeToString()).getBoolean("possible_permission_restoration") },
+        replacePolicy = { original, replacement, preference ->
+            Loomcore.replaceAndroidPolicySelectionWithRanges(original, replacement, preference, internetRangeDirectory(context, profileId))
+        },
+        acceptImportedView = { original, replacement ->
+            Loomcore.acceptAndroidCertifiedViewWithRanges(original, replacement, internetRangeDirectory(context, profileId))
+        },
+        rangeDirectory = internetRangeDirectory(context, profileId),
     )
 
     private val stateKey = ProfileStorage.state(profileId)
@@ -117,6 +135,13 @@ internal class ManagedProfileStore internal constructor(
         check(protected.get(candidateKey) == null) { "存在待核对的旧材料，不能替换认证配置" }
         val original = checkNotNull(protected.get(stateKey)) { "设备身份不存在" }
         if (runCatching { validate(original) }.isFailure) {
+            return@synchronized replacePolicySelection(replacement)
+        }
+        val scopedCutover = runCatching {
+            JSONObject(replacement.decodeToString()).has("configuration") &&
+                JSONObject(original.decodeToString()).optJSONObject("preference")?.has("service_policy_ids") != true
+        }.getOrDefault(false)
+        if (scopedCutover) {
             return@synchronized replacePolicySelection(replacement)
         }
         val next = acceptImportedView(original, replacement)
@@ -239,7 +264,7 @@ internal class ManagedProfileStore internal constructor(
     // holding the encrypted identity store lock or during a UI projection.
     fun prepareRuntime(interfaceAddresses: ByteArray): ManagedProfile {
         val body = checkNotNull(state()) { "设备身份不存在" }
-        val profile = decodeAndroidProfile(Loomcore.prepareAndroidDeviceProfile(body, interfaceAddresses))
+        val profile = decodeAndroidProfile(Loomcore.prepareAndroidDeviceProfileWithRanges(body, interfaceAddresses, rangeDirectory))
         check(acceptedViewDigest() == profile.viewDigest) { "准备运行时认证配置已变化" }
         return profile
     }
@@ -288,6 +313,9 @@ internal class ManagedProfileStore internal constructor(
         forgetRead()
         protected.remove(candidateKey)
         protected.remove(stateKey)
+        if (rangeDirectory.isNotEmpty()) {
+            check(File(rangeDirectory).deleteRecursively()) { "无法清除该配置的流量范围缓存" }
+        }
     }
 
     fun decodeProfile(body: ByteArray): ManagedProfile {
@@ -312,10 +340,6 @@ internal class ManagedProfileStore internal constructor(
             }
         }
     }
-}
-
-private fun decodeManagedProfile(body: ByteArray): ManagedProfile {
-    return decodeAndroidProfile(Loomcore.androidDeviceProfile(body))
 }
 
 private fun decodeAndroidProfile(body: ByteArray): ManagedProfile {

@@ -212,53 +212,26 @@ func (server *Server) trafficHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	case "link":
 		for _, link := range projectWebLinks(p) {
-			if link.ID != value || !link.Authorized {
+			if link.ID != value || !link.Authorized || link.Transport != "wireguard" {
 				continue
 			}
-			links, err := DerivedNetworkLinks(p)
-			if err != nil {
-				http.Error(w, "current relay resources unavailable", http.StatusServiceUnavailable)
+			source, sourceOK := authorizationFor(p, link.From)
+			receiver, receiverOK := authorizationFor(p, link.To)
+			if !sourceOK || !receiverOK ||
+				validateWireGuardPublicKey(source.WireGuardPublicKey) != nil ||
+				validateWireGuardPublicKey(receiver.WireGuardPublicKey) != nil ||
+				source.WireGuardPublicKey == receiver.WireGuardPublicKey {
+				http.Error(w, "current counter scope unavailable", http.StatusServiceUnavailable)
 				return
 			}
-			for _, native := range links {
-				if native.ID != value {
-					continue
-				}
-				for _, node := range []string{native.FromNodeID, native.ToNodeID} {
-					id, found := identityFor(p, node)
-					if !found {
-						continue
-					}
-					view, err := ProjectDeviceView(p, node)
-					if err != nil {
-						http.Error(w, "current counter scope unavailable", http.StatusServiceUnavailable)
-						return
-					}
-					endpoint, peers, err := WireGuardCounterBindings(view)
-					if err != nil {
-						http.Error(w, "current counter scope unavailable", http.StatusServiceUnavailable)
-						return
-					}
-					if endpoint == "" {
-						continue
-					}
-					var scope *trafficLinkScope
-					for _, peer := range peers {
-						if slices.Contains(peer.Links, WireGuardCounterLink{LinkID: native.ID, SpecDigest: link.SpecDigest}) {
-							if scope != nil {
-								http.Error(w, "current counter scope is ambiguous", http.StatusServiceUnavailable)
-								return
-							}
-							scope = &trafficLinkScope{id: native.ID, spec: link.SpecDigest, endpoint: endpoint, peer: peer.PublicKey}
-						}
-					}
-					if scope == nil {
-						continue
-					}
-					identities = append(identities, id)
-					scopes[node] = scope
-				}
-			}
+			// A relay Link already binds its authorized sending identity and
+			// receiving resource. The two shared endpoints observe opposite peers.
+			identities = append(identities,
+				projectedDeviceIdentity{ID: source.ID, DevicePublicKey: source.DevicePublicKey},
+				projectedDeviceIdentity{ID: receiver.ID, DevicePublicKey: receiver.DevicePublicKey})
+			scopes[source.ID] = &trafficLinkScope{id: link.ID, spec: link.SpecDigest, endpoint: WireGuardEndpointTag, peer: receiver.WireGuardPublicKey}
+			scopes[receiver.ID] = &trafficLinkScope{id: link.ID, spec: link.SpecDigest, endpoint: WireGuardEndpointTag, peer: source.WireGuardPublicKey}
+			break
 		}
 	}
 	if len(identities) == 0 && !(kind == "network" && value == p.NetworkID) {

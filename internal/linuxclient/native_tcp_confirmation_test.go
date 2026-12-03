@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -317,7 +318,7 @@ func testNativeMixedTwoHopConnectWaitsForTarget(t *testing.T, finalTransport str
 	}
 }
 
-func startNativeTCPFixtureNode(t *testing.T, ctx context.Context, p control.Projection, id, input, executable, key string, at time.Time, exposeAPI bool) (control.DeviceView, string) {
+func startNativeTCPFixtureNode(t *testing.T, ctx context.Context, p control.Projection, id, input, executable, key string, at time.Time, exposeAPI bool, apiAddress ...string) (control.DeviceView, string) {
 	t.Helper()
 	view, err := control.ProjectDeviceView(p, id)
 	if err != nil {
@@ -334,6 +335,9 @@ func startNativeTCPFixtureNode(t *testing.T, ctx context.Context, p control.Proj
 	config, err = appendNativeWireGuard(config, view, fixtureWGReceiver(t, view, executions), nil, key)
 	if err != nil {
 		t.Fatal(id, err)
+	}
+	if len(apiAddress) == 1 {
+		config = strings.Replace(config, `"external_controller":"127.0.0.1:61800"`, `"external_controller":"`+apiAddress[0]+`"`, 1)
 	}
 	if !exposeAPI {
 		// Only access owns this fixture's local diagnostic/API ports.

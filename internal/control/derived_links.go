@@ -44,7 +44,7 @@ func projectedNativeTopology(projection Projection) ([]TransportResource, map[st
 			}
 			wgOwners[owner.ID], wgAddresses[address.String()] = true, true
 		}
-		resources = append(resources, resource)
+		resources = append(resources, scopedTransportPeerPorts(resource, devices, ""))
 	}
 	nodes := map[string]ViewNode{}
 	for _, device := range projection.DeviceAuthorizations {
@@ -96,7 +96,7 @@ func nodeNetworkLink(network string, source, receiver ViewNode, to TransportReso
 	if to.OwnerNodeID < initiator {
 		initiator = to.OwnerNodeID
 	}
-	probe := LinkProbeTarget{ResourceID: to.ID, Host: to.DialHost, Port: to.DialPort, Action: "hysteria2_echo"}
+	probe := LinkProbeTarget{ResourceID: to.ID, Host: to.DialHost, Port: to.PeerDialPort(source.ID), Action: "hysteria2_echo"}
 	fromResource := ""
 	if to.Kind == "wireguard" {
 		address, err := WireGuardAccessAddress(to, "")

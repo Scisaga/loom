@@ -206,8 +206,8 @@ func TestWebChromeServicePolicyAndStaleDraft(t *testing.T) {
 	defer httpServer.Close()
 	debug := openCommandChrome(t, httpServer.URL+"/services?new=1")
 	waitChromeEvaluation(t, debug, `document.querySelector('#service-form')&&document.querySelector('#connection').title.includes('local writes available')`)
-	chromeDo(t, debug, `(()=>{const f=document.querySelector('#service-form');f.elements.kind.value='internet';f.elements.kind.dispatchEvent(new Event('change',{bubbles:true}));f.elements.id.value='demo-web-service';f.elements.name.value='Demo Web';f.querySelector('[data-matcher-value]').value='demo.example';f.querySelector('[data-matcher-value]').dispatchEvent(new Event('input',{bubbles:true}));f.requestSubmit();return true})()`)
-	waitChromeEvaluation(t, debug, `document.querySelector('#notice').textContent.includes('Accepted locally')`)
+	chromeDo(t, debug, `(()=>{const f=document.querySelector('#service-form');f.elements.kind.value='internet';f.elements.kind.dispatchEvent(new Event('change',{bubbles:true}));f.elements.id.value='demo-web-service';f.elements.name.value='Demo Web';f.elements.probe_urls.value='https://demo.example/health';f.requestSubmit();return true})()`)
+	waitChromeEvaluation(t, debug, `document.querySelector('#notice').textContent.includes('Service and default access policy saved.')`)
 	projection := runtime.Authority.Snapshot()
 	if len(projection.NetworkIntent.Services) != 1 {
 		t.Fatal("browser command did not persist Service")
@@ -370,7 +370,15 @@ func TestWebChromeInvitationDeviceDetailAndSignedReports(t *testing.T) {
 	adminHandler := server.AdminHandler()
 	var inviteRequestsMu sync.Mutex
 	var inviteRequests [][]byte
+	var invitationReads, qrImageReads atomic.Int32
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/control/ui/invites/") {
+			if strings.HasSuffix(r.URL.Path, "/qr.png") {
+				qrImageReads.Add(1)
+			} else {
+				invitationReads.Add(1)
+			}
+		}
 		if r.URL.Path == "/api/control/operations" && r.Method == http.MethodPost {
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
@@ -431,13 +439,37 @@ func TestWebChromeInvitationDeviceDetailAndSignedReports(t *testing.T) {
 	chromeDo(t, debug, `(()=>{const f=document.querySelector('#enrollment-form');f.elements.device_id.value='demo-browser-device';f.elements.name.value='Demo browser device';f.elements.dns_servers.value='192.0.2.53';f.querySelector('.policy-picker details').open=true;f.querySelector('[data-policy-select-all]').click();f.requestSubmit();return true})()`)
 	waitChromeEvaluation(t, debug, `document.querySelector('#enrollment-status').textContent==='Demo response interrupted'`)
 	beforeRetry := server.Runtime.Authority.Frontier()
-	chromeDo(t, debug, `(()=>{window.demoFetchBeforeQR=window.fetch;window.demoQRSnapshotReads=0;window.fetch=(url,...args)=>{if(String(url).includes('/api/control/ui/snapshot')){demoQRSnapshotReads++;return new Promise(resolve=>{window.demoReleaseQRSnapshot=()=>resolve(demoFetchBeforeQR(url,...args))})}return demoFetchBeforeQR(url,...args)};return true})()`)
+	chromeDo(t, debug, `(()=>{
+		window.demoFetchBeforeQR=window.fetch;window.demoQRSnapshotReads=0;
+		window.fetch=(url,...args)=>{
+			if(String(url).includes('/api/control/operations'))
+				return new Promise(resolve=>{window.demoReleaseQRSubmit=()=>resolve(demoFetchBeforeQR(url,...args))});
+			if(String(url).includes('/api/control/ui/snapshot')){
+				demoQRSnapshotReads++;
+				return new Promise(resolve=>{window.demoReleaseQRSnapshot=()=>resolve(demoFetchBeforeQR(url,...args))});
+			}
+			return demoFetchBeforeQR(url,...args);
+		};
+		return true
+	})()`)
 	chromeDo(t, debug, `(()=>{window.demoOriginalNow=Date.now;Date.now=()=>demoOriginalNow()+5000;document.querySelector('#enrollment-form').requestSubmit();return true})()`)
+	waitChromeEvaluation(t, debug, `typeof demoReleaseQRSubmit==='function'`)
+	if chromeDo(t, debug, `(()=>{
+		const form=document.querySelector('#enrollment-form'),submit=form.querySelector('[type=submit]');
+		return form.getAttribute('aria-busy')==='true'&&submit.disabled&&submit.textContent==='Generating QR code…'&&
+			!!submit.querySelector('.request-spinner')&&!document.querySelector('#enrollment-status').textContent;
+	})()`) != true {
+		t.Fatal("pending invitation was not presented as progress on its primary action")
+	}
+	chromeDo(t, debug, `(()=>{demoReleaseQRSubmit();return true})()`)
 	waitChromeEvaluation(t, debug, `location.pathname.startsWith('/devices/invites/')&&document.querySelector('#device-enrollment [data-enrollment-state]')?.textContent==='open'&&document.querySelector('#device-enrollment img.qr')?.naturalWidth>0`)
 	if chromeDo(t, debug, `(()=>{window.fetch=demoFetchBeforeQR;const pending=demoQRSnapshotReads===1&&typeof demoReleaseQRSnapshot==='function';demoReleaseQRSnapshot();return pending})()`) != true {
 		t.Fatal("QR issuance did not finish independently of its pending network refresh")
 	}
 	waitChromeEvaluation(t, debug, `!!document.querySelector('a[data-nav][href="/devices/demo-browser-device"]')`)
+	if invitationReads.Load() != 1 || qrImageReads.Load() != 0 {
+		t.Fatalf("delivery used %d transaction reads and %d external image loads", invitationReads.Load(), qrImageReads.Load())
+	}
 	chromeDo(t, debug, `(()=>{Date.now=demoOriginalNow;return true})()`)
 	inviteRequestsMu.Lock()
 	sameRequest := len(inviteRequests) == 2 && bytes.Equal(inviteRequests[0], inviteRequests[1])
@@ -465,7 +497,7 @@ func TestWebChromeInvitationDeviceDetailAndSignedReports(t *testing.T) {
 	}
 	chromeDo(t, debug, `(()=>{document.querySelector('a[data-nav][href="/devices/demo-browser-device"]').click();return true})()`)
 	waitChromeEvaluation(t, debug, `location.pathname==='/devices/demo-browser-device'&&document.querySelector('#device-enrollment [data-enrollment-state]')?.textContent==='open'&&!document.querySelector('#invite-uri')`)
-	if chromeDo(t, debug, `!document.querySelector('#device-enrollment img.qr')&&document.querySelectorAll('[data-device-panel]:not([hidden])').length===1`) != true {
+	if chromeDo(t, debug, `!document.querySelector('#device-enrollment img.qr')&&document.querySelectorAll('[data-device-panel]:not([hidden])').length===1&&document.querySelector('.device-joining-progress [data-current-joining="open"]')?.getClientRects().length>0&&!document.querySelector('#device-joining-record')`) != true {
 		t.Fatal("pending device detail redelivered a capability or mixed sections")
 	}
 	// Reopen the original delivery from Identity & actions; the detail itself
@@ -501,7 +533,7 @@ func TestWebChromeInvitationDeviceDetailAndSignedReports(t *testing.T) {
 	// Hold the post-command HTTP snapshot while the live stream accepts the
 	// actual claim below. Its old open transaction must not overwrite completed.
 	delayNextSnapshot.Store(true)
-	chromeDo(t, debug, `(()=>{history.pushState({},'','/services?new=1');dispatchEvent(new PopStateEvent('popstate'));const f=document.querySelector('#service-form');f.elements.kind.value='internet';f.elements.kind.dispatchEvent(new Event('change',{bubbles:true}));f.elements.id.value='demo-unrelated-service';f.elements.name.value='Demo unrelated';f.querySelector('[data-matcher-value]').value='unrelated.example';f.querySelector('[data-matcher-value]').dispatchEvent(new Event('input',{bubbles:true}));f.requestSubmit();return true})()`)
+	chromeDo(t, debug, `(()=>{history.pushState({},'','/services?new=1');dispatchEvent(new PopStateEvent('popstate'));const f=document.querySelector('#service-form');f.elements.kind.value='internet';f.elements.kind.dispatchEvent(new Event('change',{bubbles:true}));f.elements.id.value='demo-unrelated-service';f.elements.name.value='Demo unrelated';f.elements.probe_urls.value='https://unrelated.example/health';f.requestSubmit();return true})()`)
 	select {
 	case <-snapshotCaptured:
 	case <-time.After(3 * time.Second):
@@ -521,7 +553,7 @@ func TestWebChromeInvitationDeviceDetailAndSignedReports(t *testing.T) {
 	waitChromeEvaluation(t, debug, `location.pathname==='/devices/demo-browser-device'&&document.querySelector('#device-enrollment [data-enrollment-state]')?.textContent==='completed'&&!document.querySelector('#invite-uri')&&!document.querySelector('#device-enrollment img.qr')`)
 	chromeDo(t, debug, `(()=>{window.demoSnapshotRegressed=false;window.demoSnapshotStart={path:location.pathname,policyForm:!!document.querySelector('#device-policy-form')};window.demoSnapshotObserver=new MutationObserver(()=>{if(!document.querySelector('#device-policy-form')||document.querySelector('#invite-uri'))demoSnapshotRegressed=true});demoSnapshotObserver.observe(document.querySelector('#app'),{childList:true,subtree:true});return true})()`)
 	releaseDelayed()
-	waitChromeEvaluation(t, debug, `!document.querySelector('#notice').hidden&&document.querySelector('#notice').textContent.includes('Accepted locally')`)
+	waitChromeEvaluation(t, debug, `!document.querySelector('#notice').hidden&&document.querySelector('#notice').textContent.includes('Service and default access policy saved.')`)
 	if chromeDo(t, debug, `(()=>{demoSnapshotObserver.disconnect();return !demoSnapshotRegressed&&!!document.querySelector('#device-policy-form')&&!document.querySelector('#invite-uri')})()`) != true {
 		t.Fatal("late HTTP snapshot overwrote the accepted live completion or revived delivery", chromeDo(t, debug, `({start:demoSnapshotStart,path:location.pathname,policyForm:!!document.querySelector('#device-policy-form'),invite:!!document.querySelector('#invite-uri'),regressed:demoSnapshotRegressed})`))
 	}
@@ -534,6 +566,14 @@ func TestWebChromeInvitationDeviceDetailAndSignedReports(t *testing.T) {
 	if chromeDo(t, debug, `!!document.querySelector('a[data-nav][href="/devices/demo-browser-device"]')&&!document.querySelector('#device-enrollment a[download]')`) != true {
 		t.Fatal("completed delivery view did not lead to the same device without a capability")
 	}
+	if chromeDo(t, debug, `(async()=>{
+		const response=await fetch('/api/control/ui/invites/'+location.pathname.split('/').at(-1)),value=await response.json();
+		const card=document.querySelector('#device-enrollment'),header=card.querySelector('.sectionhead'),policies=card.querySelectorAll('.invitation-policies li');
+		return value.state==='completed'&&!value.invite&&!value.qr_available&&!('qr_png' in value)&&
+			header.getBoundingClientRect().height>=44&&policies.length===1&&!!card.querySelector('.invitation-actions button');
+	})()`) != true {
+		t.Fatal("completed delivery did not preserve compact policy and action layout without delivery bytes")
+	}
 	chromeDo(t, debug, `(()=>{document.querySelector('a[data-nav][href="/devices/demo-browser-device"]').click();return true})()`)
 	view, err := server.deviceEnvelope("demo-browser-device")
 	if err != nil || len(testDeviceExecution(view.View).Routes) != 1 {
@@ -545,7 +585,7 @@ func TestWebChromeInvitationDeviceDetailAndSignedReports(t *testing.T) {
 	report.Components = []ComponentReadback{{ComponentID: "agent", Platform: "linux-amd64", Version: "demo-agent", ArtifactDigest: "sha256:" + strings.Repeat("a", 64)}, {ComponentID: "sing-box", Platform: "linux-amd64", Version: "demo-dataplane", ArtifactDigest: "sha256:" + strings.Repeat("b", 64)}}
 	// These signed samples test the UI mapping, not a live request to the example targets.
 	for index, target := range []string{"https://demo-service.example/no-duration", "https://demo-service.example/zero-duration"} {
-		observation := Observation{Level: "service", ServiceID: route.ServiceID, CandidateID: route.ID, Target: target, Action: "https_request", SpecDigest: route.SpecDigest, NetworkGeneration: report.NetworkGeneration, Result: "unknown", ObservedAt: report.ReportedAt, ValidUntil: report.ReportedAt + 60000}
+		observation := Observation{Level: "service", ServiceID: route.ServiceID, CandidateID: route.ID, Target: target, Action: "https_request", SpecDigest: route.SpecDigest, NetworkGeneration: report.NetworkGeneration, Result: "unknown", ObservedAt: report.ReportedAt, ValidUntil: report.ReportedAt + (30 * time.Second).Milliseconds()}
 		if index == 1 {
 			observation.Result, observation.DurationMS = "available", &zero
 		}
@@ -599,20 +639,19 @@ func TestWebChromeInvitationDeviceDetailAndSignedReports(t *testing.T) {
 	server.Runtime.Reports = reopenedReports
 	assertChromeLivePaths(t, debug)
 	report = assertChromeEvidenceExpiry(t, debug, report, sendReport)
-	for _, sample := range []struct {
-		value *[]PolicyChoice
-		label string
-	}{{new([]PolicyChoice{{ServiceID: route.ServiceID, PolicyID: route.PolicyID}}), "Demo browser policy"}, {new([]PolicyChoice{{ServiceID: route.ServiceID}}), "Waiting for selection"}, {nil, "not reported"}} {
-		report.ReportSequence++
-		report.PolicyChoices = sample.value
-		sendReport(report)
-		chromeDo(t, debug, `(()=>{history.pushState({},'','/routing?service=demo-service&device=demo-browser-device');dispatchEvent(new PopStateEvent('popstate'));return true})()`)
-		label, _ := json.Marshal(sample.label)
-		waitChromeEvaluation(t, debug, `document.querySelector('[data-routing-preference]')?.textContent.includes(`+string(label)+`)`)
-		if chromeDo(t, debug, `document.querySelector('.paths-current').textContent.includes('Current selection confirmed')`) != (sample.value != nil) {
-			t.Fatal("historical or missing choices fabricated a current policy")
-		}
+	selected := report
+	report.ReportSequence++
+	report.PolicyID, report.Selections, report.Observations = "", []ReportSelection{}, []Observation{}
+	sendReport(report)
+	chromeDo(t, debug, `(()=>{history.pushState({},'','/routing?service=demo-service&device=demo-browser-device');dispatchEvent(new PopStateEvent('popstate'));return true})()`)
+	waitChromeEvaluation(t, debug, `document.querySelector('[data-routing-preference]')?.textContent==='Waiting for selection'`)
+	if chromeDo(t, debug, `document.querySelector('.paths-current').textContent.includes('Current selection confirmed')`) == true {
+		t.Fatal("an absent PolicyID fabricated a current selection")
 	}
+	report.ReportSequence++
+	report.PolicyID, report.Selections, report.Observations = selected.PolicyID, selected.Selections, selected.Observations
+	sendReport(report)
+	waitChromeEvaluation(t, debug, `document.querySelector('[data-routing-preference]')?.textContent==='Demo browser policy'&&document.querySelector('.paths-current')?.textContent.includes('Current selection confirmed')`)
 
 	chromeDo(t, debug, `(()=>{history.pushState({},'','/devices/demo-browser-device');dispatchEvent(new PopStateEvent('popstate'));return true})()`)
 	chromeDo(t, debug, `(()=>{const f=document.querySelector('#expected-component-form');f.requestSubmit();return true})()`)

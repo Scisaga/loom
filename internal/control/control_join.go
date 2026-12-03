@@ -6,11 +6,14 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"loom/protocol"
 )
 
 // The signing reference reuses the already proven device key. Existing key
@@ -44,7 +47,7 @@ func InstallMemberSigningKey(config NodeConfig, key ed25519.PrivateKey) error {
 // CollectMemberMaterials follows original signed tips and their dependencies.
 // The callback uses an authenticated current member channel; no export snapshot
 // or imported projection becomes an authority.
-func CollectMemberMaterials(ctx context.Context, proof ControlProof, fetch func(context.Context, string) ([]byte, error)) ([]Material, error) {
+func CollectMemberMaterials(ctx context.Context, proof ControlProof, fetch func(context.Context, string) ([]byte, error), ranges ...InternetRangeCommitOriginal) ([]Material, error) {
 	genesisID, err := MaterialID(proof.Genesis)
 	if err != nil {
 		return nil, err
@@ -61,6 +64,24 @@ func CollectMemberMaterials(ctx context.Context, proof ControlProof, fetch func(
 		return nil, err
 	}
 	queue := []string{}
+	derived := map[string]bool{}
+	for _, original := range ranges {
+		if err := original.Validate(); err != nil {
+			return nil, err
+		}
+		proposal := original.Certificate.Proposal
+		digest, _ := proposal.Digest()
+		for i, edit := range original.Submission.Value.Edits.Services {
+			queue = append(queue, proposal.Services[i].ReviewedMaterialIDs...)
+			if edit.Metadata != nil || edit.Definition == nil {
+				id, err := rangeServiceRevision(digest, edit.ServiceID)
+				if err != nil {
+					return nil, err
+				}
+				derived[id] = true
+			}
+		}
+	}
 	for i, prefix := range frontier {
 		if ValidateDigest(prefix.KeyID) != nil || ValidateDigest(prefix.TipMaterialID) != nil || i > 0 && frontier[i-1].KeyID >= prefix.KeyID {
 			return nil, errors.New("member source has a noncanonical frontier")
@@ -115,7 +136,7 @@ func CollectMemberMaterials(ctx context.Context, proof ControlProof, fetch func(
 		}
 		id := queue[len(queue)-1]
 		queue = queue[:len(queue)-1]
-		if _, found := known[id]; found {
+		if _, found := known[id]; found || derived[id] {
 			continue
 		}
 		if ValidateDigest(id) != nil {
@@ -158,7 +179,7 @@ func CollectMemberMaterials(ctx context.Context, proof ControlProof, fetch func(
 	for _, id := range ids {
 		materials = append(materials, known[id])
 	}
-	graph, err := newMaterialGraph(proof.Genesis, proof.Successors, materials)
+	graph, _, err := memberOriginalGraph(proof, materials, ranges)
 	if err != nil {
 		return nil, err
 	}
@@ -168,4 +189,80 @@ func CollectMemberMaterials(ctx context.Context, proof ControlProof, fetch func(
 		}
 	}
 	return materials, nil
+}
+
+// CollectMemberRanges retrieves original votes and reviewed edit contents from
+// the same authenticated member source. A newer roster needs a fresh View if
+// the previously signed range prefix does not yet reach its seal.
+func CollectMemberRanges(ctx context.Context, view DeviceViewEnvelope, proof ControlProof, fetch func(context.Context, string) ([]byte, error)) ([]InternetRangeCommitOriginal, error) {
+	var confirmed []InternetRangeCommitOriginal
+	var certificates []InternetRangeCertificate
+	if view.RangeProof != nil {
+		for _, expected := range *view.RangeProof {
+			body, err := fetch(ctx, fmt.Sprintf("/ranges/%d", expected.Proposal.Position.Sequence))
+			if err != nil {
+				return nil, err
+			}
+			var original InternetRangeCommitOriginal
+			if err := DecodeCanonical(body, &original, ContractDecodeLimits{MaxBytes: maxControlInputBytes, MaxDepth: 128, MaxItems: 1 << 20}); err != nil {
+				return nil, err
+			}
+			digest, _ := original.Certificate.Proposal.Digest()
+			want, _ := expected.Proposal.Digest()
+			if digest != want {
+				return nil, errors.New("member range original differs from the signed device View")
+			}
+			confirmed = append(confirmed, original)
+			certificates = append(certificates, original.Certificate)
+		}
+	}
+	if _, _, err := verifyInternetRangeHistory(proof, certificates); err != nil {
+		return nil, err
+	}
+	return confirmed, nil
+}
+
+func ProjectMemberOriginals(proof ControlProof, materials []Material, ranges []InternetRangeCommitOriginal) (Projection, error) {
+	graph, state, err := memberOriginalGraph(proof, materials, ranges)
+	if err != nil {
+		return Projection{}, err
+	}
+	return state.project(graph.project()), nil
+}
+
+func memberOriginalGraph(proof ControlProof, materials []Material, ranges []InternetRangeCommitOriginal) (*materialGraph, confirmedInternetRanges, error) {
+	state := initialConfirmedInternetRanges()
+	graph, err := newMaterialGraph(proof.Genesis, proof.Successors, materials)
+	if err != nil {
+		return nil, state, err
+	}
+	candidates := make([]InternetRangeCertificate, 0, len(ranges))
+	for _, original := range ranges {
+		candidates = append(candidates, original.Certificate)
+	}
+	if _, _, err := verifyInternetRangeHistory(proof, candidates); err != nil {
+		return nil, state, err
+	}
+	requests := map[string]bool{}
+	for _, original := range ranges {
+		proposal := original.Certificate.Proposal
+		if original.Validate() != nil || requests[proposal.RequestID] {
+			return nil, state, errors.New("member range original has invalid or repeated edits")
+		}
+		requests[proposal.RequestID] = true
+		value := original.Submission.Value
+		needed := rangeSourceDigests(value)
+		if len(original.Submission.Sources) != len(needed) {
+			return nil, state, errors.New("member range original lacks its exact preset inputs")
+		}
+		compile := func(definition InternetRangeDefinition) (protocol.InternetRangeManifest, error) {
+			return compileInternetRange(definition, func(source InternetRangeSource) ([]byte, error) {
+				return decodeInternetRangeSource(source.Digest, original.Submission.Sources[source.Digest])
+			})
+		}
+		if err := applyInternetRangeOriginal(graph, &state, original.Certificate, value, compile); err != nil {
+			return nil, state, err
+		}
+	}
+	return graph, state, nil
 }

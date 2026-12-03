@@ -3,22 +3,35 @@ package linuxclient
 import (
 	"crypto/rand"
 	"encoding/json"
+	"flag"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
+	"strconv"
 	"testing"
 
 	"loom/internal/netx"
 )
 
+// The launcher can open PID 1's namespace descriptors before entering the
+// child user namespace, where procfs may no longer permit that read.
+var initialNamespaceFD = flag.Int("loom-initial-namespace-fd", 0, "first inherited host namespace descriptor (user, net, mnt)")
+
+func initialNamespaceInfo(kind string, offset int) (os.FileInfo, error) {
+	if *initialNamespaceFD == 0 {
+		return os.Stat("/proc/1/ns/" + kind)
+	}
+	return os.Stat("/proc/self/fd/" + strconv.Itoa(*initialNamespaceFD+offset))
+}
+
 // The user-approved exception generates an address only after proving the
 // fixture has no interface or route to a real network. It never edits the host.
 func isolatedPublicFixtureAddress(t *testing.T) netip.Addr {
 	t.Helper()
-	for _, kind := range []string{"user", "net"} {
+	for i, kind := range []string{"user", "net"} {
 		current, err := os.Stat("/proc/self/ns/" + kind)
-		initial, initialErr := os.Stat("/proc/1/ns/" + kind)
+		initial, initialErr := initialNamespaceInfo(kind, i)
 		if err != nil || initialErr != nil || os.SameFile(current, initial) {
 			t.Fatal("real Mixed transition requires separate user and network namespaces")
 		}

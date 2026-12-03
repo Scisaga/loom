@@ -13,23 +13,33 @@ import (
 	"time"
 
 	"loom/internal/control"
+	"loom/internal/deviceclient"
 )
+
+func localControlAdminClient(socket string, timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: nil, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("administrative redirect is forbidden") }}
+}
 
 func cmdControlExportDeviceView(args []string) error {
 	fs := flag.NewFlagSet("control export-device-view", flag.ContinueOnError)
 	socket := fs.String("admin-socket", "/var/lib/loom-control/admin.sock", "owner-only local control socket")
 	device := fs.String("device", "", "existing device ID")
 	output := fs.String("out", "", "new owner-only delivery file")
+	includeRanges := fs.Bool("include-ranges", true, "include the authenticated range manifests")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 || control.ValidateID(*device) != nil || !filepath.IsAbs(*output) || filepath.Clean(*output) != *output {
 		return errors.New("export-device-view requires -device and an absolute -out file")
 	}
-	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", *socket)
-	}}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("administrative redirect is forbidden") }}
-	response, err := client.Get("http://loom.local/api/control/devices/" + *device + "/view")
+	client := localControlAdminClient(*socket, 30*time.Second)
+	path := "http://loom.local/api/control/devices/" + *device + "/view"
+	if *includeRanges {
+		path += "?include_ranges=1"
+	}
+	response, err := client.Get(path)
 	if err != nil {
 		return err
 	}
@@ -37,13 +47,13 @@ func cmdControlExportDeviceView(args []string) error {
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("device configuration export rejected: %s", response.Status)
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, (8<<20)+1))
+	body, err := io.ReadAll(io.LimitReader(response.Body, control.DeviceRangeDeliveryMaxBytes+1))
 	if err != nil {
 		return err
 	}
 	defer clear(body)
-	var envelope control.DeviceViewEnvelope
-	if err = control.DecodeCanonical(body, &envelope, control.ContractDecodeLimits{MaxBytes: 8 << 20, MaxDepth: 128, MaxItems: 1 << 20}); err != nil {
+	envelope, _, err := deviceclient.ReadPolicySelectionReplacement(body)
+	if err != nil {
 		return err
 	}
 	if err = envelope.Validate(); err != nil {
@@ -64,7 +74,7 @@ func cmdControlExportDeviceView(args []string) error {
 	if err != nil {
 		return err
 	}
-	readback, err := readBoundedRegular(*output, 8<<20, true)
+	readback, err := readBoundedRegular(*output, control.DeviceRangeDeliveryMaxBytes, true)
 	defer clear(readback)
 	if err != nil {
 		return err

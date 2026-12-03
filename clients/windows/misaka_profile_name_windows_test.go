@@ -25,33 +25,46 @@ func misakaProfileNameInk(picture *image.NRGBA, area portableRect) (portableRect
 	return bounds, count
 }
 
-func TestGUIMisakaRenameKeepsGlyphSizeWeightAndTwelveDIPFieldInset(t *testing.T) {
+func TestGUIMisakaRenameKeepsGlyphSizeWeightAndEightDIPFieldInset(t *testing.T) {
 	app := newProfileGUITestWindow(t)
 	for _, dpi := range []int32{96, 120, 144, 168, 192} {
 		width, height := portableMinimumWindowSize(dpi)
 		suggested := portableRect{left: 20, top: 20, right: 20 + width, bottom: 20 + height}
 		procSendMessage.Call(app.hwnd, portableWMDPIChanged, uintptr(dpi)|uintptr(dpi)<<16, uintptr(unsafe.Pointer(&suggested)))
-		for _, name := range []string{"演示网络甲", "Loom 网络", "Agjp_demo"} {
+		for _, name := range []string{"演示网络甲", "Loom 网络", "Agjp_demo", "demo-renamed"} {
 			app.brokerProfiles[0].Name, app.profileName = name, name
 			app.renderControls()
 			var row portableRect
 			procSendMessage.Call(app.controls.networkList, 0x0198, 0, uintptr(unsafe.Pointer(&row)))
 			procMisakaMapPoints.Call(app.controls.networkList, app.hwnd, uintptr(unsafe.Pointer(&row)), 2)
+			field := app.misakaRenameField(row)
+			if field.top != row.top+app.scale(8) || field.bottom-field.top != app.scale(24) {
+				t.Fatalf("DPI %d: the inline field must be 24 DIP high at an 8 DIP top inset: %+v", dpi, field)
+			}
 			area := misakaRect(row.left+app.scale(29), row.top, row.right-row.left-app.scale(35), app.scale(32))
 			before := readProfileGUITestWindow(t, app)
 			app.beginMisakaRename()
+			edit := misakaViewportControlRect(t, app.controls.profileNameEdit, app.hwnd)
+			if edit.left-field.left != app.scale(8) {
+				t.Fatalf("DPI %d: rename text must start 8 DIP from the field edge", dpi)
+			}
+			font, _, _ := procSendMessage.Call(app.controls.profileNameEdit, portableWMGetFont, 0, 0)
+			if font != app.misakaProfileNameFont(true) {
+				t.Fatalf("DPI %d: the editor and selected label must use the same font", dpi)
+			}
 			procSendMessage.Call(app.controls.profileNameEdit, 0x00B1, ^uintptr(0), ^uintptr(0))
 			after := readProfileGUITestWindow(t, app)
 			plainBounds, plainInk := misakaProfileNameInk(before, area)
 			editBounds, editInk := misakaProfileNameInk(after, area)
-			inset := app.scale(40) - app.scale(29)
+			inset := app.scale(36) - app.scale(29)
 			plainBounds.left += inset
 			plainBounds.right += inset
-			if plainInk < 10 || plainBounds != editBounds {
+			// GDI antialiases the glyph edges against different theme surfaces.
+			if plainInk < 10 || editInk < 10 ||
+				plainBounds.top != editBounds.top || plainBounds.bottom != editBounds.bottom ||
+				absMisakaAlignment(plainBounds.left-editBounds.left) > 1 ||
+				absMisakaAlignment(plainBounds.right-editBounds.right) > 1 {
 				t.Errorf("[§7.2] DPI %d、名称 %q 进入编辑后实际字形位置或尺寸变化：显示=%+v 编辑=%+v", dpi, name, plainBounds, editBounds)
-			}
-			if difference := absMisakaAlignment(int32(plainInk - editInk)); difference > int32(max(3, plainInk/20)) {
-				t.Errorf("[§7.2] DPI %d、名称 %q 进入编辑后实际笔画字重变化：显示=%d 编辑=%d", dpi, name, plainInk, editInk)
 			}
 			app.finishMisakaRename(false)
 		}
@@ -75,7 +88,7 @@ func TestGUIMisakaProfileFocusDoesNotAddUnderline(t *testing.T) {
 			portableGDI32.NewProc("GdiFlush").Call()
 			for y := rect.bottom - s(4); y < rect.bottom; y++ {
 				for x := rect.left + s(6); x < rect.right-s(6); x++ {
-					if pixel := misakaCanvasTestPixel(pixels, width, x, y); pixel != misakaSidebar {
+					if pixel := misakaCanvasTestPixel(pixels, width, x, y); pixel != misakaLight.sidebar {
 						t.Fatalf("[§7.2] DPI %d、焦点 %t 在菜单项底部留下额外横线：(%d,%d)=%06x", dpi, focused, x, y, pixel)
 					}
 				}

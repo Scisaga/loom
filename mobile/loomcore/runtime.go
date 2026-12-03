@@ -14,15 +14,18 @@ import (
 )
 
 type runtimeApplication struct {
-	Schema             int                                    `json:"schema"`
-	PolicyID           string                                 `json:"policy_id,omitempty"`
-	ServiceID          string                                 `json:"service_id,omitempty"`
-	Selections         []runtimeSelection                     `json:"selections"`
-	BlockedScopes      []string                               `json:"blocked_scopes"`
-	Memory             map[string]clientmodel.SelectionMemory `json:"memory"`
-	LANPolicyIDs       map[string]string                      `json:"lan_policy_ids,omitempty"`
-	NativeObservations []clientmodel.Observation              `json:"native_observations"`
-	NativeFixedExit    bool                                   `json:"native_fixed_exit"`
+	Schema                    int                                    `json:"schema"`
+	PolicyID                  string                                 `json:"policy_id,omitempty"`
+	ServiceID                 string                                 `json:"service_id,omitempty"`
+	Selections                []runtimeSelection                     `json:"selections"`
+	BlockedScopes             []string                               `json:"blocked_scopes"`
+	Memory                    map[string]clientmodel.SelectionMemory `json:"memory"`
+	LANPolicyIDs              map[string]string                      `json:"lan_policy_ids,omitempty"`
+	ServicePolicyIDs          *map[string]string                     `json:"service_policy_ids,omitempty"`
+	EnabledInternetServiceIDs *[]string                              `json:"enabled_internet_service_ids,omitempty"`
+	BlockedPolicies           map[string]string                      `json:"blocked_policies"`
+	NativeObservations        []clientmodel.Observation              `json:"native_observations"`
+	NativeFixedExit           bool                                   `json:"native_fixed_exit"`
 }
 
 type runtimeSelection struct {
@@ -42,11 +45,22 @@ type runtimeSelection struct {
 	ForceCAS          bool                            `json:"force_cas"`
 }
 
-// EvaluateAndroidRoutes computes from the current protected identity. Graphs,
-// candidates, Policy and target scopes remain in Go instead of crossing the
-// host bridge as repeated per-Policy JSON. It performs no I/O or state writes.
-func EvaluateAndroidRoutes(stateBody, observationsBody, currentBody []byte,
-	generation string, nowMS int64, resourcesBody, linksBody, memoryBody []byte, monotonicMS int64, nativeBody, nativeEventsBody []byte) ([]byte, error) {
+// AndroidRouteInputs holds immutable, authenticated route inputs for one host operation.
+// Every decision supplies its own actual selection, observations and clocks.
+type AndroidRouteInputs struct {
+	preference    clientmodel.Preference
+	routes        []clientmodel.RouteCandidate
+	graphs        []clientmodel.PolicyGraph
+	scopes        []string
+	byScope       map[string][]clientmodel.RouteCandidate
+	graphsByScope map[string][]clientmodel.PolicyGraph
+	nativeSpec    string
+	serviceID     string
+	fixedExit     bool
+	targets       []string
+}
+
+func PrepareAndroidRoutes(stateBody []byte) (*AndroidRouteInputs, error) {
 	identity, err := decodeState(stateBody)
 	if err != nil {
 		return nil, err
@@ -55,30 +69,13 @@ func EvaluateAndroidRoutes(stateBody, observationsBody, currentBody []byte,
 		return nil, errors.New("no accepted Android authorization")
 	}
 	preference := androidPreference(identity)
-	selected := clientmodel.MeasurementPolicies(preference)
 	view := identity.LKG.View
+	selected := clientmodel.MeasurementPolicies(preference, view)
 	routes, graphs, err := clientadapter.AccessRoutingInputs(view, selected)
 	if err != nil {
 		return nil, err
 	}
-	state, current, err := decodeAndroidRoutingSamples(observationsBody, currentBody, resourcesBody, linksBody, memoryBody, generation)
-	if err != nil {
-		return nil, err
-	}
-	state.Preference, state.Graphs = preference, graphs
-	state.NativeExecutionSpec, err = clientadapter.NativeExecutionSpec(view, routes, graphs, preference.PolicyID)
-	if err != nil {
-		return nil, err
-	}
-	if len(nativeBody) > 0 {
-		if err := decodeStrictJSON(nativeBody, clientadapter.NativeObservationReadbackLimit, &state.NativeObservations); err != nil {
-			return nil, err
-		}
-	}
-	if len(nativeEventsBody) == 0 || !clientadapter.NativeBindingMatches(state.SelectionMemory[control.AccessSelectorScope], current[control.AccessSelectorScope], generation, state.NativeExecutionSpec) {
-		nativeEventsBody = []byte(`{"observations":[]}`)
-	}
-	state.NativeObservations, err = clientadapter.ConsumeNativeObservations(nativeEventsBody, state, routes, time.UnixMilli(nowMS))
+	spec, err := clientadapter.NativeExecutionSpec(view, routes, graphs, preference.PolicyID)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +92,64 @@ func EvaluateAndroidRoutes(stateBody, observationsBody, currentBody []byte,
 		}
 		break
 	}
-	return evaluateAndroidRouting(routes, state, current, clientmodel.SelectorScopes(view), targets, nowMS, monotonicMS)
+	return newAndroidRouteInputs(preference, routes, graphs, clientmodel.SelectorScopes(view), targets, spec)
+}
+
+func newAndroidRouteInputs(preference clientmodel.Preference, routes []clientmodel.RouteCandidate, graphs []clientmodel.PolicyGraph, scopes []string, targets map[string][]string, spec string) (*AndroidRouteInputs, error) {
+	scopes, byScope, err := clientadapter.Scopes(routes, scopes...)
+	if err != nil {
+		return nil, err
+	}
+	p := &AndroidRouteInputs{preference: preference, routes: routes, graphs: graphs, scopes: scopes, byScope: byScope,
+		graphsByScope: make(map[string][]clientmodel.PolicyGraph), nativeSpec: spec}
+	policyScopes := make(map[string]string)
+	primaryFound := false
+	for _, route := range routes {
+		policyScopes[route.PolicyID] = clientmodel.CandidateSelectorScope(route)
+		if !primaryFound && route.PolicyID == preference.PolicyID {
+			primaryFound = true
+			_, p.serviceID, _ = strings.Cut(route.Scope, ":")
+			p.fixedExit, p.targets = route.FixedExit, targets[route.Scope]
+		}
+	}
+	for _, graph := range graphs {
+		if scope, ok := policyScopes[graph.PolicyID]; ok {
+			p.graphsByScope[scope] = append(p.graphsByScope[scope], graph)
+		}
+	}
+	return p, nil
+}
+
+// EvaluateAndroidRoutes also serves single, full-view evaluations.
+func EvaluateAndroidRoutes(stateBody, observationsBody, currentBody []byte,
+	generation string, nowMS int64, resourcesBody, linksBody, memoryBody []byte, monotonicMS int64, nativeBody, nativeEventsBody []byte) ([]byte, error) {
+	p, err := PrepareAndroidRoutes(stateBody)
+	if err != nil {
+		return nil, err
+	}
+	return p.Evaluate("", observationsBody, currentBody, generation, nowMS, resourcesBody, linksBody, memoryBody, monotonicMS, nativeBody, nativeEventsBody)
+}
+
+func (p *AndroidRouteInputs) Evaluate(scope string, observationsBody, currentBody []byte, generation string, nowMS int64,
+	resourcesBody, linksBody, memoryBody []byte, monotonicMS int64, nativeBody, nativeEventsBody []byte) ([]byte, error) {
+	state, current, err := decodeAndroidRoutingSamples(observationsBody, currentBody, resourcesBody, linksBody, memoryBody, generation)
+	if err != nil {
+		return nil, err
+	}
+	state.Preference, state.NativeExecutionSpec = p.preference, p.nativeSpec
+	if len(nativeBody) > 0 {
+		if err := decodeStrictJSON(nativeBody, clientadapter.NativeObservationReadbackLimit, &state.NativeObservations); err != nil {
+			return nil, err
+		}
+	}
+	if len(nativeEventsBody) == 0 || !clientadapter.NativeBindingMatches(state.SelectionMemory[control.AccessSelectorScope], current[control.AccessSelectorScope], generation, state.NativeExecutionSpec) {
+		nativeEventsBody = []byte(`{"observations":[]}`)
+	}
+	state.NativeObservations, err = clientadapter.ConsumeNativeObservations(nativeEventsBody, state, p.routes, time.UnixMilli(nowMS))
+	if err != nil {
+		return nil, err
+	}
+	return p.evaluate(scope, state, current, nowMS, monotonicMS)
 }
 
 func decodeAndroidRoutingSamples(observationsBody, currentBody, resourcesBody, linksBody, memoryBody []byte, generation string) (clientadapter.State, map[string]clientmodel.Selection, error) {
@@ -138,12 +192,21 @@ func decodeAndroidRoutingSamples(observationsBody, currentBody, resourcesBody, l
 	return state, current, nil
 }
 
-func evaluateAndroidRouting(routes []clientmodel.RouteCandidate, state clientadapter.State, current map[string]clientmodel.Selection, explicitScopes []string, targetsByScope map[string][]string, nowMS, monotonicMS int64) ([]byte, error) {
+func (p *AndroidRouteInputs) evaluate(scope string, state clientadapter.State, current map[string]clientmodel.Selection, nowMS, monotonicMS int64) ([]byte, error) {
+	routes, graphs, explicitScopes := p.routes, p.graphs, p.scopes
+	if scope != "" {
+		var granted bool
+		routes, granted = p.byScope[scope]
+		if !granted {
+			return nil, errors.New("scope is outside the authenticated Android route inputs")
+		}
+		graphs, explicitScopes = p.graphsByScope[scope], []string{scope}
+	}
 	now := time.UnixMilli(nowMS)
 	if nowMS <= 0 || now.Year() > 9999 {
 		return nil, errors.New("invalid selection time")
 	}
-	routes, err := clientmodel.EstimateRoutePaths(routes, state.Graphs, state.ResourceObservations, state.LinkObservations, state.NetworkGeneration, now.UTC())
+	routes, err := clientmodel.EstimateRoutePaths(routes, graphs, state.ResourceObservations, state.LinkObservations, state.NetworkGeneration, now.UTC())
 	if err != nil {
 		return nil, err
 	}
@@ -151,21 +214,11 @@ func evaluateAndroidRouting(routes []clientmodel.RouteCandidate, state clientada
 	if err != nil {
 		return nil, err
 	}
-	application := runtimeApplication{Schema: 3, PolicyID: state.Preference.PolicyID, LANPolicyIDs: state.Preference.LANPolicyIDs, Selections: []runtimeSelection{}, BlockedScopes: []string{}, Memory: map[string]clientmodel.SelectionMemory{}, NativeObservations: state.NativeObservations}
-	for _, route := range routes {
-		if route.PolicyID == state.Preference.PolicyID {
-			application.NativeFixedExit = route.FixedExit
-			break
-		}
-	}
-	var selectedTargets []string
-	for _, route := range routes {
-		if route.PolicyID == state.Preference.PolicyID {
-			_, application.ServiceID, _ = strings.Cut(route.Scope, ":")
-			selectedTargets = targetsByScope[route.Scope]
-			break
-		}
-	}
+	application := runtimeApplication{Schema: 3, PolicyID: state.Preference.PolicyID, LANPolicyIDs: state.Preference.LANPolicyIDs,
+		ServicePolicyIDs: state.Preference.ServicePolicyIDs, EnabledInternetServiceIDs: state.Preference.EnabledInternetServiceIDs,
+		Selections: []runtimeSelection{}, BlockedScopes: []string{}, BlockedPolicies: map[string]string{},
+		Memory: map[string]clientmodel.SelectionMemory{}, NativeObservations: state.NativeObservations}
+	application.ServiceID, application.NativeFixedExit = p.serviceID, p.fixedExit
 	for _, scope := range scopes {
 		actual := current[scope]
 		actual.Scope = scope
@@ -175,13 +228,16 @@ func evaluateAndroidRouting(routes []clientmodel.RouteCandidate, state clientada
 		if actual.Targets == nil {
 			actual.Targets = map[string]string{}
 		}
-		scopeTargets := selectedTargets
+		scopeTargets := p.targets
 		if scope != control.AccessSelectorScope {
 			scopeTargets = nil
 		}
 		selection, nextMemory, err := clientmodel.ChooseWithNativeStability(byScope[scope], state.Observations, state.NativeObservations, state.ResourceObservations, state.LinkObservations, clientmodel.PolicyForSelector(state.Preference, scope), actual, state.SelectionMemory[scope], state.NetworkGeneration, now.UTC(), monotonicMS, clientmodel.DefaultPerformanceRule, scopeTargets...)
 		if errors.Is(err, clientmodel.ErrNoUsableCandidate) {
 			application.BlockedScopes = append(application.BlockedScopes, scope)
+			if strings.HasPrefix(scope, "internet:") {
+				application.BlockedPolicies[scope] = state.Preference.PolicyForScope(scope)
+			}
 			continue
 		}
 		if err != nil {
@@ -275,6 +331,22 @@ func ChooseAndroidPolicy(stateBody []byte, policyID string) ([]byte, error) {
 	return deviceclient.EncodeIdentityState(state)
 }
 
+func DisableAndroidInternetService(stateBody []byte, serviceID string) ([]byte, error) {
+	state, err := decodeState(stateBody)
+	if err != nil {
+		return nil, err
+	}
+	if state.LKG == nil || state.Preference == nil {
+		return nil, errors.New("no authenticated Android configuration")
+	}
+	next, err := clientmodel.DisableInternetService(*state.Preference, state.LKG.View, serviceID)
+	if err != nil {
+		return nil, err
+	}
+	state.Preference = &next
+	return deviceclient.EncodeIdentityState(state)
+}
+
 // ConfirmAndroidSelectionMemory is called only after complete native readback.
 // This disposable value is never committed to the protected identity record.
 func ConfirmAndroidSelectionMemory(memoryBody, selectionBody []byte, monotonicMS int64) ([]byte, error) {
@@ -311,7 +383,7 @@ func AndroidSelectedRoutes(stateBody []byte) ([]byte, error) {
 	if state.LKG == nil {
 		return nil, errors.New("no accepted Android authorization")
 	}
-	routes, err := clientadapter.AccessCandidates(state.LKG.View, clientmodel.MeasurementPolicies(androidPreference(state)))
+	routes, err := clientadapter.AccessCandidates(state.LKG.View, clientmodel.MeasurementPolicies(androidPreference(state), state.LKG.View))
 	if err != nil {
 		return nil, err
 	}

@@ -180,6 +180,9 @@ func enroll(ctx context.Context, store IdentityStore, resume bool) (control.Enro
 		return control.EnrollmentResponse{}, err
 	}
 	if response.DeviceView != nil {
+		if err := FetchInternetRangeContent(ctx, store, store.LKG(), *response.DeviceView); err != nil {
+			return control.EnrollmentResponse{}, err
+		}
 		if err := store.SaveLKG(*response.DeviceView); err != nil {
 			return control.EnrollmentResponse{}, err
 		}
@@ -390,7 +393,12 @@ func fetchConfiguration(ctx context.Context, store IdentityStore, wait bool, rou
 		return envelope, nil
 	})
 	if wait && err != nil && unchanged.Load() && ctx.Err() == nil {
-		return *previous, nil
+		value, err = *previous, nil
+	}
+	if err == nil {
+		if err = FetchInternetRangeContent(ctx, store, previous, value); err != nil {
+			err = errors.Join(ErrInternetRangeContentUnavailable, err)
+		}
 	}
 	return value, err
 }
@@ -412,6 +420,14 @@ func validateFetchedView(store IdentityStore, envelope control.DeviceViewEnvelop
 func Sync(ctx context.Context, store IdentityStore) (control.DeviceViewEnvelope, error) {
 	envelope, err := Fetch(ctx, store)
 	if err != nil {
+		if errors.Is(err, ErrInternetRangeContentUnavailable) {
+			if authority, available := store.(interface {
+				SaveRangeAuthority(control.DeviceViewEnvelope) (bool, error)
+			}); available {
+				_, persistErr := authority.SaveRangeAuthority(envelope)
+				err = errors.Join(err, persistErr)
+			}
+		}
 		return control.DeviceViewEnvelope{}, err
 	}
 	if err := store.SaveLKG(envelope); err != nil {

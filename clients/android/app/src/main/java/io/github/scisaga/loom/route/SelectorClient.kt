@@ -39,8 +39,22 @@ internal class SelectorCallScopes {
     @Synchronized fun confirmed(scope: String) { remaining.remove(scope); uncertain.remove(scope); requiredCAS.remove(scope) }
 }
 
+/** The immutable parameters of this exact prepared runtime configuration. */
+internal class SelectorConfig(val source: String) {
+    val secret: String
+
+    init {
+        val api = JSONObject(source).getJSONObject("experimental").getJSONObject("clash_api")
+        check(api.getString("external_controller") == "127.0.0.1:61800") { "移动 selector 控制端点不是固定回环地址" }
+        secret = api.getString("secret")
+        check(secret.isNotBlank() && secret.length <= 4096 && secret.all { it.code in 0x21..0x7e }) {
+            "移动 selector 控制口令无效"
+        }
+    }
+}
+
 internal class SelectorClient(
-    private val config: String,
+    private val config: SelectorConfig,
     private val exchange: suspend (String, String, String, ByteArray?, Int, Socket) -> LoopbackHttpResponse =
         { secret, method, path, body, maximum, socket ->
             cancellableLoopbackHttpRequest(LOOPBACK_HOST, LOOPBACK_PORT, secret, method, path, body, maximum, socket)
@@ -64,16 +78,6 @@ internal class SelectorClient(
         activeSocket?.close()
         resourceRequest?.cancel()
     }
-    private val root = JSONObject(config).getJSONObject("experimental").getJSONObject("clash_api")
-    private val controller = root.getString("external_controller").also {
-        check(it == "127.0.0.1:61800") { "移动 selector 控制端点不是固定回环地址" }
-    }
-    private val secret = root.getString("secret").also {
-        check(it.isNotBlank() && it.length <= MAX_SECRET && it.all { char -> char.code in 0x21..0x7e }) {
-            "移动 selector 控制口令无效"
-        }
-    }
-
     var readbackTargets: Map<String,Map<String,String>> = emptyMap()
         private set
 
@@ -85,11 +89,22 @@ internal class SelectorClient(
     var readbackChoices: Map<String,RouteChoices> = emptyMap()
         private set
 
-    suspend fun apply(targets: List<AppliedSelector>) {
-        if (targets.isEmpty()) { checkHealth(); return }
+    suspend fun apply(targets: List<AppliedSelector>, initial: Map<String, String> = emptyMap()): Map<String, String> {
+        if (targets.isEmpty()) { checkHealth(); return emptyMap() }
+        val confirmed = linkedMapOf<String, String>()
         planScopes(targets.map { it.selector })
         for (target in targets.sortedBy(AppliedSelector::selector)) {
-            val current = request("GET", target.selector)
+            // Reuse this call's initial GET only for an unchanged snapshot. Before
+            // preparing resources for a write, recheck the current native revision.
+            val prior = initial[target.selector]
+            val unchanged = prior == target.candidate && readbackTargets[target.selector] == target.targets &&
+                readbackPolicies[target.selector] == target.policyID && readbackChoices[target.selector] == target.choices
+            val reuseInitial = unchanged && !target.forceCAS && !scopes.requiresCAS(target.selector)
+            val current = if (reuseInitial) {
+                checkNotNull(prior)
+            } else {
+                request("GET", target.selector)
+            }
             val currentTargets = readbackTargets[target.selector].orEmpty()
             val currentPolicy = checkNotNull(readbackPolicies[target.selector])
             val currentChoices = checkNotNull(readbackChoices[target.selector])
@@ -118,11 +133,17 @@ internal class SelectorClient(
                 appliedRevision = checkNotNull(readbackRevisions[target.selector])
                 check(appliedRevision != revision) { "selector 没有返回新的快照标识" }
             }
-            check(request("GET",target.selector) == target.candidate && readbackTargets[target.selector] == target.targets &&
-                readbackPolicies[target.selector] == target.policyID && readbackChoices[target.selector] == target.choices && readbackRevisions[target.selector] == appliedRevision) {
-                "selector ${target.selector} 未读回完整选择"
+            val actual = request("GET", target.selector)
+            val matches = actual == target.candidate && readbackTargets[target.selector] == target.targets &&
+                readbackPolicies[target.selector] == target.policyID && readbackChoices[target.selector] == target.choices &&
+                readbackRevisions[target.selector] == appliedRevision
+            if (!matches) {
+                if (reuseInitial) throw SelectionSuperseded()
+                error("selector ${target.selector} 未读回完整选择")
             }
+            confirmed[target.selector] = actual
         }
+        return confirmed
     }
 
     private suspend fun prepareResources(target: AppliedSelector) {
@@ -132,7 +153,7 @@ internal class SelectorClient(
             .put("candidate_id", target.candidate).put("revision", "")
             .put("targets", JSONObject(target.targets)).put("choices", JSONObject(target.choices))
             .toString().encodeToByteArray()
-        val pending = Loomcore.newAndroidSelectionResourcesRequest(config, body)
+        val pending = Loomcore.newAndroidSelectionResourcesRequest(config.source, body)
         synchronized(socketLock) {
             if (cancelled) { pending.cancel(); throw SelectionSuperseded() }
             check(activeSocket == null && resourceRequest == null) { "selector 客户端不允许并发资源准备" }
@@ -202,7 +223,11 @@ internal class SelectorClient(
         }
         val policy = value.getString("policy_id")
         val routes = value.getJSONObject("choices").routeChoices()
-        check(if (selected == "reject") policy.isEmpty() && choices.isEmpty() && routes.isEmpty() else policy.isNotEmpty() && routes.keys == (choices.values + selected).toSet()) { "selector 连接上下文缺失" }
+        check(if (selected == "reject") {
+            (policy.isEmpty() || selector.startsWith("internet:")) && choices.isEmpty() && routes.isEmpty()
+        } else {
+            policy.isNotEmpty() && routes.keys == (choices.values + selected).toSet()
+        }) { "selector 连接上下文缺失" }
         readbackPolicies = readbackPolicies + (selector to policy)
         readbackChoices = readbackChoices + (selector to routes)
         readbackTargets = readbackTargets + (selector to choices)
@@ -223,7 +248,7 @@ internal class SelectorClient(
         }
         val response = try {
             exchange(
-                secret, method, path, body,
+                config.secret, method, path, body,
                 if (path == "/connections/") 8 * 1024 * 1024 else if (path == "/loom/tcp-observations") 64 * 1024 else SELECTOR_READBACK_LIMIT, socket,
             )
         } catch (error: Throwable) {
@@ -244,7 +269,6 @@ internal class SelectorClient(
     companion object {
         private const val LOOPBACK_HOST = "127.0.0.1"
         private const val LOOPBACK_PORT = 61800
-        private const val MAX_SECRET = 4 * 1024
     }
 }
 

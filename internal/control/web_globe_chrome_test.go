@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,6 +10,131 @@ import (
 	"testing"
 	"time"
 )
+
+func TestWebChromeGlobeDragDoesNotSelectTextOrChangePreview(t *testing.T) {
+	if os.Getenv("LOOM_WEB_CHROME_TEST") != "1" {
+		t.Skip("set LOOM_WEB_CHROME_TEST=1 for globe drag acceptance")
+	}
+	fixture, _, _, _, _, _ := enrollmentAuthorityFixture(t)
+	server := httptest.NewServer(fixture.AdminHandler())
+	defer server.Close()
+	debug := openCommandChrome(t, server.URL+"/")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := debug.call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 1600, "height": 1100, "deviceScaleFactor": 1, "mobile": false}, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitChromeEvaluation(t, debug, `document.querySelector('#app h1')&&document.querySelector('#connection').title.includes('local writes available')`)
+	chromeDo(t, debug, `(async()=>{
+	 const {topologyHTML,bindTopology,disposeTopology,topologyConnections}=await import('/assets/topology.js');
+	 const app=document.querySelector('#app');disposeTopology(app);
+	 const coordinates=[[114,22],[113,23],[120,30],[139,36],[13,53],[-122,37]];
+	 const nodes=coordinates.map(([longitude,latitude],i)=>({ID:'demo-node-'+i,Name:'Demo node '+i,Runtime:'running',Geography:{status:'estimated',longitude,latitude}}));
+	 const links=nodes.flatMap((from,i)=>nodes.slice(i+1).map(to=>({ID:from.ID+'-'+to.ID,From:from.ID,To:to.ID,Transport:'wireguard',Kind:'tunnel',State:'available'})));
+	 app.className='network-page';app.innerHTML='<div id="demo-globe" style="max-width:786px">'+topologyHTML({Nodes:nodes,Connections:topologyConnections(links)})+'</div>';
+	 bindTopology(document.querySelector('#demo-globe'));await document.fonts.ready;
+	 await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	 window.demoDragScene=app.querySelector('.globe-scene');window.demoDragSVG=app.querySelector('svg');
+	 window.demoDragOriginalNodes=[...demoDragSVG.querySelectorAll('.topology-node')];
+	 window.demoDragOriginalEdges=[...demoDragSVG.querySelectorAll('.edge-hit')];
+	 window.demoDragPreviewChanges=0;window.demoDragClicks=0;
+	 demoDragScene.addEventListener('click',()=>demoDragClicks++);
+	 window.demoDragObserver=new MutationObserver(records=>{
+	  for(const record of records)if(record.type==='attributes'&&record.attributeName==='class'&&demoDragScene.classList.contains('is-dragging')&&record.target.matches('.topology-node,.topology-edge'))demoDragPreviewChanges++;
+	 });demoDragObserver.observe(demoDragSVG,{subtree:true,attributes:true,attributeFilter:['class']});
+	 scrollTo(0,0);return true;
+	})()`)
+	input := func(kind string, x, y float64, pressed bool) {
+		t.Helper()
+		values := map[string]any{"type": kind, "x": x, "y": y}
+		if pressed {
+			values["buttons"] = 1
+			values["button"] = "left"
+		}
+		if kind != "mouseMoved" {
+			values["button"], values["clickCount"] = "left", 1
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := debug.call(ctx, "Input.dispatchMouseEvent", values, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	point := chromeDo(t, debug, `(()=>{const r=demoDragScene.querySelector('.globe-count').getBoundingClientRect();return {x:r.left+5,y:r.top+r.height/2}})()`).(map[string]any)
+	x, y := point["x"].(float64), point["y"].(float64)
+	input("mouseMoved", x, y, false)
+	input("mousePressed", x, y, true)
+	yaws := make(map[string]bool)
+	for step := 1; step <= 24; step++ {
+		input("mouseMoved", x+float64(step)*22, y+float64(step)*14, true)
+		frame := chromeDo(t, debug, `new Promise(resolve=>requestAnimationFrame(()=>resolve({yaw:demoDragScene.dataset.yaw,dragging:demoDragScene.classList.contains('is-dragging')})))`).(map[string]any)
+		yaws[frame["yaw"].(string)] = true
+		if frame["dragging"] != true {
+			t.Fatalf("pointer capture ended before the mouse was released at step %d: %#v", step, frame)
+		}
+	}
+	input("mouseReleased", x+528, y+336, false)
+	result := chromeDo(t, debug, `(async()=>{await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));return {
+	 selection:getSelection().toString(),previewChanges:demoDragPreviewChanges,clicks:demoDragClicks,
+	 yaw:demoDragScene.dataset.yaw,dragging:demoDragScene.classList.contains('is-dragging'),
+	 identities:demoDragOriginalNodes.every(n=>n.isConnected)&&demoDragOriginalEdges.every(n=>n.isConnected),
+	 locked:document.querySelector('#demo-globe').dataset.locked||''
+	}})()`).(map[string]any)
+	if result["selection"] != "" || result["previewChanges"] != float64(0) || result["clicks"] != float64(0) || result["locked"] != "" || result["dragging"] != false || result["identities"] != true || len(yaws) < 2 {
+		t.Errorf("drag selected text, changed hover preview, activated a node or replaced geometry: %#v", result)
+	}
+	// A plain click must still select a node after pointer capture is released.
+	point = chromeDo(t, debug, `(()=>{for(const node of demoDragSVG.querySelectorAll('.topology-node')){const r=node.querySelector('.node-hit').getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;if(document.elementFromPoint(x,y)?.closest('.topology-node')===node)return {x,y,id:node.dataset.node}}return {error:'No hittable node'}})()`).(map[string]any)
+	if point["error"] != nil {
+		t.Fatal(point)
+	}
+	x, y = point["x"].(float64), point["y"].(float64)
+	input("mouseMoved", x, y, false)
+	input("mousePressed", x, y, true)
+	input("mouseReleased", x, y, false)
+	if chromeDo(t, debug, fmt.Sprintf(`document.querySelector('#demo-globe').dataset.locked===%q`, point["id"])) != true {
+		t.Fatal("a normal node click stopped working after drag")
+	}
+	chromeDo(t, debug, `demoDragObserver.disconnect();true`)
+	// Touch starts with implicit capture on the node; transferring capture to the
+	// scene must keep rotating, and cancellation must leave the toolbar usable.
+	touchContext, stopTouch := context.WithTimeout(context.Background(), 5*time.Second)
+	err := debug.call(touchContext, "Emulation.setTouchEmulationEnabled", map[string]any{"enabled": true, "maxTouchPoints": 2}, nil)
+	stopTouch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	chromeDo(t, debug, `demoDragSVG.querySelector('.topology-node').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));true`)
+	touch := func(kind string, x, y float64) {
+		t.Helper()
+		points := []map[string]any{}
+		if kind != "touchCancel" {
+			points = append(points, map[string]any{"x": x, "y": y, "id": 1})
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := debug.call(ctx, "Input.dispatchTouchEvent", map[string]any{"type": kind, "touchPoints": points}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	touch("touchStart", x, y)
+	for step := 1; step <= 3; step++ {
+		touch("touchMove", x+float64(step)*24, y)
+		if chromeDo(t, debug, `new Promise(resolve=>requestAnimationFrame(()=>resolve(demoDragScene.classList.contains('is-dragging'))))`) != true {
+			t.Fatal("transferring touch capture from a node interrupted rotation")
+		}
+	}
+	touch("touchCancel", x+72, y)
+	if chromeDo(t, debug, `!demoDragScene.classList.contains('is-dragging')&&!document.querySelector('#demo-globe').dataset.locked`) != true {
+		t.Fatal("touch cancellation left the scene dragging or selected a node")
+	}
+	point = chromeDo(t, debug, `(()=>{const r=demoDragScene.querySelector('[data-globe-camera=reset]').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()`).(map[string]any)
+	x, y = point["x"].(float64), point["y"].(float64)
+	input("mouseMoved", x, y, false)
+	input("mousePressed", x, y, true)
+	input("mouseReleased", x, y, false)
+	waitChromeEvaluation(t, debug, `demoDragScene.dataset.yaw==='-1.80000'&&demoDragScene.dataset.pitch==='0.32000'`)
+}
 
 func TestWebChromeGlobeUsesFormalGeographyAndKeepsBothPageCameras(t *testing.T) {
 	if os.Getenv("LOOM_WEB_CHROME_TEST") != "1" {

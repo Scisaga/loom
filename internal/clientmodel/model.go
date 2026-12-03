@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -82,12 +83,19 @@ type Observation struct {
 }
 
 type Preference struct {
-	Schema       int               `json:"schema"`
-	PolicyID     string            `json:"policy_id,omitempty"`
-	LANPolicyIDs map[string]string `json:"lan_policy_ids,omitempty"`
+	Schema                    int                `json:"schema"`
+	PolicyID                  string             `json:"policy_id,omitempty"`
+	LANPolicyIDs              map[string]string  `json:"lan_policy_ids,omitempty"`
+	ServicePolicyIDs          *map[string]string `json:"service_policy_ids,omitempty"`
+	EnabledInternetServiceIDs *[]string          `json:"enabled_internet_service_ids,omitempty"`
 }
 
 func (preference Preference) Equal(other Preference) bool {
+	if preference.HasScopedChoices() || other.HasScopedChoices() {
+		return preference.Schema == other.Schema && preference.HasScopedChoices() && other.HasScopedChoices() &&
+			maps.Equal(*preference.ServicePolicyIDs, *other.ServicePolicyIDs) &&
+			slices.Equal(*preference.EnabledInternetServiceIDs, *other.EnabledInternetServiceIDs)
+	}
 	return preference.Schema == other.Schema && preference.PolicyID == other.PolicyID && maps.Equal(preference.LANPolicyIDs, other.LANPolicyIDs)
 }
 
@@ -173,6 +181,9 @@ func (preference Preference) Validate() error {
 	if preference.Schema != 3 {
 		return errors.New("preference schema is invalid")
 	}
+	if preference.ServicePolicyIDs != nil || preference.EnabledInternetServiceIDs != nil {
+		return preference.validateScopedChoices()
+	}
 	if preference.PolicyID != "" && control.ValidateID(preference.PolicyID) != nil {
 		return errors.New("invalid Internet Policy choice")
 	}
@@ -188,19 +199,33 @@ func (preference Preference) Validate() error {
 }
 func (preference Preference) Clone() Preference {
 	preference.LANPolicyIDs = maps.Clone(preference.LANPolicyIDs)
+	if preference.ServicePolicyIDs != nil {
+		preference.ServicePolicyIDs = new(maps.Clone(*preference.ServicePolicyIDs))
+	}
+	if preference.EnabledInternetServiceIDs != nil {
+		preference.EnabledInternetServiceIDs = new(slices.Clone(*preference.EnabledInternetServiceIDs))
+	}
 	return preference
 }
 func ValidSelectorScope(scope string) bool {
-	return scope == control.AccessSelectorScope || strings.HasPrefix(scope, "local_network:") && control.ValidateID(strings.TrimPrefix(scope, "local_network:")) == nil
+	kind, service, scoped := strings.Cut(scope, ":")
+	return scope == control.AccessSelectorScope || scoped && (kind == "local_network" || kind == "internet") && control.ValidateID(service) == nil
 }
 func (preference Preference) PolicyForScope(scope string) string {
+	if preference.HasScopedChoices() {
+		kind, service, scoped := strings.Cut(scope, ":")
+		if scoped && (kind == "local_network" || kind == "internet" && preference.InternetServiceEnabled(service)) {
+			return (*preference.ServicePolicyIDs)[service]
+		}
+		return ""
+	}
 	if scope == control.AccessSelectorScope {
 		return preference.PolicyID
 	}
 	return preference.LANPolicyIDs[strings.TrimPrefix(scope, "local_network:")]
 }
 func CandidateSelectorScope(candidate RouteCandidate) string {
-	if strings.HasPrefix(candidate.Scope, "local_network:") {
+	if strings.HasPrefix(candidate.Scope, "local_network:") || strings.HasPrefix(candidate.Scope, "internet:") {
 		return candidate.Scope
 	}
 	return control.AccessSelectorScope

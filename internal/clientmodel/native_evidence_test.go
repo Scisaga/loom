@@ -101,7 +101,7 @@ func TestNativeTCPSameStartSameOutcomeRetainsOneRealSample(t *testing.T) {
 		if err != nil || got.Targets["tcp://demo-c.example:443"] != routes[1].ID {
 			t.Fatal("same-start successes were changed into conflicting evidence", got, err)
 		}
-		evaluation, err := evaluateNativeRouting(routes, nil, samples, resources, nil, pref, current.CandidateID, "demo-local", at.Add(time.Second), nil)
+		evaluation, err := evaluateNativeRouting(routes, nil, samples, resources, nil, pref, current.CandidateID, "demo-local", at.Add(time.Second), nil, DefaultPerformanceRule)
 		fact := evaluation.native[routes[1].ID]["tcp://demo-c.example:443"]
 		completed, _ := time.Parse(time.RFC3339Nano, early.ObservedAt)
 		deadline, _ := time.Parse(time.RFC3339Nano, early.ValidUntil)

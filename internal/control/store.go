@@ -117,13 +117,14 @@ type Submission struct {
 	Projection Projection
 }
 type Authority struct {
-	root         string
-	mu           sync.RWMutex
-	genesis      Material
-	materials    []Material
-	certificates []ControlCertificate
-	blocked      error
-	projection   Projection
+	root           string
+	mu             sync.RWMutex
+	genesis        Material
+	materials      []Material
+	certificates   []ControlCertificate
+	blocked        error
+	projection     Projection
+	internetRanges confirmedInternetRanges
 	// Bounded, disposable successful causal validation of these exact inputs.
 	projectionGraph *materialGraph
 	// Decoded immutable originals, bounded by the last successful disk read.
@@ -157,21 +158,21 @@ func OpenAuthority(root string) (*Authority, error) {
 
 // Initialization is explicit and never overwrites a partial or historical store.
 func InitializeAuthority(root string, config NodeConfig, genesis Material) (*Authority, error) {
-	return initializeAuthority(root, config, ControlProof{Genesis: genesis, Successors: []ControlCertificate{}}, nil)
+	return initializeAuthority(root, config, ControlProof{Genesis: genesis, Successors: []ControlCertificate{}}, nil, nil)
 }
 
 // InitializeMemberAuthority uses exactly the existing signed objects. Original
 // claim facts and the entire verified member chain are required before signing.
-func InitializeMemberAuthority(root string, config NodeConfig, proof ControlProof, materials []Material) (*Authority, error) {
+func InitializeMemberAuthority(root string, config NodeConfig, proof ControlProof, materials []Material, ranges ...InternetRangeCommitOriginal) (*Authority, error) {
 	if len(proof.Successors) == 0 {
 		return nil, errors.New("member join requires its original majority certificate")
 	}
 	// Membership is already established by the original majority certificate.
 	// TLS material is prepared afterward and gates only its network listeners.
-	return initializeAuthority(root, config, proof, materials)
+	return initializeAuthority(root, config, proof, materials, ranges)
 }
 
-func initializeAuthority(root string, config NodeConfig, proof ControlProof, materials []Material) (*Authority, error) {
+func initializeAuthority(root string, config NodeConfig, proof ControlProof, materials []Material, ranges []InternetRangeCommitOriginal) (*Authority, error) {
 	genesis := proof.Genesis
 	if !absoluteControlPath(root) || config.Validate() != nil {
 		return nil, errors.New("explicit initialization requires an absolute root and valid identity")
@@ -179,18 +180,15 @@ func initializeAuthority(root string, config NodeConfig, proof ControlProof, mat
 	if _, err := VerifyControlProof(proof, config.NetworkID, config.GenesisID); err != nil {
 		return nil, err
 	}
-	projection, err := Project(genesis, proof.Successors, materials)
+	graph, rangeState, err := memberOriginalGraph(proof, materials, ranges)
 	if err != nil {
 		return nil, err
 	}
+	projection := rangeState.project(graph.project())
 	if _, err := activeLocalMember(config, projection.Config); err != nil {
 		return nil, err
 	}
-	prepared := &Authority{genesis: genesis, certificates: proof.Successors, materials: materials, projection: projection}
-	graph, err := newMaterialGraph(genesis, proof.Successors, materials)
-	if err != nil {
-		return nil, err
-	}
+	prepared := &Authority{projection: projection}
 	for _, material := range materials {
 		id, err := MaterialID(material)
 		if err != nil {
@@ -201,7 +199,7 @@ func initializeAuthority(root string, config NodeConfig, proof ControlProof, mat
 		}
 	}
 	for _, cert := range proof.Successors {
-		if err := prepared.verifyMemberProposalMaterials(cert.Config, true, time.Time{}); err != nil {
+		if err := prepared.verifyMemberProposalInGraph(graph, cert.Config, true, time.Time{}); err != nil {
 			return nil, err
 		}
 	}
@@ -266,6 +264,27 @@ func initializeAuthority(root string, config NodeConfig, proof ControlProof, mat
 			if err = putControlBytes(filepath.Join(dir, strings.TrimPrefix(endpointByteDigest(body), "sha256:")+".json"), body); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if len(ranges) > 0 {
+		dir, err := protectedMemberDirectory(root, "internet-ranges", "confirmed")
+		if err != nil {
+			return nil, err
+		}
+		for _, original := range ranges {
+			if err := stageInternetRangeValue(root, original.Submission); err != nil {
+				return nil, err
+			}
+			body, err := CanonicalEncode(original.Certificate)
+			if err != nil {
+				return nil, err
+			}
+			if err := putControlBytes(filepath.Join(dir, rangeCertificateName(original.Certificate.Proposal.Position.Sequence)), body); err != nil {
+				return nil, err
+			}
+		}
+		if err := confirmRangeBlobs(root, rangeState); err != nil {
+			return nil, err
 		}
 	}
 	if err := initializeObservationDB(filepath.Join(root, "observations.db")); err != nil {
@@ -366,25 +385,34 @@ func (a *Authority) reloadLocked() (retErr error) {
 	}
 	// All protected originals were read and canonically checked above. Reuse
 	// only the existing pure projection of exactly these verified inputs.
-	if a.blocked == nil && reflect.DeepEqual(genesis, a.genesis) && reflect.DeepEqual(materials, a.materials) && reflect.DeepEqual(certificates, a.certificates) {
+	positions, prefixVerified, err := a.rangeHistoryOnDisk()
+	if err != nil {
+		return err
+	}
+	sameOrdinary := reflect.DeepEqual(genesis, a.genesis) && reflect.DeepEqual(materials, a.materials) && reflect.DeepEqual(certificates, a.certificates)
+	if prefixVerified && positions == len(a.internetRanges.proof) && sameOrdinary {
 		if err := syncControlDirectory(filepath.Join(a.root, "materials")); err != nil {
 			return err
 		}
 		a.decodedMaterials = decoded
 		return nil
 	}
-	graph, err := newMaterialGraph(genesis, certificates, materials)
+	graph, ranges, err := a.replayRangeHistory(genesis, certificates, materials, positions, prefixVerified)
 	if err != nil {
 		return err
 	}
 	graph.reuseValidated(a.projectionGraph)
-	projection := graph.project()
+	projection := ranges.project(graph.project())
 	if err := syncControlDirectory(filepath.Join(a.root, "materials")); err != nil {
 		return err
 	}
-	a.genesis, a.materials, a.projection, a.certificates = genesis, materials, projection, certificates
+	changed := !sameOrdinary || ranges.frontier != a.internetRanges.frontier ||
+		!prefixVerified && !reflect.DeepEqual(ranges.proof, a.internetRanges.proof)
+	a.genesis, a.materials, a.projection, a.certificates, a.internetRanges = genesis, materials, projection, certificates, ranges
 	a.projectionGraph = reusableMaterialGraph(graph)
-	a.changedDeviceConfigLocked()
+	if changed || a.deviceConfigChanged == nil {
+		a.changedDeviceConfigLocked()
+	}
 	a.decodedMaterials = decoded
 	return nil
 }
@@ -561,7 +589,7 @@ func (a *Authority) PendingDependencies() ([]string, error) {
 			refs = append(refs, m.PreviousMaterialID)
 		}
 		for _, id := range refs {
-			if !known[id] {
+			if _, derived := a.internetRanges.metadata[id]; !known[id] && !derived {
 				missing[id] = true
 			}
 		}
@@ -607,7 +635,7 @@ func (a *Authority) PutMaterial(body []byte) (string, error) {
 		return "", errors.New("another genesis cannot replace the fixed network")
 	}
 	next := append(append([]Material{}, a.materials...), material)
-	graph, err := newMaterialGraph(a.genesis, a.certificates, next)
+	graph, ranges, err := a.graphWithRangeHistory(a.genesis, a.certificates, next)
 	if err != nil {
 		return "", err
 	}
@@ -616,11 +644,11 @@ func (a *Authority) PutMaterial(body []byte) (string, error) {
 	if admissionErr != nil && !errors.Is(admissionErr, ErrMissingDependencies) && !errors.Is(admissionErr, ErrMaterialEquivocation) {
 		return "", admissionErr
 	}
-	projection := graph.project()
+	projection := ranges.project(graph.project())
 	if err := putControlBytes(path, body); err != nil {
 		return "", err
 	}
-	a.materials, a.projection = next, projection
+	a.materials, a.projection, a.internetRanges = next, projection, ranges
 	a.projectionGraph = reusableMaterialGraph(graph)
 	a.changedDeviceConfigLocked()
 	if errors.Is(admissionErr, ErrMaterialEquivocation) {
@@ -707,6 +735,9 @@ func (a *Authority) submitOperationLocked(ctx context.Context, op Operation, loc
 	}
 	if business := effectiveOperation(op); business.Operation == "policy.put" && business.Payload.(NetworkPolicy).Action != "allow" {
 		return Submission{}, errors.New("current Policies only express explicit allow")
+	}
+	if err := a.validateScopedOrdinaryWrite(op); err != nil {
+		return Submission{}, err
 	}
 	if business := effectiveOperation(op); business.Operation == "invite.issue" {
 		invite := business.Payload.(Invite)
@@ -909,7 +940,7 @@ func (a *Authority) submitOperationLocked(ctx context.Context, op Operation, loc
 		return Submission{}, err
 	}
 	next := append(append([]Material{}, a.materials...), material)
-	graph, err := newMaterialGraph(a.genesis, a.certificates, next)
+	graph, ranges, err := a.graphWithRangeHistory(a.genesis, a.certificates, next)
 	if err != nil {
 		return Submission{}, err
 	}
@@ -921,12 +952,12 @@ func (a *Authority) submitOperationLocked(ctx context.Context, op Operation, loc
 	if err := graph.validate(id); err != nil {
 		return Submission{}, err
 	}
-	projection := graph.project()
+	projection := ranges.project(graph.project())
 	path, _ := a.materialPath(id)
 	if err := putControlBytes(path, body); err != nil {
 		return Submission{}, err
 	}
-	a.materials, a.projection = next, projection
+	a.materials, a.projection, a.internetRanges = next, projection, ranges
 	a.projectionGraph = reusableMaterialGraph(graph)
 	a.changedDeviceConfigLocked()
 	return Submission{MaterialID: id, Projection: cloneAuthorityProjection(projection)}, nil

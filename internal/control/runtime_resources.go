@@ -29,7 +29,7 @@ func HY2TrustPEM(resource TransportResource) ([]string, error) {
 	return certificates, nil
 }
 
-func hy2Outbound(candidate RouteCandidate, resource TransportResource, credential string) (map[string]any, error) {
+func hy2Outbound(candidate RouteCandidate, resource TransportResource, source, credential string) (map[string]any, error) {
 	if ValidatePublicKey(credential) != nil {
 		return nil, errors.New("Hy2 outbound has no canonical projected credential")
 	}
@@ -37,7 +37,7 @@ func hy2Outbound(candidate RouteCandidate, resource TransportResource, credentia
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"type": "hysteria2", "tag": candidate.ID, "server": resource.DialHost, "server_port": resource.DialPort,
+	return map[string]any{"type": "hysteria2", "tag": candidate.ID, "server": resource.DialHost, "server_port": resource.PeerDialPort(source),
 		"password": credential, "tls": map[string]any{"enabled": true, "server_name": *resource.Authentication.ServerName,
 			"certificate": certificates}}, nil
 }
@@ -57,6 +57,25 @@ func InboundACLDigest(view DeviceView, resourceID string) (string, error) {
 	}
 	return digestContractValue("loom-inbound-acl-v3\x00", map[string]any{"resource_id": resourceID, "nodes": executionNodes(view), "self_responsibilities": view.Responsibilities, "self_policy_ids": view.PolicyIDs, "services": services, "policies": view.Policies, "credentials": credentials})
 }
+
+// The owner and relevant sender alone receive an alternate. An empty viewer
+// selects all currently managed relay pairs for the control's topology.
+func scopedTransportPeerPorts(resource TransportResource, devices map[string]DeviceAuthorization, viewer string) TransportResource {
+	var scoped []TransportPeerPort
+	if devices[resource.OwnerNodeID].Platform == "linux" && (viewer == "" || devices[viewer].Platform == "linux") {
+		for _, entry := range resource.PeerPorts() {
+			source := devices[entry.SourceNodeID]
+			if source.Platform == "linux" && containsString(source.Responsibilities, "forward") &&
+				(resource.Kind != "wireguard" || source.WireGuardPublicKey != "") &&
+				(viewer == "" || viewer == resource.OwnerNodeID || viewer == source.ID) {
+				scoped = append(scoped, entry)
+			}
+		}
+	}
+	resource.setPeerPorts(scoped)
+	return resource
+}
+
 func projectViewResources(projection Projection, view *DeviceView) error {
 	devices := map[string]DeviceAuthorization{}
 	for _, device := range projection.DeviceAuthorizations {
@@ -78,6 +97,7 @@ func projectViewResources(projection Projection, view *DeviceView) error {
 		if resource.Kind == "wireguard" && owner.WireGuardPublicKey != *resource.Authentication.PublicKey {
 			return errors.New("WG resource requires its registered owner identity")
 		}
+		resource = scopedTransportPeerPorts(resource, devices, view.DeviceID)
 		resources = append(resources, resource)
 	}
 	sort.Slice(resources, func(i, j int) bool { return resources[i].ID < resources[j].ID })
@@ -87,7 +107,7 @@ func projectViewResources(projection Projection, view *DeviceView) error {
 	// Qualification comes from current device responsibilities, never names.
 	for _, policy := range projection.NetworkIntent.Policies {
 		service, found := services[policy.ServiceID]
-		if !found || policy.ValidateForService(service) != nil {
+		if !found || policy.ValidateForService(service) != nil || !projectScopedPolicy(projection, service, policy) {
 			continue
 		}
 		final := policy.Action == "allow" && (service.Kind == "internet" && containsString(view.Responsibilities, "internet_egress") || service.Kind == "local_network" && containsString(view.Responsibilities, "forward")) && policy.permitsEndpoint(service, view.DeviceID)

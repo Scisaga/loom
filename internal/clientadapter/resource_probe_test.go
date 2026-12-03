@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"math/big"
 	"net"
@@ -202,6 +203,86 @@ func TestHY2FirstHopRetainsEveryFailedAddressWithoutExtraAttempts(t *testing.T) 
 	if attempts.Load() != 2 || measured.transfer != nil || measured.roundTripMS != nil {
 		t.Fatal("failed addresses retried or produced metrics", attempts.Load())
 	}
+}
+
+func TestHY2DNSCanReadAWhileAAAAIsPending(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	budget, err := NewMeasurementBudget(MeasurementLimits{Window: time.Minute, Requests: 1, Concurrent: 1, Bytes: 64 << 10, Timeout: time.Second}, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = WithMeasurementBudget(ctx, budget)
+	startedAAAA, finishedA := make(chan struct{}), make(chan struct{})
+	dialReached := errors.New("demo Hy2 dial reached")
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		switch {
+		case network == "udp" && address == "192.0.2.10:443":
+			return nil, dialReached
+		case network != "udp" || address != "192.0.2.53:53":
+			return nil, errors.New("unexpected test dial")
+		}
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			var raw [512]byte
+			n, err := server.Read(raw[:])
+			var query dnsmessage.Message
+			if err != nil || query.Unpack(raw[:n]) != nil || len(query.Questions) != 1 {
+				return
+			}
+			question := query.Questions[0]
+			query.Response = true
+			if question.Type == dnsmessage.TypeA {
+				defer close(finishedA)
+				query.Answers = []dnsmessage.Resource{{
+					Header: dnsmessage.ResourceHeader{Name: question.Name, Class: dnsmessage.ClassINET},
+					Body:   &dnsmessage.AResource{A: [4]byte{192, 0, 2, 10}},
+				}}
+			} else {
+				select {
+				case <-finishedA:
+				case <-ctx.Done():
+					return
+				}
+			}
+			if packet, err := query.Pack(); err == nil {
+				_, _ = server.Write(packet)
+			}
+		}()
+		return &orderedDNSProbeConn{Conn: client, ctx: ctx, startedAAAA: startedAAAA}, nil
+	}
+	ctx = control.WithEndpointDialer(ctx, dial)
+	probe := control.ResourceProbe{Resource: control.TransportResource{Kind: "hysteria2", DialHost: "demo-relay.example", DialPort: 443}}
+	if _, err := probeFirstHop(ctx, probe, []string{"192.0.2.53"}, time.Now()); !errors.Is(err, dialReached) {
+		t.Fatalf("parallel DNS reads kept a usable IPv4 result from reaching the Hy2 dial: %v", err)
+	}
+}
+
+type orderedDNSProbeConn struct {
+	net.Conn
+	ctx         context.Context
+	startedAAAA chan struct{}
+	aaaa        bool
+}
+
+func (conn *orderedDNSProbeConn) Write(query []byte) (int, error) {
+	conn.aaaa = binary.BigEndian.Uint16(query[len(query)-4:]) == uint16(dnsmessage.TypeAAAA)
+	if !conn.aaaa {
+		select {
+		case <-conn.startedAAAA:
+		case <-conn.ctx.Done():
+			return 0, conn.ctx.Err()
+		}
+	}
+	return conn.Conn.Write(query)
+}
+
+func (conn *orderedDNSProbeConn) Read(answer []byte) (int, error) {
+	if conn.aaaa {
+		close(conn.startedAAAA)
+	}
+	return conn.Conn.Read(answer)
 }
 
 func TestFirstHopUsesProtectedDialerAndVerifiedQUICAuthentication(t *testing.T) {

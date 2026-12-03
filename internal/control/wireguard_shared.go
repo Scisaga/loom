@@ -54,16 +54,28 @@ func sharedWireGuardIdentity(view DeviceView, credentials map[string]string) (st
 	return WireGuardEndpointTag, view.WireGuardPublicKey, nil
 }
 
+func wireGuardSendResources(view DeviceExecution) []TransportResource {
+	self := viewNodes(view.DeviceView)[view.DeviceID]
+	var resources []TransportResource
+	for _, resource := range view.Resources {
+		if resource.Kind == "wireguard" && senderMayAuthenticate(view, self, resource) {
+			resources = append(resources, resource)
+		}
+	}
+	return resources
+}
+
 // The temporary peer accumulator is discarded after rendering. Resource and
 // permission facts remain the only source of keys, addresses and directions.
-func sharedWireGuardEndpoint(view DeviceExecution, credentials map[string]string, sources map[string]map[string]bool) (map[string]any, error) {
+// The sorted public keys also scope observations of this shared endpoint.
+func sharedWireGuardEndpoint(view DeviceExecution, credentials map[string]string, sources []TransportResource) (map[string]any, []string, error) {
 	tag, public, err := sharedWireGuardIdentity(view.DeviceView, credentials)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	owned, hasOwned, err := ownedWireGuard(view.Resources, view.DeviceID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	type peerValue struct {
 		value   map[string]any
@@ -79,6 +91,13 @@ func sharedWireGuardEndpoint(view DeviceExecution, credentials map[string]string
 		peers[key] = p
 		return p
 	}
+	setDial := func(p *peerValue, resource TransportResource) {
+		port := resource.PeerDialPort(view.DeviceID)
+		p.value["address"], p.value["port"] = resource.DialHost, port
+		if port != resource.DialPort {
+			p.value["pinned_port"] = port
+		}
+	}
 	// Stack defaults initialize both protocols once. Exact resource senders and
 	// the owned execution address remain separate authentication/receive values;
 	// retain their collision checks without adding them to the stack address set.
@@ -91,36 +110,26 @@ func sharedWireGuardEndpoint(view DeviceExecution, credentials map[string]string
 	if hasOwned {
 		execution, err := WireGuardAccessAddress(owned, "")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		coordinates[execution.String()+"/128"] = true
 	}
 	// Outgoing resource transports are shared by every Policy and final exit.
-	ids := []string{}
-	for id := range sources {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	byID := map[string]TransportResource{}
-	for _, resource := range view.Resources {
-		byID[resource.ID] = resource
-	}
-	for _, id := range ids {
-		resource := byID[id]
+	for _, resource := range sources {
 		p := peerFor(*resource.Authentication.PublicKey)
-		p.value["address"], p.value["port"] = resource.DialHost, resource.DialPort
+		setDial(p, resource)
 		p.value["persistent_keepalive_interval"] = 25
 		execution, err := WireGuardAccessAddress(resource, "")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		pool, err := WireGuardTargetPrefix(view.NetworkID, resource)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		base, err := WireGuardAccessAddress(resource, public)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		p.allowed[execution.String()+"/128"], p.allowed[pool.String()] = true, true
 		coordinates[base.String()+"/128"] = true
@@ -134,14 +143,14 @@ func sharedWireGuardEndpoint(view DeviceExecution, credentials map[string]string
 			p := peerFor(peer.PublicKey)
 			base, err := WireGuardAccessAddress(owned, peer.PublicKey)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			p.allowed[base.String()+"/128"] = true
 			// Keep the authenticated receiver peer's public dial coordinates.
 			for _, remote := range view.Resources {
 				if remote.Kind == "wireguard" && remote.OwnerNodeID == peer.DeviceID {
 					if p.value["address"] == nil {
-						p.value["address"], p.value["port"] = remote.DialHost, remote.DialPort
+						setDial(p, remote)
 					}
 				}
 			}
@@ -156,18 +165,18 @@ func sharedWireGuardEndpoint(view DeviceExecution, credentials map[string]string
 	allPrefixes := map[netip.Prefix]string{}
 	for _, key := range keys {
 		if key == public {
-			return nil, errors.New("WG cannot peer with its own identity")
+			return nil, nil, errors.New("WG cannot peer with its own identity")
 		}
 		p := peers[key]
 		allowed := []string{}
 		for text := range p.allowed {
 			prefix, err := netip.ParsePrefix(text)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			for other, owner := range allPrefixes {
 				if owner != key && prefix.Overlaps(other) {
-					return nil, errors.New("WG peer addresses overlap")
+					return nil, nil, errors.New("WG peer addresses overlap")
 				}
 			}
 			allPrefixes[prefix] = key
@@ -180,23 +189,23 @@ func sharedWireGuardEndpoint(view DeviceExecution, credentials map[string]string
 	for text := range coordinates {
 		prefix, err := netip.ParsePrefix(text)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for other := range allPrefixes {
 			if other.Contains(prefix.Addr()) {
-				return nil, errors.New("WG local and peer addresses overlap")
+				return nil, nil, errors.New("WG local and peer addresses overlap")
 			}
 		}
 	}
 	sort.Slice(sourceRoutes, func(i, j int) bool { return sourceRoutes[i]["source"] < sourceRoutes[j]["source"] })
 	for i := 1; i < len(sourceRoutes); i++ {
 		if sourceRoutes[i-1]["source"] == sourceRoutes[i]["source"] {
-			return nil, errors.New("WG source belongs to multiple resources")
+			return nil, nil, errors.New("WG source belongs to multiple resources")
 		}
 	}
 	result := map[string]any{"type": "wireguard", "tag": tag, "system": false, "address": stackAddresses, "source_routes": sourceRoutes, "peers": peerList}
 	if view.WireGuardPrivateKey != "" {
 		result["private_key"] = view.WireGuardPrivateKey
 	}
-	return result, nil
+	return result, keys, nil
 }

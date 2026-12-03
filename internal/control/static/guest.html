@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Loom private control center</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <header class="guest-header">
+    <span class="brand"><img src="/assets/brand.svg" alt="">LOOM</span>
+    <span>Private site</span>
+  </header>
+  <main class="guest-entry">
+    <h1>Private site reached</h1>
+    <p>Install your administrator certificate to open the control center.</p>
+    <section class="guest-panel" aria-labelledby="guest-access-title">
+      <h2 id="guest-access-title">Administrator access</h2>
+      <ol>
+        <li>
+          <h3>Retrieve the administrator package</h3>
+          <p>Retrieve <code>admin.p12</code> and its separate password file through the protected operator channel.</p>
+        </li>
+        <li>
+          <h3>Import the certificate</h3>
+          <p>Import the package into your browser or system certificate store. Reload this address and choose the administrator certificate when prompted.</p>
+        </li>
+      </ol>
+      <div class="guest-actions">
+        <a class="button primary" href="">Reload with certificate</a>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

@@ -6,9 +6,11 @@ export function linkHistoryKey(projection,link){
 }
 export const linkHistoryVersion=(projection,link)=>{const device=list(projection.devices).find(v=>v.id===link.from);return JSON.stringify([device?.last_report_at,device?.evidence?.report_sequence,device?.evidence?.network_generation])};
 
+export const linkProbeName=link=>link?.transport==='hysteria2'?'Hy2 echo':'WG DNS';
+
 export function linkRoundTripText(link,now){
  const measured=link?.availability==='available'&&link.current_until>now&&Number.isSafeInteger(link.round_trip_ms)&&link.round_trip_ms>=0;
- return `WG DNS RTT: ${measured?link.round_trip_ms+' ms':'Unknown'}`;
+ return `${linkProbeName(link)} RTT: ${measured?link.round_trip_ms+' ms':'Unknown'}`;
 }
 
 export function linkRoundTripMetrics(projection,link,history,now){
@@ -16,7 +18,8 @@ export function linkRoundTripMetrics(projection,link,history,now){
  const current=value&&value.report_sequence===device?.evidence?.report_sequence&&value.network_generation===device?.evidence?.network_generation&&value.current_until>now&&link.current_until>now&&link.availability==='available';
  const known=current&&value.samples>=2&&Number.isSafeInteger(value.spread_ms)&&value.spread_ms>=0;
  const details=current?`${value.samples} distinct successful samples · P50 ${value.p50_ms??'Unknown'} ms · P95 ${value.p95_ms??'Unknown'} ms · ${new Date(value.from).toISOString()} — ${new Date(value.until).toISOString()}`:'No current matching RTT distribution';
- return [{text:linkRoundTripText(link,now),title:'WG DNS request/response after connection establishment, including endpoint processing. Sender: '+link.from+' · sampled '+(link.observed_at?new Date(link.observed_at).toISOString():'Unknown')},{text:`15m Δ P95−P50: ${known?value.spread_ms+' ms':'Unknown'}`,title:details}];
+ const scope=link.transport==='hysteria2'?'RTT from ACKs on the authenticated Hy2 probe connection.':'WG DNS request/response after connection establishment, including endpoint processing.';
+ return [{text:linkRoundTripText(link,now),title:scope+' Sender: '+link.from+' · sampled '+(link.observed_at?new Date(link.observed_at).toISOString():'Unknown')},{text:`15m Δ P95−P50: ${known?value.spread_ms+' ms':'Unknown'}`,title:details}];
 }
 
 export function linkRoundTripsHTML(projection,link,history,now){

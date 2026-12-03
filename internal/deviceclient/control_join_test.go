@@ -142,11 +142,11 @@ func TestMemberAuthorityRetriesCompleteVerifiedCollection(t *testing.T) {
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, addresses[address])
 	})
-	proof, originals, err := FetchMemberAuthority(ctx, store)
-	if err != nil || len(originals) != len(facts) || goodOriginals.Load() != int32(len(facts)) {
-		t.Fatalf("incomplete primary prevented healthy complete collection: %v facts=%d requests=%d", err, len(originals), goodOriginals.Load())
+	originals, err := FetchMemberAuthority(ctx, store)
+	if err != nil || len(originals.Materials) != len(facts) || goodOriginals.Load() != int32(len(facts)) {
+		t.Fatalf("incomplete primary prevented healthy complete collection: %v facts=%d requests=%d", err, len(originals.Materials), goodOriginals.Load())
 	}
-	if _, err := control.Project(proof.Genesis, proof.Successors, originals); err != nil {
+	if _, err := control.ProjectMemberOriginals(originals.Proof, originals.Materials, originals.Ranges); err != nil {
 		t.Fatal("winning originals were not independently replayable", err)
 	}
 	after, _ := os.ReadFile(path)

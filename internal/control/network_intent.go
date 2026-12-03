@@ -52,6 +52,47 @@ type TransportResource struct {
 	LinkOnly            bool                   `json:"link_only,omitempty"`
 	AccessEnabled       bool                   `json:"access_enabled,omitempty"`
 	AccessHY2ResourceID string                 `json:"access_hy2_resource_id,omitempty"`
+	WireGuardPeerPorts  *[]TransportPeerPort   `json:"wireguard_peer_ports,omitempty"`
+	Hysteria2PeerPorts  *[]TransportPeerPort   `json:"hysteria2_peer_ports,omitempty"`
+}
+
+type TransportPeerPort struct {
+	SourceNodeID string `json:"source_node_id"`
+	Port         int    `json:"port"`
+}
+
+// PeerPorts are source-specific selections on this resource's transport.
+func (resource TransportResource) PeerPorts() []TransportPeerPort {
+	if resource.WireGuardPeerPorts != nil {
+		return *resource.WireGuardPeerPorts
+	}
+	if resource.Hysteria2PeerPorts != nil {
+		return *resource.Hysteria2PeerPorts
+	}
+	return nil
+}
+
+func (resource TransportResource) PeerDialPort(source string) int {
+	for _, peer := range resource.PeerPorts() {
+		if peer.SourceNodeID == source {
+			return peer.Port
+		}
+	}
+	return resource.DialPort
+}
+
+func (resource *TransportResource) setPeerPorts(ports []TransportPeerPort) {
+	resource.WireGuardPeerPorts = nil
+	resource.Hysteria2PeerPorts = nil
+	if len(ports) == 0 {
+		return
+	}
+	switch resource.Kind {
+	case "wireguard":
+		resource.WireGuardPeerPorts = &ports
+	case "hysteria2":
+		resource.Hysteria2PeerPorts = &ports
+	}
 }
 
 // The containing resource kind selects one complete authentication shape.
@@ -92,6 +133,18 @@ func (resource TransportResource) Validate() error {
 		return errors.New("transport resource destination is invalid")
 	}
 	auth := resource.Authentication
+	if resource.WireGuardPeerPorts != nil && (resource.Kind != "wireguard" || len(*resource.WireGuardPeerPorts) == 0) ||
+		resource.Hysteria2PeerPorts != nil && (resource.Kind != "hysteria2" || len(*resource.Hysteria2PeerPorts) == 0) {
+		return errors.New("alternate UDP ports require a nonempty list for the resource's transport")
+	}
+	ports := resource.PeerPorts()
+	for i, value := range ports {
+		if ValidateID(value.SourceNodeID) != nil || value.SourceNodeID == "direct" || value.SourceNodeID == resource.OwnerNodeID ||
+			value.Port < 1 || value.Port > 65535 || value.Port == resource.DialPort ||
+			i > 0 && ports[i-1].SourceNodeID >= value.SourceNodeID {
+			return errors.New("alternate UDP ports must have unique, sorted sources")
+		}
+	}
 	if resource.LinkOnly && resource.Kind != "hysteria2" {
 		return errors.New("link_only is only defined for Hy2 listeners")
 	}
@@ -224,13 +277,19 @@ type BusinessProbeTarget struct {
 }
 
 func (service Service) Validate() error {
-	if service.RestrictToProbeTargets == nil {
+	if service.RestrictToProbeTargets == nil && !service.HasInternetScope() {
 		return validateHistoricalService(service)
 	}
 	return service.ValidateCurrent()
 }
 
 func (service Service) ValidateCurrent() error {
+	if service.HasInternetScope() {
+		if ValidateID(service.ID) != nil {
+			return errors.New("Service identity is invalid")
+		}
+		return (InternetServiceMetadata{Name: service.Name, ProbeURLs: service.ProbeURLs}).Validate()
+	}
 	if ValidateID(service.ID) != nil || ValidateText(service.Name) != nil {
 		return errors.New("Service identity is invalid")
 	}
@@ -276,7 +335,14 @@ func (service Service) ValidateCurrent() error {
 }
 
 func (service Service) IsPublicInternet() bool {
-	return service.Kind == "internet" && service.RestrictToProbeTargets != nil
+	return service.Kind == "internet" && (service.RestrictToProbeTargets != nil || service.HasInternetScope())
+}
+
+// HasInternetScope identifies the metadata-only Internet Service shape.
+// A DeviceView must bind its explicit scope before the Service can execute.
+func (service Service) HasInternetScope() bool {
+	return service.Kind == "internet" && service.LocalNetwork == nil && service.RestrictToProbeTargets == nil &&
+		service.AccessScope == "" && service.Matchers == nil
 }
 
 // executionService excludes measurement configuration. Changing a URL cannot

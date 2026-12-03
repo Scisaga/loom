@@ -3,7 +3,6 @@ package control
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -46,6 +45,28 @@ def management(local):
  if len(connection)!=4:raise ValueError('missing management connection')
  routes=json.loads(run(['ip','-j','route','get',connection[0]]))
  if not routes or any(not row.get('dev') or row['dev'] in names for row in routes):raise ValueError('management depends on WG')
+`
+
+const wgClientOptionsPython = `
+def client_options():
+ properties=run(['systemctl','show','loom-client.service','-p','ActiveState','-p','MainPID']).decode()
+ service=dict(line.split('=',1) for line in properties.splitlines() if '=' in line)
+ if service['ActiveState']!='active' or int(service['MainPID'])<=0:raise ValueError('client inactive')
+ process=Path('/proc')/service['MainPID']
+ args=[os.fsdecode(v) for v in (process/'cmdline').read_bytes().split(b'\x00') if v]
+ if args[1:3]!=['client','run']:raise ValueError('client execution differs')
+ def option(name,default=None):
+  if args.count(name)>1:raise ValueError('ambiguous client input')
+  return args[args.index(name)+1] if name in args else default
+ if option('-state',STATE)!=STATE:raise ValueError('client state differs')
+ def path_option(name,default=None):
+  value=option(name,default)
+  if not value:raise ValueError('local input path is missing')
+  path=Path(value)
+  if not path.is_absolute():path=(process/'cwd').resolve()/path
+  if str(path)!=os.path.normpath(str(path)):raise ValueError('noncanonical input path')
+  return str(path)
+ return path_option
 `
 
 func WGRecoveryPythonCommand(script string) string {
@@ -149,70 +170,12 @@ except Exception:sys.exit(1)
 `, nil
 }
 
-func WGRecoveryDeliveryScript(envelope DeviceViewEnvelope, body []byte, local map[string]any) string {
+func WGRecoveryDeliveryScript(envelope DeviceViewEnvelope, body []byte) string {
 	sum := sha256.Sum256(body)
-	localJSON, _ := json.Marshal(local)
-	return wgRecoveryPython + "\nLOCAL=json.loads(bytes.fromhex('" + hex.EncodeToString(localJSON) + "'))\n" + `
-def prepare_listener(local):
- if local is None:return None
- properties=run(['systemctl','show','loom-client.service','-p','ActiveState','-p','MainPID']).decode()
- service=dict(line.split('=',1) for line in properties.splitlines() if '=' in line)
- if service['ActiveState']!='active' or int(service['MainPID'])<=0:raise ValueError('client inactive')
- process=Path('/proc')/service['MainPID']
- args=[os.fsdecode(v) for v in (process/'cmdline').read_bytes().split(b'\x00') if v]
- if args[1:3]!=['client','run']:raise ValueError('client execution differs')
- def option(name,default=None):
-  if args.count(name)>1:raise ValueError('ambiguous client input')
-  return args[args.index(name)+1] if name in args else default
- if option('-state',STATE)!=STATE:raise ValueError('client state differs')
- name=option('-resource-inputs')
- if not name:raise ValueError('local listener input is missing')
- path=Path(name)
- if not path.is_absolute():path=(process/'cwd').resolve()/path
- if str(path)!=os.path.normpath(str(path)):raise ValueError('noncanonical input path')
- info,body,inputs=read_document(path,1<<20)
- if inputs.get('schema')!=3 or not {'schema','listeners'}<=set(inputs) or set(inputs)-{'schema','listeners','ingress'}:raise ValueError('listener schema differs')
- rows=[row for row in inputs['listeners'] if row.get('resource_id')==local['resource_id']]
- if len(rows)!=1 or set(rows[0])!={'resource_id','listen_port'}:raise ValueError('WG local input differs')
- row=rows[0]
- if not isinstance(row['listen_port'],int) or isinstance(row['listen_port'],bool) or not 1<=row['listen_port']<=65535:raise ValueError('invalid WG listener port')
- target=local['port']
- old=json.dumps(row,sort_keys=True,separators=(',',':')).encode()
- updated=dict(row);updated['listen_port']=target
- new=json.dumps(updated,sort_keys=True,separators=(',',':')).encode()
- if body.count(old)!=1:raise ValueError('noncanonical local listener input')
- changed=body.replace(old,new,1)
- parent=path.parent.lstat()
- if not stat.S_ISDIR(parent.st_mode) or parent.st_uid!=0 or stat.S_IMODE(parent.st_mode)&0o077:raise ValueError('local input parent unsafe')
- return path,info,body,changed,option('-sing-box','/usr/local/lib/loom-client/current/sing-box'),option('-capture','mixed'),option('-wireguard-private-key','/etc/wireguard/node.key')
-
-def apply_listener(pending):
- if pending is None:return
- path,info,body,changed,executable,capture,key=pending
- fd,temporary=tempfile.mkstemp(prefix='.wg-listen-',dir=path.parent)
- try:
-  os.fchmod(fd,stat.S_IMODE(info.st_mode));os.fchown(fd,info.st_uid,info.st_gid)
-  with os.fdopen(fd,'wb') as output:output.write(changed);output.flush();os.fsync(output.fileno())
-  run([CLI,'client','preflight','-state',STATE,'-sing-box',executable,'-capture',capture,'-resource-inputs',temporary,'-wireguard-private-key',key])
-  current,current_body,_=read_document(path,1<<20)
-  def identity(value):return value.st_dev,value.st_ino,value.st_mode,value.st_uid,value.st_gid,value.st_nlink,value.st_size,value.st_mtime_ns,value.st_ctime_ns
-  if identity(current)!=identity(info) or current_body!=body:raise ValueError('local input was replaced')
-  if changed!=body:
-   os.replace(temporary,path);temporary=None
-   directory=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
-   try:os.fsync(directory)
-   finally:os.close(directory)
-  # Existing reload/check consumes the same local input and hot rebinds only
-  # WG UDP. It never restarts this client, its Device/TUN, Hy2 or access VPN.
-  run(['systemctl','reload','loom-client.service'])
- finally:
-  if temporary is not None:os.unlink(temporary)
-
-` + fmt.Sprintf("\nLENGTH=%d\nDIGEST='%x'\nEXPECTED=json.loads(bytes.fromhex('%s'))\n", len(body), sum, hex.EncodeToString(wgRecoveryIdentity(envelope))) + `
+	return wgRecoveryPython + fmt.Sprintf("\nLENGTH=%d\nDIGEST='%x'\nEXPECTED=json.loads(bytes.fromhex('%s'))\n", len(body), sum, hex.EncodeToString(wgRecoveryIdentity(envelope))) + `
 def main():
  value=identity(EXPECTED)
  if value['genesis_digest']!=EXPECTED['genesis_digest']:raise ValueError('network anchor differs')
- pending=prepare_listener(LOCAL)
  parent=Path(STATE).parent;s=parent.lstat()
  if not stat.S_ISDIR(s.st_mode) or s.st_uid!=0 or stat.S_IMODE(s.st_mode)&0o077:raise ValueError('state parent unsafe')
  fd,name=tempfile.mkstemp(prefix='.wg-port-view-',dir=parent)
@@ -228,7 +191,7 @@ def main():
    f.flush();os.fsync(f.fileno())
   if count!=LENGTH or digest.hexdigest()!=DIGEST or sys.stdin.buffer.read(2) not in (b'',b'\n'):raise ValueError('delivery changed')
   run([CLI,'client','sync','-state',STATE,'-view',name])
-  apply_listener(pending)
+  run(['systemctl','reload','loom-client.service'])
  finally:
   os.unlink(name)
  sys.stdout.write('ok\n')

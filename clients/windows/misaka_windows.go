@@ -34,23 +34,10 @@ const (
 	misakaContentOriginY int32 = 36
 )
 
-const (
-	misakaBackground  = 0xF0F4F1
-	misakaSidebar     = 0xF7F9F7
-	misakaWhite       = 0xFFFFFF
-	misakaText        = 0x17211B
-	misakaMuted       = 0x647269
-	misakaBorder      = 0xE1E8E3
-	misakaGreen       = 0x239B68
-	misakaGreenLight  = 0xEAF6F0
-	misakaSoftSurface = 0xF7FBF8
-	misakaAmber       = 0xA66A14
-	misakaRed         = 0xC04444
-)
-
 type misakaUI struct {
 	canvas                                    *misakaCanvas
 	brushes                                   map[uint32]uintptr
+	dark                                      bool
 	width, height                             int32
 	pane                                      uintptr
 	scrollY, scrollMaximum, wheelDelta        int32
@@ -83,6 +70,7 @@ var (
 	procMisakaGetWindowRect   = portableUser32.NewProc("GetWindowRect")
 	procMisakaMapPoints       = portableUser32.NewProc("MapWindowPoints")
 	procMisakaSetFocus        = portableUser32.NewProc("SetFocus")
+	procMisakaGetFocus        = portableUser32.NewProc("GetFocus")
 	procMisakaIsZoomed        = portableUser32.NewProc("IsZoomed")
 	procMisakaIsDialogMessage = portableUser32.NewProc("IsDialogMessageW")
 	procMisakaGetWindowLong   = portableUser32.NewProc("GetWindowLongPtrW")
@@ -153,6 +141,7 @@ func (app *portableGUI) initializeMisaka() error {
 	}
 	procSendMessage.Call(app.controls.profileNameEdit, 0x00C5, 128, 0) // EM_SETLIMITTEXT：最终按字符数校验。
 	procSendMessage.Call(app.controls.draftName, 0x00C5, 128, 0)
+	app.updateMisakaTheme()
 	return nil
 }
 
@@ -472,9 +461,10 @@ func (app *portableGUI) positionMisakaRename() {
 	procSendMessage.Call(app.controls.networkList, 0x0198, uintptr(index), uintptr(unsafe.Pointer(&rect)))
 	procMisakaMapPoints.Call(app.controls.networkList, app.hwnd, uintptr(unsafe.Pointer(&rect)), 2)
 	row := rect
+	field := app.misakaRenameField(row)
 	rect = app.misakaProfileNameBounds(rect, app.misakaProfileNameFont(true))
-	rect.left = row.left + app.scale(40)
-	rect.right = row.right - app.scale(20)
+	rect.left = field.left + app.scale(8)
+	rect.right = field.right - app.scale(4)
 	procMoveWindow.Call(app.controls.profileNameEdit, uintptr(rect.left), uintptr(rect.top), uintptr(rect.right-rect.left), uintptr(rect.bottom-rect.top), 0)
 	procSendMessage.Call(app.controls.profileNameEdit, 0x00D3, 3, 0) // §7.2：原位编辑不增加系统文字边距。
 	setPortableControlVisible(app.controls.profileNameEdit, true)
@@ -661,6 +651,8 @@ func misakaControlProc(hwnd uintptr, message uint32, wParam, lParam, subclass, o
 				return 0
 			case 0x0085: // WM_NCPAINT: suppress the stock rectangular combo border.
 				return 0
+			case 0x0007, 0x0008: // WM_SETFOCUS / WM_KILLFOCUS
+				procInvalidateRect.Call(hwnd, 0, 0)
 			}
 		}
 		if message == 0x020A {
@@ -693,9 +685,10 @@ func misakaControlProc(hwnd uintptr, message uint32, wParam, lParam, subclass, o
 			if hwnd == app.controls.networkList || hwnd == app.controls.pathsValue {
 				var rect portableRect
 				procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rect)))
-				color := uint32(misakaBackground)
+				colors := app.misakaColors()
+				color := colors.surface
 				if hwnd == app.controls.networkList {
-					color = misakaSidebar
+					color = colors.sidebar
 				}
 				procFillRect.Call(wParam, uintptr(unsafe.Pointer(&rect)), app.misakaBrush(color))
 				return 1
@@ -718,6 +711,8 @@ func misakaWindowMessage(app *portableGUI, hwnd uintptr, message uint32, wParam,
 	}
 	s := app.scale
 	switch message {
+	case 0x0015, 0x001A, 0x031A: // WM_SYSCOLORCHANGE, WM_SETTINGCHANGE, WM_THEMECHANGED
+		app.updateMisakaTheme()
 	case misakaWMRouteAcknowledged:
 		app.acknowledgeMisakaRoute(wParam)
 		return 0, true
@@ -754,18 +749,17 @@ func misakaWindowMessage(app *portableGUI, hwnd uintptr, message uint32, wParam,
 			return 0, true
 		}
 	case portableWMCtlColorStatic, 0x0133, 0x0134:
-		color := uint32(misakaWhite)
+		colors := app.misakaColors()
+		color, ink := colors.surface, colors.text
 		if lParam == app.controls.networkList {
-			color = misakaSidebar
+			color = colors.sidebar
 		}
 		if lParam == app.controls.message {
-			color = misakaBackground
+			color, ink = colors.background, colors.muted
 		}
 		procSetBkMode.Call(wParam, portableTransparent)
-		procSetTextColor.Call(wParam, uintptr(misakaColorRef(misakaText)))
-		if lParam == app.controls.message {
-			procSetTextColor.Call(wParam, uintptr(misakaColorRef(misakaMuted)))
-		}
+		procMisakaSetBkColor.Call(wParam, uintptr(misakaColorRef(color)))
+		procSetTextColor.Call(wParam, uintptr(misakaColorRef(ink)))
 		return app.misakaBrush(color), true
 	case 0x0084: // WM_NCHITTEST
 		var rect portableRect

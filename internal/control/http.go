@@ -55,6 +55,7 @@ type Server struct {
 	geography       map[string]*webGeographyEntry
 	geographySlots  chan struct{}
 	geographyLookup func(context.Context, string) (WebEndpointLocation, error)
+	presetSource    func(context.Context, string, string) ([]byte, error)
 }
 
 func (server *Server) Serve(ctx context.Context) (retErr error) {
@@ -210,7 +211,15 @@ func (server *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/control/ui/live", server.live)
 	mux.HandleFunc("POST /api/control/operations", server.operation)
 	mux.HandleFunc("GET /api/control/ui/configuration", server.configurationReview)
+	mux.HandleFunc("GET /api/control/ui/devices/{device}/wg-ingress", server.wireGuardIngress)
+	mux.HandleFunc("PUT /api/control/ui/devices/{device}/wg-ingress", server.wireGuardIngress)
 	mux.HandleFunc("POST /api/control/services/local-network-allocation", server.localNetworkAllocation)
+	mux.HandleFunc("GET /api/control/services/{service}/range", server.serviceRangePage)
+	mux.HandleFunc("GET /api/control/services/range-match", server.serviceRangeTarget)
+	mux.HandleFunc("GET /api/control/services/{service}/range/export", server.serviceRangeExport)
+	mux.HandleFunc("POST /api/control/services/{service}/range/edit-preview", server.serviceRangeEditPreview)
+	mux.HandleFunc("POST /api/control/services/{service}/range/preset", server.serviceRangePreset)
+	mux.HandleFunc("POST /api/control/services/{service}/range/delete", server.serviceRangeDelete)
 	mux.HandleFunc("GET /api/control/devices/{device}/view", server.exportDeviceView)
 	mux.HandleFunc("POST /api/control/members", server.controlChange)
 	mux.HandleFunc("GET /api/control/ui/enrollment-options", server.enrollmentOptions)
@@ -232,6 +241,11 @@ func (server *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/control/website/retire-previous", server.websiteRetirePrevious)
 	mux.HandleFunc("POST /internal/control-prepare", server.internalControlPrepare)
 	mux.HandleFunc("POST /internal/control-vote", server.internalControlVote)
+	mux.HandleFunc("POST /internal/ranges/prepare", server.internalRangePrepare)
+	mux.HandleFunc("POST /internal/ranges/accept", server.internalRangeAccept)
+	mux.HandleFunc("POST /internal/ranges/confirm", server.internalRangeConfirm)
+	mux.HandleFunc("GET /internal/ranges/value/{digest}", server.internalRangeValue)
+	mux.HandleFunc("GET /internal/ranges/confirmed/{sequence}", server.internalRangeAt)
 	mux.HandleFunc("GET /internal/control-proof", server.internalControlProof)
 	mux.HandleFunc("POST /internal/endpoint-probe", server.internalEndpointProbe)
 	mux.HandleFunc("PUT /internal/control-proof", server.internalControlProof)
@@ -376,7 +390,8 @@ func (server *Server) snapshotValue(r *http.Request) (WebSnapshot, error) {
 	authority := server.Runtime.Authority
 	authority.mu.RLock()
 	projection := cloneAuthorityProjection(authority.projection)
-	input := deviceConfigInputs{authority.deviceConfigRevision, authority.projection, ControlProof{Genesis: authority.genesis, Successors: authority.certificates}, authority.deviceConfigChanged}
+	input := deviceConfigInputs{revision: authority.deviceConfigRevision, projection: authority.projection,
+		proof: ControlProof{Genesis: authority.genesis, Successors: authority.certificates}, changed: authority.deviceConfigChanged, ranges: authority.internetRanges}
 	authority.mu.RUnlock()
 	var currentRelease ReleaseSet
 	var releaseErr error
@@ -587,6 +602,9 @@ func (server *Server) operation(w http.ResponseWriter, r *http.Request) {
 	}
 	operation, err := DecodeOperation(body)
 	if err != nil {
+		if server.handleRangeOperation(w, r, body) {
+			return
+		}
 		http.Error(w, "invalid canonical operation", http.StatusBadRequest)
 		return
 	}
@@ -711,7 +729,12 @@ func (server *Server) page(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	writer.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
-	serveEmbedded(writer, request, "index.html", "text/html; charset=utf-8")
+	writer.Header().Set("Cache-Control", "no-store")
+	page := "guest.html"
+	if server.admin(request) {
+		page = "index.html"
+	}
+	serveEmbedded(writer, request, page, "text/html; charset=utf-8")
 }
 
 func secureFiles(next http.Handler) http.Handler {
@@ -719,6 +742,9 @@ func secureFiles(next http.Handler) http.Handler {
 		writer.Header().Set("Cache-Control", "no-cache")
 		name := strings.TrimPrefix(request.URL.Path, "/")
 		switch path.Ext(name) {
+		case ".html":
+			http.NotFound(writer, request)
+			return
 		case ".js", ".css", ".svg":
 			if !strings.Contains(name, "/") {
 				if body, err := staticFiles.ReadFile("static/" + name); err == nil {

@@ -22,6 +22,19 @@ func accessConfigurationChromeViewport(t *testing.T, debug *chromeDevTools, widt
 	chromeDo(t, debug, `(async()=>{scrollTo(0,0);await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));return true})()`)
 }
 
+func assertDeleteButtonChrome(t *testing.T, debug *chromeDevTools, selector string) {
+	t.Helper()
+	if got := chromeDo(t, debug, fmt.Sprintf(`(()=>{
+	 const button=document.querySelector(%q);
+	 if(!(button instanceof HTMLButtonElement))return false;
+	 const style=getComputedStyle(button),bounds=button.getBoundingClientRect();
+	 return style.borderTopStyle==='solid'&&parseFloat(style.borderTopWidth)>0
+	  &&parseFloat(style.paddingInlineStart)>0&&bounds.height>=28&&bounds.right<=innerWidth;
+	})()`, selector)); got != true {
+		t.Fatalf("Deletion control %s does not look or behave like a button: %v", selector, got)
+	}
+}
+
 func accessConfigurationChromeScreenshot(t *testing.T, debug *chromeDevTools, name string) {
 	t.Helper()
 	directory := os.Getenv("LOOM_WEB_CHROME_SCREENSHOT_DIR")
@@ -96,18 +109,18 @@ func TestWebChromeAccessConfigurationNavigationFiltersAndResponsiveEditors(t *te
 	clickTab("/services")
 	chromeDo(t, debug, `document.querySelector('.service-item[href="/services?service=demo-service"]').click();true`)
 	waitChromeEvaluation(t, debug, `document.querySelector('#service-form')?.elements.id.value==='demo-service'`)
-	if chromeDo(t, debug, `(()=>{window.demoServiceDraft=document.querySelector('#service-form');demoServiceDraft.elements.name.value='Unsaved service name';const matcher=demoServiceDraft.querySelector('[data-matcher-value]');matcher.value='draft-only.example';matcher.dispatchEvent(new Event('input',{bubbles:true}));const search=document.querySelector('input[data-catalog-search]');for(const [query,id] of [['demo-api.example','demo-api'],['198.51.100.0/24','demo-api'],['demo-service.example','demo-service']]){search.value=query;search.dispatchEvent(new Event('input',{bubbles:true}));const visible=[...document.querySelectorAll('.service-item')].filter(row=>!row.hidden);if(visible.length!==1||!visible[0].dataset.catalogSearch.includes(id)||document.querySelector('#service-form')!==demoServiceDraft||demoServiceDraft.elements.name.value!=='Unsaved service name'||matcher.value!=='draft-only.example')return false}return true})()`) != true {
-		t.Fatal("destination search ignored signed domain/IP matchers or replaced the current unsaved service editor")
+	if chromeDo(t, debug, `(()=>{window.demoServiceDraft=document.querySelector('#service-form');demoServiceDraft.elements.name.value='Unsaved service name';const probes=demoServiceDraft.elements.probe_urls;probes.value='https://draft-only.example/health';probes.dispatchEvent(new Event('input',{bubbles:true}));const search=document.querySelector('input[data-catalog-search]');for(const [query,id] of [['Demo API','demo-api'],['demo-office','demo-office'],['demo-service.example','demo-service']]){search.value=query;search.dispatchEvent(new Event('input',{bubbles:true}));const visible=[...document.querySelectorAll('.service-item')].filter(row=>!row.hidden);if(visible.length!==1||!visible[0].dataset.catalogSearch.includes(id)||document.querySelector('#service-form')!==demoServiceDraft||demoServiceDraft.elements.name.value!=='Unsaved service name'||probes.value!=='https://draft-only.example/health')return false}return true})()`) != true {
+		t.Fatal("catalog search ignored a service or its saved probe URL, or replaced the unsaved editor")
 	}
 	clickTab("/policies")
 	chromeDo(t, debug, `document.querySelector('.service-item[href="/policies?policy=demo-policy"]').click();true`)
 	waitChromeEvaluation(t, debug, `document.querySelector('#policy-form')?.elements.id.value==='demo-policy'`)
-	if chromeDo(t, debug, `(()=>{window.demoPolicyDraft=document.querySelector('#policy-form');demoPolicyDraft.elements.name.value='Unsaved policy name';const filter=document.querySelector('[data-policy-service-filter]');filter.value='demo-api';filter.dispatchEvent(new Event('change',{bubbles:true}));const visible=[...document.querySelectorAll('.service-item')].filter(row=>!row.hidden),order=[...demoPolicyDraft.querySelectorAll('[data-policy-scope]')].map(row=>row.dataset.policyScope);return visible.length===1&&visible[0].dataset.catalogService==='demo-api'&&document.querySelector('#policy-form')===demoPolicyDraft&&demoPolicyDraft.elements.name.value==='Unsaved policy name'&&JSON.stringify(order)===JSON.stringify(['entry_scope','relay_scope','exit_scope'])})()`) != true {
+	if chromeDo(t, debug, `(()=>{window.demoPolicyDraft=document.querySelector('#policy-form');demoPolicyDraft.elements.name.value='Unsaved policy name';const filter=document.querySelector('[data-policy-service-filter]');filter.value='demo-api';filter.dispatchEvent(new Event('change',{bubbles:true}));const visible=[...document.querySelectorAll('.service-item')].filter(row=>!row.hidden),order=[...demoPolicyDraft.querySelectorAll('[data-policy-scope]')].map(row=>row.dataset.policyScope);return visible.length===1&&visible[0].dataset.catalogService==='demo-api'&&document.querySelector('#policy-form')===demoPolicyDraft&&demoPolicyDraft.elements.name.value==='Unsaved policy name'&&JSON.stringify(order)===JSON.stringify(['exit_scope','entry_scope','relay_scope'])})()`) != true {
 		t.Fatal("service policy filter replaced the draft, leaked another service or changed the managed path order")
 	}
 	chromeDo(t, debug, `(()=>{const filter=document.querySelector('[data-policy-service-filter]');filter.value='';filter.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('.service-item[data-catalog-service="demo-office"]').click();return true})()`)
 	waitChromeEvaluation(t, debug, `document.querySelector('#policy-form')?.elements.id.value==='demo-office-policy'`)
-	if chromeDo(t, debug, `(()=>{const form=document.querySelector('#policy-form'),hidden=[...form.querySelectorAll('[data-policy-internet]')].every(section=>section.hidden&&[...section.querySelectorAll('input,select')].every(field=>field.disabled));return hidden&&form.querySelector('[data-policy-lan]').textContent.includes('demo-gateway')&&form.elements.service_id.disabled&&form.elements.service_id.value==='demo-office'&&[...form.querySelectorAll('[data-policy-scope]:not([hidden])')].map(row=>row.dataset.policyScope).join(',')==='entry_scope,relay_scope,exit_scope'})()`) != true {
+	if chromeDo(t, debug, `(()=>{const form=document.querySelector('#policy-form'),hidden=[...form.querySelectorAll('[data-policy-internet]')].every(section=>section.hidden&&[...section.querySelectorAll('input,select')].every(field=>field.disabled));return hidden&&form.querySelector('[data-policy-lan]').textContent.includes('demo-gateway')&&form.elements.service_id.disabled&&form.elements.service_id.value==='demo-office'&&[...form.querySelectorAll('[data-policy-scope]')].filter(row=>row.getClientRects().length).map(row=>row.dataset.policyScope).join(',')==='entry_scope,relay_scope'})()`) != true {
 		t.Fatal("LAN policy lost its fixed service/gateway or exposed internet permissions")
 	}
 	clickTab("/services?tab=dns")
@@ -134,11 +147,19 @@ func TestWebChromeAccessConfigurationNavigationFiltersAndResponsiveEditors(t *te
 		{"administration-certificates", "/ssot?section=certificates", ".administration-content"},
 		{"administration-configuration", "/ssot?section=configuration", ".administration-content"},
 	}
+	deleteControls := map[string]string{
+		"services": `button[data-delete-kind="service"]`,
+		"policies": `button[data-delete-kind="policy"]`,
+		"dns":      `button[data-delete-kind="dns_record"]`,
+	}
 	for _, width := range []int{1440, 390} {
 		accessConfigurationChromeViewport(t, debug, width)
 		for _, view := range views {
 			chromeDo(t, debug, fmt.Sprintf(`history.pushState({},'',%q);dispatchEvent(new PopStateEvent('popstate'));true`, view.href))
 			waitChromeEvaluation(t, debug, fmt.Sprintf(`document.querySelector(%q)`, view.selector))
+			if selector := deleteControls[view.name]; selector != "" {
+				assertDeleteButtonChrome(t, debug, selector)
+			}
 			accessConfigurationChromeScreenshot(t, debug, fmt.Sprintf("%s-%d", view.name, width))
 			geometry := chromeDo(t, debug, fmt.Sprintf(`(async()=>{await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));const form=document.querySelector(%q),fields=[...form.querySelectorAll('input:not([type=hidden]),select,textarea,button[type=submit]')].filter(field=>field.getClientRects().length&&getComputedStyle(field).visibility!=='hidden'),outside=fields.filter(field=>{const r=field.getBoundingClientRect();return r.left<0||r.right>innerWidth+1}).map(field=>({name:field.name||field.type,left:field.getBoundingClientRect().left,right:field.getBoundingClientRect().right})),tables=[...document.querySelectorAll('.table-wrap')].map(wrap=>({width:wrap.clientWidth,scroll:wrap.scrollWidth,overflow:getComputedStyle(wrap).overflowX}));const sidebar=document.querySelector('.administration-sidebar'),menuOutside=sidebar?[...sidebar.querySelectorAll('nav a')].filter(link=>{const r=link.getBoundingClientRect(),b=sidebar.getBoundingClientRect();return r.top<b.top||r.bottom>b.bottom||r.left<b.left||r.right>b.right}).map(link=>link.textContent):[];return {passed:document.documentElement.scrollWidth<=innerWidth+1&&outside.length===0&&menuOutside.length===0&&tables.every(wrap=>wrap.scroll<=wrap.width+1||['auto','scroll'].includes(wrap.overflow)),viewport:innerWidth,document:document.documentElement.scrollWidth,outside,menuOutside,tables}})()`, view.selector))
 			result, ok := geometry.(map[string]any)

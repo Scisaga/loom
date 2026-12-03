@@ -299,7 +299,7 @@ func windowsProbeTargets(view control.DeviceView, policyID string) (string, []st
 }
 func activateWindowsServices(ctx context.Context, selector clientadapter.Selector, view control.DeviceView,
 	routes []clientmodel.RouteCandidate, state clientadapter.State, _ bool) (clientadapter.Activation, error) {
-	graphs, err := clientadapter.PolicyGraphs(view, clientmodel.MeasurementPolicies(state.Preference))
+	graphs, err := clientadapter.PolicyGraphs(view, clientmodel.MeasurementPolicies(state.Preference, view))
 	if err != nil {
 		return clientadapter.Activation{}, err
 	}
@@ -337,22 +337,17 @@ func windowsNetworkGeneration() (string, error) {
 
 func windowsDeviceReport(lkg *control.DeviceViewEnvelope, activation clientadapter.Activation,
 	components []control.ComponentReadback, reportedAt time.Time, runtime ...control.RuntimeReadback) (control.DeviceReport, error) {
-	preference, err := clientadapter.ReportedPolicyID(lkg.View, activation.State.Preference)
-	if err != nil {
-		return control.DeviceReport{}, err
-	}
 	connected, _ := clientadapter.ConnectedIPv4Prefixes()
-	lanChoices, err := clientadapter.ReportedLANPolicyIDs(lkg.View, activation.State.Preference)
-	if err != nil {
+	report := control.DeviceReport{LocalNetworks: clientadapter.UnderlayNetworkReport(connected), ViewDigest: lkg.ViewDigest, NetworkGeneration: activation.State.NetworkGeneration, ReportedAt: reportedAt.UnixMilli(),
+		Selections: []control.ReportSelection{}, Observations: []control.Observation{}, Components: append([]control.ComponentReadback{}, components...),
+		Runtime: control.RuntimeReadback{State: "running", AppliedViewDigest: lkg.ViewDigest}}
+	if err := clientadapter.SetReportedChoices(&report, lkg.View, activation.State.Preference); err != nil {
 		return control.DeviceReport{}, err
 	}
-	report := control.DeviceReport{LANPolicyIDs: lanChoices, LocalNetworks: clientadapter.UnderlayNetworkReport(connected), ViewDigest: lkg.ViewDigest, NetworkGeneration: activation.State.NetworkGeneration, ReportedAt: reportedAt.UnixMilli(),
-		PolicyID: preference, Selections: []control.ReportSelection{}, Observations: []control.Observation{}, Components: append([]control.ComponentReadback{}, components...),
-		Runtime: control.RuntimeReadback{State: "running", AppliedViewDigest: lkg.ViewDigest}}
 	if len(runtime) != 0 {
 		report.Runtime = runtime[0]
 	}
-	execution, err := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(activation.State.Preference))
+	execution, err := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(activation.State.Preference, lkg.View))
 	if err != nil {
 		return control.DeviceReport{}, err
 	}
@@ -444,7 +439,7 @@ func captureWindowsReport(store *deviceclient.ProtectedStore, lkg *control.Devic
 	}
 	activation.Selections = selections
 	changedScopes := map[string]bool{}
-	for _, scope := range clientmodel.ChangedSelectorScopes(previous, preference) {
+	for _, scope := range clientmodel.ChangedSelectorScopes(previous, preference, current.View) {
 		changedScopes[scope] = true
 	}
 	blocked := make([]string, 0, len(activation.BlockedScopes))
@@ -521,12 +516,19 @@ func refreshWindowsCertifiedView(ctx context.Context, store *deviceclient.Protec
 		return false, readErr
 	}
 	current = store.LKG()
-	if previous != nil && current != nil && current.Signature != previous.Signature && err == nil {
+	if previous != nil && current != nil && current.Signature != previous.Signature && (err == nil || errors.Is(err, deviceclient.ErrInternetRangeContentUnavailable)) {
 		// Only a newer accepted envelope can supersede this response. A report
 		// reservation or a UI Preference write must not discard fresh authority.
 		if control.CheckDeviceViewAdvance(envelope, *current, current.FactFrontier) != nil {
 			return changed(), nil
 		}
+	}
+	if errors.Is(err, deviceclient.ErrInternetRangeContentUnavailable) {
+		_, persistErr := store.SaveRangeAuthority(envelope)
+		if persistErr != nil {
+			return changed(), fmt.Errorf("accept certified Windows configuration: %w", persistErr)
+		}
+		return changed(), nil
 	}
 	if ctx.Err() != nil {
 		return false, ctx.Err()
@@ -573,7 +575,7 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 	if lkg == nil || !control.HasRuntime(lkg.View) {
 		return errors.New("Windows profile lost its certified LKG")
 	}
-	if _, _, err := clientadapter.AccessProjection(lkg.View, clientmodel.MeasurementPolicies(store.Preference())); err != nil {
+	if _, err := clientadapter.AccessCandidates(lkg.View, clientmodel.MeasurementPolicies(store.Preference(), lkg.View)); err != nil {
 		return err
 	}
 	// Authentication is already durable. Component verification and runtime
@@ -616,7 +618,11 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 	if err != nil {
 		return err
 	}
-	projection, err := clientruntime.DeriveWindowsRuntimeConfig(lkg.View, profile, selectorSecret, website, connected)
+	ranges, err := store.InternetRangeFiles().Content(lkg.View)
+	if err != nil {
+		return err
+	}
+	projection, err := clientruntime.DeriveWindowsRuntimeConfig(lkg.View, profile, selectorSecret, website, connected, ranges)
 	if err != nil {
 		return err
 	}
@@ -673,7 +679,7 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 	if err != nil {
 		return err
 	}
-	routes, _, err := clientadapter.AccessProjection(lkg.View, clientmodel.MeasurementPolicies(store.Preference()))
+	routes, err := clientadapter.AccessCandidates(lkg.View, clientmodel.MeasurementPolicies(store.Preference(), lkg.View))
 	if err != nil {
 		return err
 	}
@@ -705,7 +711,7 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 	// observation baseline here; comparing it to pre-capture interfaces would
 	// mistake our own successful startup for an underlay change forever.
 	// The resolved website input was checked immediately before capture.
-	resourceSamples, cacheErr := readWindowsResourceCache(root, *lkg, generation, clientmodel.MeasurementPolicies(store.Preference()))
+	resourceSamples, cacheErr := readWindowsResourceCache(root, *lkg, generation, clientmodel.MeasurementPolicies(store.Preference(), lkg.View))
 	if cacheErr != nil {
 		log.Printf("first-hop observation cache unavailable; resource samples remain unknown: %v", cacheErr)
 	}
@@ -819,7 +825,7 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 			active.State.SelectionMemory = nil
 		}
 		active.State.Preference = store.Preference()
-		routes, err = clientadapter.AccessCandidates(lkg.View, clientmodel.MeasurementPolicies(active.State.Preference))
+		routes, err = clientadapter.AccessCandidates(lkg.View, clientmodel.MeasurementPolicies(active.State.Preference, lkg.View))
 		if err != nil {
 			return err
 		}
@@ -1059,7 +1065,7 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 			if !reflect.DeepEqual(lkg.View.WebEndpoints, nextLKG.View.WebEndpoints) {
 				return errWindowsRuntimeInputsChanged
 			}
-			source, err := clientadapter.AccessRuntimeSource(lkg.View, selectorSecret)
+			source, err := clientadapter.AccessRuntimeSource(lkg.View, selectorSecret, ranges)
 			if err != nil {
 				return err
 			}
@@ -1067,7 +1073,11 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 			if err != nil {
 				return err
 			}
-			nextSource, err := clientadapter.AccessRuntimeSource(nextLKG.View, selectorSecret)
+			nextRanges, err := store.InternetRangeFiles().Content(nextLKG.View)
+			if err != nil {
+				return err
+			}
+			nextSource, err := clientadapter.AccessRuntimeSource(nextLKG.View, selectorSecret, nextRanges)
 			if err != nil {
 				return err
 			}
@@ -1090,6 +1100,7 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 			// constructor input given to the supervised child is stripped.
 			clear(config)
 			config = []byte(application.Config)
+			ranges = nextRanges
 			resourcesReady = false
 		}
 		lkg = nextLKG
@@ -1116,7 +1127,7 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 			nextState := activation.State
 			nextState.Preference = store.Preference()
 			selectionChanged := changed || !nextState.Preference.Equal(activation.State.Preference) || nextGeneration != nextState.NetworkGeneration
-			routes, err = clientadapter.AccessCandidates(lkg.View, clientmodel.MeasurementPolicies(nextState.Preference))
+			routes, err = clientadapter.AccessCandidates(lkg.View, clientmodel.MeasurementPolicies(nextState.Preference, lkg.View))
 			if err != nil {
 				return err
 			}
@@ -1128,7 +1139,7 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 				nextState.Observations, nextState.ResourceObservations = nil, nil
 				nextState.SelectionMemory = nil
 			} else if changed {
-				execution, err := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(nextState.Preference))
+				execution, err := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(nextState.Preference, lkg.View))
 				if err != nil {
 					return err
 				}
@@ -1268,7 +1279,31 @@ func runWindowsCertifiedProfile(ctx context.Context, root string, store *devicec
 		if errors.Is(err, errWindowsRuntimeInputsChanged) {
 			continue
 		}
+		if errors.Is(err, deviceclient.ErrInternetRangeContentUnavailable) {
+			if err := waitWindowsRangeContent(ctx, store); err != nil {
+				return err
+			}
+			continue
+		}
 		return err
+	}
+}
+
+func waitWindowsRangeContent(ctx context.Context, store *deviceclient.ProtectedStore) error {
+	for {
+		if _, err := refreshWindowsCertifiedView(ctx, store, deviceclient.Fetch); err != nil {
+			return err
+		}
+		if _, err := store.InternetRangeFiles().Content(store.LKG().View); err == nil {
+			return nil
+		}
+		timer := time.NewTimer(5 * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
 	}
 }
 

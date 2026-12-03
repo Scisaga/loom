@@ -19,7 +19,6 @@ type wgRecoveryFixture struct {
 	keys      map[string]ed25519.PrivateKey
 	link      NetworkLink
 	histories []WGPortRecoveryReports
-	input     WGPortRecoveryResource
 }
 
 func newWGRecoveryFixture(t *testing.T) *wgRecoveryFixture {
@@ -42,9 +41,6 @@ func newWGRecoveryFixture(t *testing.T) *wgRecoveryFixture {
 	}
 	registerTestWireGuardIdentities(t, &f.p)
 	f.link = testDerivedLink(t, f.p, "demo-entry", "demo-exit")
-	head := ReleaseDigest([]byte("demo-current-resource"))
-	f.p.Targets = append(f.p.Targets, TargetState{TargetKind: "resource", TargetID: f.link.ResourceID, MaterialIDs: []string{head}})
-	f.input = WGPortRecoveryResource{ResourceID: f.link.ResourceID, Ports: []int{51820, 51822, 51821}, Changes: []WGPortRecoveryChange{{MaterialID: head, ReceivedAt: f.now.Add(-10 * time.Minute)}}}
 	for i, before := range []time.Duration{41 * time.Second, 21 * time.Second, time.Second} {
 		at := f.now.Add(-before)
 		sample := f.sample(t, f.link, at, "unavailable")
@@ -75,7 +71,7 @@ func (f *wgRecoveryFixture) sample(t *testing.T, link NetworkLink, at time.Time,
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Observation{Level: "link", ResourceID: link.ResourceID, LinkID: link.ID, SpecDigest: spec, Target: net.JoinHostPort(link.ProbeTarget.Host, "53"), Action: "wireguard_echo", NetworkGeneration: "demo-underlay", Result: result, ObservedAt: at.UnixMilli(), ValidUntil: at.Add(30 * time.Second).UnixMilli()}
+	return Observation{Level: "link", ResourceID: link.ResourceID, LinkID: link.ID, SpecDigest: spec, Target: net.JoinHostPort(link.ProbeTarget.Host, strconv.Itoa(link.ProbeTarget.Port)), Action: link.ProbeTarget.Action, NetworkGeneration: "demo-underlay", Result: result, ObservedAt: at.UnixMilli(), ValidUntil: at.Add(30 * time.Second).UnixMilli()}
 }
 
 func (f *wgRecoveryFixture) report(t *testing.T, id string, sequence U64, at time.Time, samples []Observation) DeviceReport {
@@ -132,10 +128,9 @@ func TestWGPortRecoveryUsesOriginalSustainedFailureWithoutChangingAuthority(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := WGPortRecovery(f.p, f.histories, []WGPortRecoveryResource{f.input}, f.now)
-	want := []WGPortRecoverySuggestion{{ResourceID: f.link.ResourceID, FromPort: 51820, ToPort: 51822, LinkID: f.link.ID, SourceNodeID: "demo-entry", FailureSince: f.now.Add(-41 * time.Second).UnixMilli()}}
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatal("sustained pair failure did not propose the first allowed new port", err, got)
+	got, err := f.failures()
+	if err != nil || len(got) != 1 || !got[f.link.ID] {
+		t.Fatal("original sustained failure was not attributed to its directed peer", err, got)
 	}
 	after, _ := json.Marshal(f.p)
 	if string(before) != string(after) {
@@ -147,7 +142,7 @@ func TestWGPortRecoveryUsesOriginalSustainedFailureWithoutChangingAuthority(t *t
 		f.histories[0].Reports[i], f.histories[0].Reports[j] = f.histories[0].Reports[j], f.histories[0].Reports[i]
 	}
 	f.histories[0].Reports = append(f.histories[0].Reports, f.histories[0].Reports[0])
-	again, err := WGPortRecovery(f.p, f.histories, []WGPortRecoveryResource{f.input}, f.now)
+	again, err := f.failures()
 	if err != nil || !reflect.DeepEqual(got, again) {
 		t.Fatal("input order, duplicate originals or policy restart changed the proposal", err, again)
 	}
@@ -170,7 +165,7 @@ func TestWGPortRecoveryRetainsActualFailuresAcrossUnrelatedReports(t *testing.T)
 		if expired {
 			f.now = f.now.Add(25 * time.Second)
 		}
-		got, err := WGPortRecovery(f.p, f.histories, []WGPortRecoveryResource{f.input}, f.now)
+		got, err := f.failures()
 		if err != nil || (len(got) == 1) == expired {
 			t.Fatal("unrelated report reset a real failure or extended its original validity", expired, err, got)
 		}
@@ -272,7 +267,7 @@ func TestWGPortRecoveryRejectsInsufficientOrUnqualifiedFailure(t *testing.T) {
 		{"receiver wrong listener identity", func(t *testing.T, f *wgRecoveryFixture) {
 			f.change(t, 1, 0, func(r *DeviceReport) {
 				for i := range *r.Runtime.Resources {
-					if (*r.Runtime.Resources)[i].ResourceID == f.input.ResourceID {
+					if (*r.Runtime.Resources)[i].ResourceID == f.link.ResourceID {
 						(*r.Runtime.Resources)[i].ListenerID = "demo-wrong-listener"
 					}
 				}
@@ -282,7 +277,7 @@ func TestWGPortRecoveryRejectsInsufficientOrUnqualifiedFailure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newWGRecoveryFixture(t)
 			tc.change(t, f)
-			got, err := WGPortRecovery(f.p, f.histories, []WGPortRecoveryResource{f.input}, f.now)
+			got, err := f.failures()
 			if err != nil || len(got) != 0 {
 				t.Fatal("unqualified evidence proposed a port update", err, got)
 			}
@@ -290,43 +285,12 @@ func TestWGPortRecoveryRejectsInsufficientOrUnqualifiedFailure(t *testing.T) {
 	}
 }
 
-func TestWGPortRecoveryLimitsDeriveFromExistingDurableFacts(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		edit func(*wgRecoveryFixture)
-		want bool
-	}{
-		{"cooldown", func(f *wgRecoveryFixture) {
-			f.input.Changes[0].ReceivedAt = f.now.Add(-3*time.Minute + time.Millisecond)
-		}, false},
-		{"cooldown boundary", func(f *wgRecoveryFixture) { f.input.Changes[0].ReceivedAt = f.now.Add(-3 * time.Minute) }, true},
-		{"missing receipt", func(f *wgRecoveryFixture) { f.input.Changes = nil }, false},
-		{"zero receipt", func(f *wgRecoveryFixture) { f.input.Changes[0].ReceivedAt = time.Time{} }, false},
-		{"future receipt", func(f *wgRecoveryFixture) { f.input.Changes[0].ReceivedAt = f.now.Add(time.Second) }, false},
-		{"three automatic attempts", func(f *wgRecoveryFixture) {
-			for _, label := range []string{"demo-attempt-one", "demo-attempt-two", "demo-attempt-three"} {
-				f.input.Changes = append(f.input.Changes, WGPortRecoveryChange{MaterialID: ReleaseDigest([]byte(label)), ReceivedAt: f.now.Add(-20 * time.Minute), Automatic: true})
-			}
-		}, false},
-		{"manual changes do not consume automatic budget", func(f *wgRecoveryFixture) {
-			for _, label := range []string{"demo-manual-one", "demo-manual-two", "demo-manual-three"} {
-				f.input.Changes = append(f.input.Changes, WGPortRecoveryChange{MaterialID: ReleaseDigest([]byte(label)), ReceivedAt: f.now.Add(-20 * time.Minute)})
-			}
-		}, true},
-		{"expired attempt and duplicate receipt", func(f *wgRecoveryFixture) {
-			change := WGPortRecoveryChange{MaterialID: ReleaseDigest([]byte("demo-attempt")), ReceivedAt: f.now.Add(-time.Hour - time.Millisecond), Automatic: true}
-			f.input.Changes = append(f.input.Changes, change, change, change)
-		}, true},
-		{"no alternate mapped port", func(f *wgRecoveryFixture) { f.input.Ports = []int{51820} }, false},
-		{"conflicted current resource", func(f *wgRecoveryFixture) { f.p.Targets[len(f.p.Targets)-1].Conflicted = true }, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newWGRecoveryFixture(t)
-			tc.edit(f)
-			got, err := WGPortRecovery(f.p, f.histories, []WGPortRecoveryResource{f.input}, f.now)
-			if err != nil || (len(got) == 1) != tc.want {
-				t.Fatal("existing fact timing did not enforce the durable bound", err, got)
-			}
-		})
+func (f *wgRecoveryFixture) failures() (map[string]bool, error) {
+	links, err := DerivedNetworkLinks(f.p)
+	if err != nil {
+		return nil, err
 	}
+	return peerPortFailuresFromReports(f.p, links, f.histories, f.now, func(id string) (DeviceView, error) {
+		return ProjectDeviceView(f.p, id)
+	})
 }

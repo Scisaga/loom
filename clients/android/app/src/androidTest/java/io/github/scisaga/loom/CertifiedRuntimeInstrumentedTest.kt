@@ -3,6 +3,8 @@ package io.github.scisaga.loom
 import android.content.Intent
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
@@ -13,7 +15,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextReplacement
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
@@ -40,6 +41,9 @@ import java.math.BigInteger
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.cert.CertificateFactory
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.KeyManagerFactory
@@ -86,6 +90,32 @@ class CertifiedRuntimeInstrumentedTest {
         val reportDiagnostics = args.getString("demoReportDiagnostics") == "true"
         val device = UiDevice.getInstance(instrumentation)
         assertEquals("1", device.executeShellCommand("getprop ro.kernel.qemu").trim())
+        fun clickSystem(selector: BySelector, label: String) {
+            val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+            while (System.nanoTime() < end) {
+                device.waitForIdle(1_000)
+                val node = device.wait(Until.findObject(selector), 1_000) ?: continue
+                try {
+                    node.click()
+                    return
+                } catch (_: StaleObjectException) {
+                    // DocumentsUI replaces its loading rows; resolve the real row again.
+                }
+            }
+            error(label)
+        }
+        fun importInvitation(filename: String) {
+            compose.onNodeWithTag("tab-configuration").performClick()
+            compose.onNodeWithTag("import-new-profile").performScrollTo().performClick()
+            val invitation = By.res("android:id/title").text(filename)
+            if (!device.wait(Until.hasObject(invitation), 3_000)) {
+                clickSystem(By.desc("Show roots"), "normal document picker did not open")
+                assertTrue("document picker drawer did not open", device.wait(Until.hasObject(By.text("Open from")), 10_000))
+                clickSystem(By.res("android:id/title").text("Downloads"), "Downloads root is absent")
+                assertTrue("Downloads navigation did not finish", device.wait(Until.gone(By.text("Open from")), 10_000))
+            }
+            clickSystem(invitation, "normal document picker did not expose the demo invitation")
+        }
         val context = instrumentation.targetContext
         val directory = checkNotNull(context.getExternalFilesDir(null))
         val fixture = JSONObject(File(directory, "demo-runtime.json").readText())
@@ -103,8 +133,13 @@ class CertifiedRuntimeInstrumentedTest {
             SSLContext.setDefault(tls)
         }
         activity = ActivityScenario.launch(MainActivity::class.java)
-        args.getString("demoNewProfile")?.let { name ->
-            check(!resume)
+        if (args.getString("demoInternetRanges") == "true") {
+            device.wait(Until.findObject(By.res("com.android.permissioncontroller:id/permission_allow_button")), 3_000)?.click()
+        }
+        val demoName = args.getString("demoNewProfile")
+        val shouldJoin = !resume && args.getString("demoJoined") != "true"
+        if (demoName != null) {
+            check(shouldJoin)
             // End a previous fixture through the service's ordinary stop
             // command; retain every profile and its protected identity.
             ContextCompat.startForegroundService(
@@ -114,16 +149,17 @@ class CertifiedRuntimeInstrumentedTest {
                 !VpnConnectionPreference(context).desiredConnected() &&
                     VpnRuntime.status.value.phase == ConnectionPhase.DISCONNECTED
             }
-            compose.onNodeWithTag("tab-configuration").performClick()
-            compose.onNodeWithTag("add-profile").performScrollTo().performClick()
-            compose.onNodeWithTag("profile-name-input").performTextReplacement(name)
-            compose.onNodeWithText("保存").performClick()
-            compose.waitUntil(10_000) {
-                val catalog = ProfileCatalog.get(context).state.value
-                catalog.profiles.any { it.id == catalog.viewedProfileId && it.name == name }
-            }
         }
-        val profileID = ProfileCatalog.get(context).state.value.viewedProfileId
+        val catalog = ProfileCatalog.get(context)
+        if (shouldJoin) {
+            val previous = catalog.state.value
+            importInvitation("demo-android.loom-invite")
+            compose.waitUntil(15_000) { catalog.state.value.profiles.size == previous.profiles.size + 1 }
+            val created = checkNotNull(catalog.state.value.viewed)
+            assertTrue(created.id != previous.viewedProfileId)
+            if (demoName != null) catalog.rename(created.id, demoName)
+        }
+        val profileID = catalog.state.value.viewedProfileId
         val enrollment = EnrollmentManager.get(context)
         val routing = RouteManager.get(context)
         var nextReportDiagnostic = 0L
@@ -147,20 +183,6 @@ class CertifiedRuntimeInstrumentedTest {
                 ready = condition()
             }
             assertTrue(label + "; enrollment=" + enrollment.status(profileID).value + "; runtime=" + VpnRuntime.status.value, ready)
-        }
-        fun clickSystem(selector: BySelector, label: String) {
-            val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
-            while (System.nanoTime() < end) {
-                device.waitForIdle(1_000)
-                val node = device.wait(Until.findObject(selector), 1_000) ?: continue
-                try {
-                    node.click()
-                    return
-                } catch (_: StaleObjectException) {
-                    // DocumentsUI replaces its loading rows; resolve the real row again.
-                }
-            }
-            error(label)
         }
         fun mark(name: String, connected: Boolean = true) {
             compose.waitForIdle()
@@ -306,23 +328,113 @@ class CertifiedRuntimeInstrumentedTest {
             }
         }
 
-        if (!resume && args.getString("demoJoined") != "true") {
-            compose.onNodeWithTag("tab-configuration").performClick()
-            await("new profile must finish loading before file import", 15) {
-                enrollment.status(profileID).value.phase == EnrollmentPhase.NOT_JOINED
-            }
-            compose.waitForIdle()
-            click("import-invite")
-            val invitation = By.res("android:id/title").text("demo-android.loom-invite")
-            if (!device.wait(Until.hasObject(invitation), 3_000)) {
-                clickSystem(By.desc("Show roots"), "normal document picker did not open")
-                assertTrue("document picker drawer did not open", device.wait(Until.hasObject(By.text("Open from")), 10_000))
-                clickSystem(By.res("android:id/title").text("Downloads"), "Downloads root is absent")
-                assertTrue("Downloads navigation did not finish", device.wait(Until.gone(By.text("Open from")), 10_000))
-            }
-            clickSystem(invitation, "normal document picker did not expose the demo invitation")
-        }
         await("private join or protected restart must restore the certified profile") { enrollment.status(profileID).value.phase == EnrollmentPhase.READY }
+        if (args.getString("demoInternetRanges") == "true") {
+            val scopes = fixture.getJSONArray("scopes")
+            fun choices() = routing.status(profileID).value.services.associate { it.serviceID to (it.policyID to it.enabled) }
+            fun scopedBusiness(): Boolean = (0 until scopes.length()).all { index ->
+                val target = scopes.getJSONObject(index)
+                runCatching {
+                    Socket().use { socket ->
+                        val port = target.getInt("port")
+                        socket.connect(InetSocketAddress(target.getString("host"), port), 3_000)
+                        socket.soTimeout = 3_000
+                        (tls.socketFactory.createSocket(socket, "demo.example", port, false) as SSLSocket).use { stream ->
+                            stream.sslParameters = stream.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                            stream.startHandshake()
+                            stream.outputStream.write("GET /demo-scope HTTP/1.1\r\nHost: demo.example\r\nConnection: close\r\n\r\n".toByteArray())
+                            val body = stream.inputStream.bufferedReader().readText()
+                            body.startsWith("HTTP/1.0 200") && body.endsWith(target.getString("token"))
+                        }
+                    }
+                }.getOrElse {
+                    android.util.Log.w("LoomCertifiedFixture", "Scoped HTTPS failed: ${it.javaClass.simpleName}: ${it.message}")
+                    false
+                }
+            }
+            fun reportStep(name: String) {
+                kotlinx.coroutines.runBlocking { HealthReporter(context, profileID).send() }
+                mark(name)
+                await("control must independently verify the signed report", 90) { File(directory, "$name.ack").isFile }
+            }
+            compose.onNodeWithTag("tab-configuration").performClick()
+            for (index in 0 until scopes.length()) {
+                val item = scopes.getJSONObject(index)
+                val service = item.getString("service")
+                val policy = item.getString("policy")
+                click("service-policy-$service-$policy")
+                await("selected policy persists for $service", 25) { choices()[service] == (policy to true) }
+            }
+            val initial = choices()
+            assertEquals(3, initial.count { it.value.second })
+            connect()
+            await("all three scopes complete ordinary HTTPS on the real VPN", 45) { scopedBusiness() }
+            reportStep("demo-ranges-initial.json")
+
+            val international = scopes.getJSONObject(1)
+            val service = international.getString("service")
+            val alternative = international.getString("alternative")
+            compose.onNodeWithTag("tab-configuration").performClick()
+            click("service-policy-$service-$alternative")
+            await("switching one service must retain the other saved choices") {
+                choices() == initial + (service to (alternative to true)) &&
+                    routing.status(profileID).value.currentPaths.size == 3
+            }
+            compose.onNodeWithTag("tab-connection").performClick()
+            await("all three scopes remain usable after switching the international policy", 45) { scopedBusiness() }
+            reportStep("demo-ranges-switched.json")
+
+            compose.onNodeWithTag("tab-configuration").performClick()
+            click("service-enabled-$service")
+            await("disabling the scope retains its selection and the other active scopes") {
+                choices() == initial + (service to (alternative to false)) &&
+                    routing.status(profileID).value.currentPaths.size == 2
+            }
+            compose.onNodeWithTag("tab-connection").performClick()
+            await("default Internet handles the disabled range target", 45) { scopedBusiness() }
+            reportStep("demo-ranges-disabled.json")
+            if (args.getString("demoTabletProfiles") == "true") {
+                importInvitation("demo-android-tablet.loom-invite")
+                await("file import creates a distinct viewed profile") {
+                    catalog.state.value.viewedProfileId.let { it.isNotEmpty() && it != profileID }
+                }
+                val second = checkNotNull(catalog.state.value.viewed)
+                await("second profile joins without stopping the first") {
+                    enrollment.status(second.id).value.phase == EnrollmentPhase.READY
+                }
+                assertEquals(profileID, VpnRuntime.status.value.activeProfileId)
+                val scope = scopes.getJSONObject(0)
+                val serviceId = scope.getString("service")
+                val policyId = scope.getString("policy")
+                click("service-policy-$serviceId-$policyId")
+                await("second profile persists its own policy") {
+                    routing.status(second.id).value.services.any { it.serviceID == serviceId && it.policyID == policyId && it.enabled }
+                }
+                device.executeShellCommand("wm size 1280x800")
+                try {
+                    compose.onNodeWithTag("tab-connection").performClick()
+                    compose.onNodeWithTag("tablet-switch-$profileID").assertIsOn()
+                    compose.onNodeWithTag("tablet-switch-${second.id}").assertIsOff()
+                    click("tablet-switch-${second.id}")
+                    await("second profile must apply its real VPN before becoming active") {
+                        VpnRuntime.status.value.activeProfileId == second.id && VpnRuntime.status.value.phase == ConnectionPhase.CONNECTED
+                    }
+                    compose.onNodeWithTag("path-profile-name").assertTextEquals(second.name)
+                    compose.onNodeWithTag("tablet-switch-$profileID").assertIsOff()
+                    compose.onNodeWithTag("tablet-switch-${second.id}").assertIsOn()
+                    click("tablet-switch-${second.id}")
+                    await("tablet switch clears the VPN and reconnect intent") {
+                        VpnRuntime.status.value.phase == ConnectionPhase.DISCONNECTED && !VpnConnectionPreference(context).desiredConnected()
+                    }
+                } finally {
+                    device.executeShellCommand("wm size 412x915")
+                }
+            } else {
+                click("connection-toggle")
+            }
+            await("normal stop releases the emulator VPN") { VpnRuntime.status.value.phase == ConnectionPhase.DISCONNECTED }
+            return
+        }
         connect()
         if (deployed) {
             require(!independentServices)
@@ -432,11 +544,20 @@ class CertifiedRuntimeInstrumentedTest {
                 compose.onNodeWithTag(tab).performClick()
                 rows.forEach { row ->
                     val parent = hasAnyAncestor(hasTestTag("business-target-${row.scope}-${row.target}"))
-                    for (text in listOf(row.target, "采样：${row.observedAt}", "有效至：${row.validUntil}")) {
-                        compose.onNode(parent and hasText(text)).performScrollTo().assertIsDisplayed()
+                    compose.onNode(parent and hasText(row.target)).performScrollTo().assertIsDisplayed()
+                    for ((label, original) in listOf("采样" to row.observedAt, "有效至" to row.validUntil)) {
+                        val utc = Instant.parse(original).atOffset(ZoneOffset.UTC)
+                        val full = hasText("$label：$original") or hasText("$label $original", substring = true)
+                        val compact = hasText("${utc.toLocalDate()} UTC", substring = true) and
+                            hasText("$label ${DateTimeFormatter.ISO_LOCAL_TIME.format(utc)}", substring = true)
+                        compose.onNode(parent and (full or compact)).performScrollTo().assertIsDisplayed()
                     }
-                    val expected = if (row.current) "当前目标观测：可用" else "历史目标观测：不可用 · 当前结果未知"
-                    compose.onNode(parent and hasText(expected)).performScrollTo().assertIsDisplayed()
+                    val expected = if (row.current) {
+                        hasText("当前目标观测：可用") or hasText("当前可用")
+                    } else {
+                        hasText("历史目标观测：不可用 · 当前结果未知") or hasText("历史不可用 · 当前未知")
+                    }
+                    compose.onNode(parent and expected).performScrollTo().assertIsDisplayed()
                 }
             }
             assertEquals(ConnectionPhase.CONNECTED, VpnRuntime.status.value.phase)

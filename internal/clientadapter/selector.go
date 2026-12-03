@@ -292,17 +292,50 @@ func WaitSelector(ctx context.Context, selector Selector, scopes []string) error
 // connections retain their pinned paths and current authorization checks;
 // explicit rebuilding closes them separately. Cleanup outlives a cancelled
 // request but is bounded; a failed readback is never reported applied.
-func RejectSelections(ctx context.Context, selector Selector, scopes []string) (map[string]string, error) {
+func RejectSelections(ctx context.Context, selector Selector, scopes []string, preferences ...clientmodel.Preference) (map[string]string, error) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	readback := map[string]string{}
 	var failures []error
 	for _, scope := range scopes {
+		if strings.HasPrefix(scope, "internet:") {
+			selector, ok := selector.(interface {
+				ReadSelection(context.Context, string) (clientmodel.Selection, error)
+				ApplySelection(context.Context, clientmodel.Selection, clientmodel.Selection) (clientmodel.Selection, error)
+			})
+			if !ok {
+				failures = append(failures, errors.New("scoped rejection requires complete selector readback"))
+				continue
+			}
+			current, err := selector.ReadSelection(cleanup, scope)
+			if err != nil {
+				failures = append(failures, err)
+				continue
+			}
+			policy := current.PolicyID
+			if len(preferences) != 0 {
+				policy = preferences[0].PolicyForScope(scope)
+			}
+			desired := clientmodel.Selection{Scope: scope, PolicyID: policy, CandidateID: BlockedSelection, Targets: map[string]string{}, Choices: map[string]protocol.RouteChoice{}}
+			actual := current
+			if !SameSelection(current, desired) {
+				actual, err = selector.ApplySelection(cleanup, current, desired)
+			}
+			if err != nil || !SameSelection(actual, desired) {
+				failures = append(failures, errors.Join(errors.New("scoped rejection was not applied"), err))
+			} else {
+				readback[scope] = actual.CandidateID
+			}
+			continue
+		}
 		if err := selector.Set(cleanup, scope, BlockedSelection); err != nil {
 			failures = append(failures, fmt.Errorf("reject %s: %w", scope, err))
 		}
 	}
 	for _, scope := range scopes {
+		if strings.HasPrefix(scope, "internet:") {
+			continue
+		}
 		actual, err := selector.Read(cleanup, scope)
 		if err != nil {
 			failures = append(failures, err)

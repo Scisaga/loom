@@ -209,6 +209,8 @@ type ResourceReadback struct {
 	CertificateDigest string `json:"certificate_digest"`
 	ACLDigest         string `json:"acl_digest"`
 	PublicKey         string `json:"public_key,omitempty"`
+	WireGuardUDPPorts []int  `json:"wireguard_udp_ports,omitempty"`
+	Hysteria2UDPPorts []int  `json:"hysteria2_udp_ports,omitempty"`
 }
 
 func (value ResourceReadback) Validate() error {
@@ -220,7 +222,24 @@ func (value ResourceReadback) Validate() error {
 		err != nil || ipErr != nil || ip.Zone() != "" || ip.String() != host || numberErr != nil || number < 1 || number > 65535 || net.JoinHostPort(host, strconv.Itoa(number)) != value.Listen {
 		return errors.New("resource execution readback is invalid")
 	}
+	if value.WireGuardUDPPorts != nil && (value.PublicKey == "" || len(value.WireGuardUDPPorts) == 0) ||
+		value.Hysteria2UDPPorts != nil && (value.CertificateDigest == "" || len(value.Hysteria2UDPPorts) == 0) {
+		return errors.New("alternate UDP port readback must match the listener's identity")
+	}
+	ports := value.AlternateUDPPorts()
+	for i, port := range ports {
+		if port < 1 || port > 65535 || i > 0 && ports[i-1] >= port {
+			return errors.New("alternate UDP ports are not uniquely sorted")
+		}
+	}
 	return nil
+}
+
+func (value ResourceReadback) AlternateUDPPorts() []int {
+	if value.PublicKey != "" {
+		return value.WireGuardUDPPorts
+	}
+	return value.Hysteria2UDPPorts
 }
 
 type ComponentReadback struct {
@@ -395,24 +414,26 @@ func ValidateReportObservations(observations []Observation, networkGeneration st
 }
 
 type DeviceReport struct {
-	LANPolicyIDs      map[string]string     `json:"lan_policy_ids,omitempty"`
-	PolicyID          string                `json:"policy_id,omitempty"`
-	WireGuardCounters *WireGuardCounters    `json:"wireguard_counters,omitempty"`
-	Schema            int                   `json:"schema"`
-	NetworkID         string                `json:"network_id"`
-	DeviceID          string                `json:"device_id"`
-	ReportSequence    U64                   `json:"report_sequence"`
-	ViewDigest        string                `json:"view_digest"`
-	NetworkGeneration string                `json:"network_generation"`
-	ReportedAt        int64                 `json:"reported_at"`
-	Selections        []ReportSelection     `json:"selections"`
-	Preference        *ReportPreference     `json:"preference,omitempty"`
-	PolicyChoices     *[]PolicyChoice       `json:"policy_choices,omitempty"`
-	LocalNetworks     *[]LocalNetworkPrefix `json:"local_networks,omitempty"`
-	Observations      []Observation         `json:"observations"`
-	Runtime           RuntimeReadback       `json:"runtime"`
-	Components        []ComponentReadback   `json:"components"`
-	Signature         string                `json:"signature"`
+	ServicePolicyIDs          *map[string]string    `json:"service_policy_ids,omitempty"`
+	EnabledInternetServiceIDs *[]string             `json:"enabled_internet_service_ids,omitempty"`
+	LANPolicyIDs              map[string]string     `json:"lan_policy_ids,omitempty"`
+	PolicyID                  string                `json:"policy_id,omitempty"`
+	WireGuardCounters         *WireGuardCounters    `json:"wireguard_counters,omitempty"`
+	Schema                    int                   `json:"schema"`
+	NetworkID                 string                `json:"network_id"`
+	DeviceID                  string                `json:"device_id"`
+	ReportSequence            U64                   `json:"report_sequence"`
+	ViewDigest                string                `json:"view_digest"`
+	NetworkGeneration         string                `json:"network_generation"`
+	ReportedAt                int64                 `json:"reported_at"`
+	Selections                []ReportSelection     `json:"selections"`
+	Preference                *ReportPreference     `json:"preference,omitempty"`
+	PolicyChoices             *[]PolicyChoice       `json:"policy_choices,omitempty"`
+	LocalNetworks             *[]LocalNetworkPrefix `json:"local_networks,omitempty"`
+	Observations              []Observation         `json:"observations"`
+	Runtime                   RuntimeReadback       `json:"runtime"`
+	Components                []ComponentReadback   `json:"components"`
+	Signature                 string                `json:"signature"`
 }
 
 func (report DeviceReport) unsigned() map[string]any {
@@ -422,6 +443,10 @@ func (report DeviceReport) unsigned() map[string]any {
 	}
 	if report.LANPolicyIDs != nil {
 		value["lan_policy_ids"] = report.LANPolicyIDs
+	}
+	if report.ServicePolicyIDs != nil && report.EnabledInternetServiceIDs != nil {
+		value["service_policy_ids"] = *report.ServicePolicyIDs
+		value["enabled_internet_service_ids"] = *report.EnabledInternetServiceIDs
 	}
 	if report.WireGuardCounters != nil {
 		value["wireguard_counters"] = *report.WireGuardCounters
@@ -467,6 +492,22 @@ func (report DeviceReport) validateFields() error {
 	if report.PolicyChoices != nil && (ValidatePolicyChoices(*report.PolicyChoices) != nil || report.Preference != nil) {
 		return errors.New("invalid or ambiguous current policy choices")
 	}
+	if report.ServicePolicyIDs != nil || report.EnabledInternetServiceIDs != nil {
+		if report.ServicePolicyIDs == nil || *report.ServicePolicyIDs == nil || report.EnabledInternetServiceIDs == nil || validateIDSet(*report.EnabledInternetServiceIDs) != nil ||
+			report.PolicyID != "" || report.LANPolicyIDs != nil || report.PolicyChoices != nil || report.Preference != nil {
+			return errors.New("invalid per-Service report preference")
+		}
+		for service, policy := range *report.ServicePolicyIDs {
+			if ValidateID(service) != nil || ValidateID(policy) != nil {
+				return errors.New("invalid reported Service or Policy identity")
+			}
+		}
+		for _, service := range *report.EnabledInternetServiceIDs {
+			if (*report.ServicePolicyIDs)[service] == "" {
+				return errors.New("enabled Internet Service lacks a saved choice")
+			}
+		}
+	}
 
 	if report.LocalNetworks != nil {
 		if *report.LocalNetworks == nil {
@@ -479,7 +520,7 @@ func (report DeviceReport) validateFields() error {
 		}
 	}
 	for index, selection := range report.Selections {
-		if ValidateID(selection.ServiceID) != nil || ValidateDigest(selection.CandidateID) != nil || selection.PolicyID != "" && ValidateID(selection.PolicyID) != nil || report.PolicyChoices != nil && selection.PolicyID == "" || !validReportSelectionTarget(selection.Target) || (report.PolicyID != "" || report.LANPolicyIDs != nil) && selection.PolicyID != report.SelectedPolicy(selection.ServiceID) || index > 0 && report.Selections[index-1].ServiceID+"\x00"+report.Selections[index-1].Target >= selection.ServiceID+"\x00"+selection.Target {
+		if ValidateID(selection.ServiceID) != nil || ValidateDigest(selection.CandidateID) != nil || selection.PolicyID != "" && ValidateID(selection.PolicyID) != nil || report.PolicyChoices != nil && selection.PolicyID == "" || !validReportSelectionTarget(selection.Target) || (report.PolicyID != "" || report.LANPolicyIDs != nil || report.ServicePolicyIDs != nil) && (selection.PolicyID == "" || selection.PolicyID != report.SelectedPolicy(selection.ServiceID)) || index > 0 && report.Selections[index-1].ServiceID+"\x00"+report.Selections[index-1].Target >= selection.ServiceID+"\x00"+selection.Target {
 			return errors.New("report selections are invalid or not uniquely sorted")
 		}
 	}
@@ -559,6 +600,9 @@ func (response DeviceReportResponse) Validate() error {
 
 // SelectedPolicy samples current local intent; it never grants that intent.
 func (report DeviceReport) SelectedPolicy(serviceID string) string {
+	if report.ServicePolicyIDs != nil {
+		return (*report.ServicePolicyIDs)[serviceID]
+	}
 	if policy := report.LANPolicyIDs[serviceID]; policy != "" {
 		return policy
 	}

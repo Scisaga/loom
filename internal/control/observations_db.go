@@ -77,8 +77,11 @@ func observationStructure(tx *bolt.Tx) error {
 	if tx.Bucket(observationBucket) == nil {
 		return errors.New("original report bucket is missing")
 	}
+	if err := validateReportRetention(tx); err != nil {
+		return err
+	}
 	return tx.ForEach(func(name []byte, bucket *bolt.Bucket) error {
-		if (!bytes.Equal(name, observationBucket) && !bytes.Equal(name, reportIndexBucket) && !bytes.Equal(name, reportReceptionBucket)) || bucket.Sequence() != 0 {
+		if (!bytes.Equal(name, observationBucket) && !bytes.Equal(name, reportIndexBucket) && !bytes.Equal(name, reportReceptionBucket) && !bytes.Equal(name, reportRetentionBucket)) || bucket.Sequence() != 0 {
 			return errors.New("unknown observation bucket or independent sequence")
 		}
 		return nil
@@ -87,6 +90,10 @@ func observationStructure(tx *bolt.Tx) error {
 
 // One daemon owns the handle. Maintenance opens it only after that owner stops.
 func openReportDatabase(ctx context.Context, path string, readOnly bool) (*bolt.DB, os.FileInfo, error) {
+	return openReportDatabaseWithLimit(ctx, path, readOnly, reportDatabaseLimit)
+}
+
+func openReportDatabaseWithLimit(ctx context.Context, path string, readOnly bool, limit int64) (*bolt.DB, os.FileInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -97,11 +104,14 @@ func openReportDatabase(ctx context.Context, path string, readOnly bool) (*bolt.
 	if !controlPrivateRegular(entry) || entry.Size() == 0 {
 		return nil, nil, errors.New("observation database must be a nonempty protected regular file")
 	}
+	if limit > 0 && entry.Size() > limit {
+		return nil, nil, errors.New("report database exceeds its disk limit; stop control and run control prune-reports")
+	}
 	// bbolt subtracts its 50 ms retry interval before deciding to retry. A
 	// 50 ms timeout therefore fails on the first contention, including the
 	// kernel's deferred file release immediately after a killed owner exits.
 	// Allow bounded startup recovery while still refusing a second live owner.
-	options := &bolt.Options{ReadOnly: readOnly, Timeout: 250 * time.Millisecond}
+	options := &bolt.Options{ReadOnly: readOnly, Timeout: 250 * time.Millisecond, MaxSize: int(limit)}
 	options.OpenFile = func(name string, flags int, mode os.FileMode) (*os.File, error) {
 		f, err := os.OpenFile(name, flags&^os.O_CREATE, mode)
 		if err != nil {
@@ -119,6 +129,7 @@ func openReportDatabase(ctx context.Context, path string, readOnly bool) (*bolt.
 	if err != nil {
 		return nil, nil, err
 	}
+	db.AllocSize = reportAllocationSize(limit)
 	if err := db.View(observationStructure); err != nil {
 		db.Close()
 		return nil, nil, err
@@ -170,6 +181,9 @@ func (store *ObservationStore) withDatabase(ctx context.Context, writable bool, 
 		return ctx.Err()
 	}
 	if writable {
+		if err := store.maintainReportBudget(ctx); err != nil {
+			return err
+		}
 		return store.db.Update(operation)
 	}
 	return store.db.View(operation)

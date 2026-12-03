@@ -2,6 +2,7 @@ package clientmodel
 
 import (
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 
@@ -13,6 +14,9 @@ func EmptyPreference() Preference { return Preference{Schema: 3} }
 // InitialPreference is used once, when the identity accepts its first LKG.
 // Later changes reconcile an existing value and never initialize it again.
 func InitialPreference(view control.DeviceView) Preference {
+	if view.InternetRanges != nil {
+		return initialScopedPreference(view)
+	}
 	services, options := PolicyOptions(view)
 	kinds := map[string]string{}
 	for _, service := range services {
@@ -66,9 +70,12 @@ func PolicyOptions(view control.DeviceView) ([]control.Service, []control.Networ
 
 // Missing grants clear the single current choice. Reauthorization or a new
 // Service cannot choose another Policy on the user's behalf.
-func ReconcilePreference(preference Preference, view control.DeviceView) (Preference, error) {
+func ReconcilePreference(preference Preference, view control.DeviceView, previous ...control.DeviceView) (Preference, error) {
 	if err := preference.Validate(); err != nil {
 		return Preference{}, err
+	}
+	if view.InternetRanges != nil || preference.HasScopedChoices() {
+		return reconcileScopedPreference(preference, view, previous)
 	}
 	result := preference.Clone()
 	result.PolicyID = ""
@@ -94,6 +101,9 @@ func ReconcilePreference(preference Preference, view control.DeviceView) (Prefer
 func ChoosePolicy(preference Preference, view control.DeviceView, policyID string) (Preference, error) {
 	if err := preference.Validate(); err != nil {
 		return Preference{}, err
+	}
+	if view.InternetRanges != nil || preference.HasScopedChoices() {
+		return chooseScopedPolicy(preference, view, policyID)
 	}
 	services, options := PolicyOptions(view)
 	kinds := map[string]string{}
@@ -129,6 +139,14 @@ func ValidatePreferenceChange(before, after Preference, view control.DeviceView)
 			return nil
 		}
 	}
+	if before.HasScopedChoices() && after.HasScopedChoices() {
+		for _, serviceID := range *before.EnabledInternetServiceIDs {
+			next, err := DisableInternetService(before, view, serviceID)
+			if err == nil && next.Equal(after) {
+				return nil
+			}
+		}
+	}
 	return errors.New("choose one granted Policy against the current protected profile")
 }
 
@@ -158,11 +176,14 @@ func SelectorScopes(view control.DeviceView) []string {
 	if !containsPolicy(view.Responsibilities, "access") {
 		return []string{}
 	}
-	scopes := []string{control.AccessSelectorScope}
+	scopes := []string{}
+	if view.InternetRanges == nil {
+		scopes = append(scopes, control.AccessSelectorScope)
+	}
 	services, _ := PolicyOptions(view)
 	for _, service := range services {
-		if service.Kind == "local_network" {
-			scopes = append(scopes, "local_network:"+service.ID)
+		if service.Kind == "local_network" || view.InternetRanges != nil {
+			scopes = append(scopes, service.Scope())
 		}
 	}
 	sort.Strings(scopes)
@@ -171,7 +192,23 @@ func SelectorScopes(view control.DeviceView) []string {
 
 // MeasurementPolicies limits access exploration to the current Internet choice
 // and independent selected LAN mappings; egress coverage remains role-owned.
-func MeasurementPolicies(preference Preference) []string {
+func MeasurementPolicies(preference Preference, views ...control.DeviceView) []string {
+	if preference.HasScopedChoices() {
+		values := make([]string, 0, len(*preference.ServicePolicyIDs))
+		if len(views) != 0 {
+			for _, service := range views[0].Services {
+				if policy := preference.PolicyForScope(service.Scope()); policy != "" {
+					values = append(values, policy)
+				}
+			}
+		} else {
+			for _, service := range *preference.EnabledInternetServiceIDs {
+				values = append(values, preference.SavedPolicyID(service))
+			}
+		}
+		slices.Sort(values)
+		return slices.Compact(values)
+	}
 	values := []string{}
 	if preference.PolicyID != "" {
 		values = append(values, preference.PolicyID)
@@ -186,7 +223,7 @@ func MeasurementPolicies(preference Preference) []string {
 }
 
 func PolicyForSelector(preference Preference, scope string) Preference {
-	if strings.HasPrefix(scope, "local_network:") {
+	if preference.HasScopedChoices() || strings.HasPrefix(scope, "local_network:") {
 		return Preference{Schema: 3, PolicyID: preference.PolicyForScope(scope)}
 	}
 	return Preference{Schema: 3, PolicyID: preference.PolicyID}
@@ -194,7 +231,10 @@ func PolicyForSelector(preference Preference, scope string) Preference {
 
 // ChangedSelectorScopes confines an explicit user operation to its Internet or
 // LAN choice. Performance-only updates never use this connection-close path.
-func ChangedSelectorScopes(before, after Preference) []string {
+func ChangedSelectorScopes(before, after Preference, views ...control.DeviceView) []string {
+	if len(views) != 0 && (before.HasScopedChoices() || after.HasScopedChoices()) {
+		return changedInternetSelectorScopes(before, after, views[0])
+	}
 	scopes := []string{}
 	if before.PolicyID != after.PolicyID {
 		scopes = append(scopes, control.AccessSelectorScope)

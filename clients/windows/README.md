@@ -12,17 +12,17 @@ enrollment and private transport are defined by
 All editions use the same enrollment, candidate, observation, and selection
 semantics.
 
-The client selects one current Internet Policy per active profile. That Policy
-uniquely determines its Service; the granted PolicyIDs are available choices,
-including multiple policies under one Service, not simultaneous Internet rules.
-The Service contains expected-service probe URLs and an optional restriction to
-those targets. With the restriction off, the URLs do not form an Internet allowlist.
-There is no separate Destinations editor, Probe object, or geographic classifier.
-LAN authorization remains independent. See the [current business baseline](../../docs/core/control-model.md#服务与策略的当前业务基线).
+The active profile can enable multiple granted Internet Services, each with one
+Policy. One enabled Service can supply the empty-range fallback. The shared
+**服务策略** dropdown lists choices as service and policy pairs and supports
+searching. Choosing a policy enables or updates its Service. **停用** retains
+that Service's saved policy for reuse. Each enabled Service matches original
+targets against its certified range. Probe URLs provide business observations.
+LAN choices remain independent. See the [current business baseline](../../docs/core/control-model.md#服务与策略的当前业务基线).
 
-The current protected preference contains one Internet Policy and independent
-LAN choices. Historical global or per-Service settings are inputs to an explicit
-forward replacement. The `migrate-policy-selection` command consumes a certified
+The protected preference stores a policy per Service and the set of enabled
+Internet Services. Historical choices are inputs to explicit forward replacement.
+The `migrate-policy-selection` command consumes a certified
 replacement View with `-state`, `-view`, and `-evidence`; UI and data-plane locks
 must be available. It preserves the original protected bytes, identity, keys,
 high-water/floor, latch, and report sequence. The replacement must advance the
@@ -58,10 +58,8 @@ Effective control signs an Invite for exact duties and grants
 
 There is no Windows `enroll` command and no join secret on the command line.
 The sidebar `+` action opens the import panel; **加入并保存** is the only normal
-join action. First use has an empty profile list and an **添加连接配置** action;
-it does not create an empty profile automatically. The `join-empty` screenshot
-is an exceptional existing-entry comparison, not the first-use screen or a step
-after the import draft. Android can also retain an empty catalog, but creates an initial unjoined profile on first installation.
+join action. First use has an empty profile list and an **添加连接配置** action.
+The `join-empty` screenshot covers an existing entry that still needs enrollment.
 A pending join can be resumed with the same capability, request ID,
 and identity. A profile is added to the local index only after its protected
 authority has committed. The index contains UI names, ordering, selection, and
@@ -95,7 +93,7 @@ continuous bounded measurements do not stop after finding one usable path. Busin
 candidate, actual target and network generation; a result for one Service does
 not establish another Service's health.
 
-The current Policy determines the Service and optional target restriction.
+Each selected Policy belongs to one Service with its own certified range.
 Diagnostics retain the actual target, original execution context, result, time,
 and expiry; historical results for inactive Policies are explicitly historical. Missing, expired, conflicting, or
 incorrectly bound samples cannot establish current health. The selector readback
@@ -262,6 +260,12 @@ edition-specific logo.
 
 ## Native visual review
 
+The Windows client follows the system app appearance with a blue-violet
+accent. The sidebar uses a 24 DIP in-place rename field with a 4 DIP radius
+and an 8 DIP left inset.
+Profile status text is centered 46 DIP from the top of each row. Selection
+uses an accent background, and a check identifies the running connection.
+
 The committed PNGs in `testdata/ui-golden` come from the production
 `portableGUI`, Win32 controls, Direct2D/DirectWrite, and the existing
 `WM_PRINT` memory capture. They are not a second renderer. Linux cross-compiles
@@ -269,8 +273,8 @@ the scenario test executable; the current fixed same-host Windows 11 VM baseline
 synthetic `demo-*` scenes at 96 DPI and `876×614px`, without MSI installation or
 real identity data.
 
-The [target prototypes](../../docs/clients/prototype-review.md#windows原生场景与目标视觉设计)
-can add or revise scenes according to requirements. They include a first-use
+The [editable prototypes](../../docs/clients/prototype-review.md#windows-原生界面与原型对照)
+reflect the current Win32 controls and show a first-use
 `profiles-empty` scene with an approved native baseline, distinguish import failure from
 runtime failure, and separate business sample times from selector readback.
 The complete Android and Windows gallery was approved together, recorded by the

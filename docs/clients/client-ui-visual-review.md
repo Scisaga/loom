@@ -20,11 +20,9 @@
 首期不声称覆盖 Android 相机画面、系统权限页、真实 VPN 连接、Windows UAC/托盘、多显示器、
 物理 DPI、ARM64、睡眠唤醒或物理网络切换。这些仍由对应真机或实体机里程碑验收。
 
-Web、Android、Windows 的目标原型均依据用户明确要求与现行模型制定。已有原生截图用于核对有效交互、
-视觉延续和实现差距，不限定目标流程、业务状态、文案、布局或场景数量。同一场景 ID 表示可对照的场景，
-不要求目标 SVG 与当前 PNG 内容或像素一致；目标可以先有原型而暂无原生截图。
-全部场景、来源和差异见[目标原型与实现对照](prototype-review.md)。原型不是客户端截图基准、
-运行时输入或领域权威；设计落到生产 UI 后，再由原生截图和正式业务入口验证实现。
+目标原型依据明确需求与现行模型制定。Android SVG 以 Compose 界面为底稿，包含已确认的添加与连接交互。
+原生截图用于核对有效交互、视觉延续和实现差距。同一场景 ID 可以对照，内容或像素可能因版本和覆盖范围而不同。
+设计落到生产 UI 后，由原生截图和正式业务入口验证。 [原型与实现对照](prototype-review.md) · [Android 场景](prototype-review.md#android-原型)
 
 本文只规定原生截图的生成、审查和基准更新。SVG 的布局、线宽、间距及人工渲染核对见
 [原型说明](prototype-review.md)，Web 的字段、操作和结果语义见[Web 投影](web-ui-projection.md)。
@@ -68,8 +66,7 @@ Windows 原生截图场景集中复用生产 `portableGUI`、真实 Win32 控件
 内存捕获；此链路不能使用 HTML、SVG 或独立页面代替生产 UI。
 [`scripts/generate_windows_prototypes.py`](../../scripts/generate_windows_prototypes.py) 仅生成设计沟通用 SVG，
 不接入 `scripts/ui-review`，不生成或更新原生 baseline，也不作为 Windows 运行时的另一套 UI。
-其固定合成内容和布局规格见[Windows 原型](prototype-review.md#windows原生场景与目标视觉设计)；
-原型重复生成、几何检查和人工渲染检查只验证设计稿，不证明原生控件、DPI 或业务交互已实现。
+原型重复生成、几何检查和人工渲染核对的是 SVG 画面。当前 Win32 状态及布局见 [Windows 原型](prototype-review.md#windows-原生界面与原型对照)。
 
 ## 场景集合与环境
 

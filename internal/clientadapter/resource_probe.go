@@ -261,7 +261,7 @@ func probeHY2FirstHop(ctx context.Context, probe control.ResourceProbe, dns []st
 			return firstHopMeasurement{}, errors.Join(append(failures, ctx.Err())...)
 		}
 		started := time.Now()
-		connection, err := dial(ctx, "udp", net.JoinHostPort(address.String(), strconv.Itoa(probe.Resource.DialPort)))
+		connection, err := dial(ctx, "udp", net.JoinHostPort(address.String(), strconv.Itoa(probe.PublicPort())))
 		record("underlay-dial", time.Since(started), err)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("Hy2 stage=underlay-dial attempt=%d elapsed=%s: %w", index+1, time.Since(started), err))

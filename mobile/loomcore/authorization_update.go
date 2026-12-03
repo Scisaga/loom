@@ -67,7 +67,7 @@ func NewAndroidSelectionResourcesRequest(source string, body []byte) (*AndroidDe
 			return nil, ctx.Err()
 		}
 		current := selector.ConfirmRuntimePermissions(ctx, source) == nil
-		return json.Marshal(clientadapter.RuntimeApplication{Supported: true, PermissionCurrent: current, ResourcesReady: err == nil && ready, Config: source})
+		return json.Marshal(map[string]bool{"supported": true, "permission_current": current, "resources_ready": err == nil && ready})
 	}}, nil
 }
 

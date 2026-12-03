@@ -22,14 +22,14 @@ func validateCapture(capture string) error {
 // authenticated access profile and reads missing domain metadata. Keeping its
 // inbound tag preserves every route matcher; selectors and authorization are
 // not rewritten. The sole listener is loopback and cannot capture host routes.
-func deriveLinuxMixedRuntime(config string) (string, error) {
+func deriveLinuxMixedRuntime(config, nodeID string, forward bool) (string, error) {
 	var document map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(config), &document); err != nil {
 		return "", errors.New("access runtime is invalid")
 	}
 	for field := range document {
 		switch field {
-		case "log", "dns", "inbounds", "outbounds", "endpoints", "route", "experimental":
+		case "log", "dns", "inbounds", "outbounds", "endpoints", "route", "experimental", "loom_internet_ranges":
 		default:
 			return "", errors.New("explicit Mixed source contains an unsupported runtime facility")
 		}
@@ -51,16 +51,12 @@ func deriveLinuxMixedRuntime(config string) (string, error) {
 		return "", errors.New("explicit Mixed requires exactly one managed access inbound")
 	}
 	var outbounds []struct {
-		Type            string   `json:"type"`
-		Tag             string   `json:"tag"`
-		SystemInterface *bool    `json:"system_interface"`
-		InterfaceName   string   `json:"interface_name"`
-		Members         []string `json:"outbounds"`
-		Access          *struct {
-			NodeID  string `json:"node_id"`
-			Forward bool   `json:"forward"`
-		} `json:"access"`
-		Hop json.RawMessage `json:"hop"`
+		Type            string          `json:"type"`
+		Tag             string          `json:"tag"`
+		SystemInterface *bool           `json:"system_interface"`
+		InterfaceName   string          `json:"interface_name"`
+		Members         []string        `json:"outbounds"`
+		Hop             json.RawMessage `json:"hop"`
 	}
 	if err := json.Unmarshal(document["outbounds"], &outbounds); err != nil || len(outbounds) == 0 {
 		return "", errors.New("explicit Mixed outbounds are invalid")
@@ -100,12 +96,6 @@ func deriveLinuxMixedRuntime(config string) (string, error) {
 			return "", err
 		}
 	}
-	owner, forward := "", false
-	for _, outbound := range outbounds {
-		if outbound.Tag == control.AccessSelectorScope && outbound.Access != nil {
-			owner, forward = outbound.Access.NodeID, outbound.Access.Forward
-		}
-	}
 	var rawOutbounds []json.RawMessage
 	if err := json.Unmarshal(document["outbounds"], &rawOutbounds); err != nil {
 		return "", err
@@ -114,7 +104,7 @@ func deriveLinuxMixedRuntime(config string) (string, error) {
 		if len(outbound.Hop) == 0 {
 			continue
 		}
-		if err := validateMixedForwardEntry(rawOutbounds[index], owner, forward, types); err != nil {
+		if err := validateMixedForwardEntry(rawOutbounds[index], nodeID, forward, types); err != nil {
 			return "", err
 		}
 		// The native receiver dispatches admitted business to this existing

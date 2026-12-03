@@ -1,0 +1,294 @@
+package io.github.scisaga.loom
+
+import android.graphics.Bitmap
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
+import io.github.scisaga.loom.enrollment.EnrollmentPhase
+import io.github.scisaga.loom.enrollment.EnrollmentStatus
+import io.github.scisaga.loom.profiles.ConnectionProfile
+import io.github.scisaga.loom.profiles.ProfileIndex
+import io.github.scisaga.loom.route.RouteBusinessStatus
+import io.github.scisaga.loom.route.RoutePathStatus
+import io.github.scisaga.loom.route.RouteStatus
+import io.github.scisaga.loom.route.ServicePolicyOption
+import io.github.scisaga.loom.route.ServicePolicyStatus
+import io.github.scisaga.loom.vpn.ConnectionPhase
+import io.github.scisaga.loom.vpn.VpnStatus
+import java.io.File
+import java.time.Instant
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+
+class ConnectionLayoutInstrumentedTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val first = ConnectionProfile("a".repeat(32), "Loom A")
+    private val second = ConnectionProfile("b".repeat(32), "Loom B")
+    private val ready = EnrollmentStatus(EnrollmentPhase.READY, viewDigest = "demo-certified")
+    private val sample = RouteBusinessStatus(
+        "internet:demo-domestic", "https://web.example/", "demo-web-wg", result = "available",
+        observedAt = "2030-01-02T03:04:05Z", validUntil = "2030-01-02T03:05:05Z", metricMillis = 123, current = true,
+    )
+    private val domestic = RoutePathStatus(
+        sample.scope, sample.candidate, listOf("demo-exit"), "demo-exit", "available", "2030-01-02T03:04:06Z",
+    )
+    private val international = RoutePathStatus(
+        "internet:demo-international", "demo-intl-wg", listOf("demo-relay", "demo-intl-exit"),
+        "demo-intl-exit", "available", "2030-01-02T03:04:09Z",
+    )
+    private val route = RouteStatus(
+        currentPaths = listOf(international, domestic),
+        businessEvidence = listOf(sample, sample.copy(
+            scope = international.service, target = "https://api.example/health", candidate = international.candidate,
+        )),
+        running = true,
+    )
+
+    @Test
+    fun phoneOneProfileStartsDirectlyAndShowsSelectorWhenThereAreTwo() {
+        val state = mutableStateOf(home(first))
+        val actions = mutableListOf<String>()
+        compose.setContent {
+            LoomTheme {
+                LoomHomeScreen(state.value, HomeUiActions(
+                    onChooseProfile = { actions += "choose" },
+                    onConnect = { actions += "connect:$it" },
+                    onDisconnect = { actions += "disconnect:$it" },
+                    onRefreshEnrollment = { actions += "refresh:$it" },
+                ))
+            }
+        }
+        val toggle = compose.onNodeWithTag("connection-toggle")
+        val selector = compose.onNodeWithTag("choose-profile")
+        selector.assertDoesNotExist()
+        toggle.assertTextEquals("连接 Loom A").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("connect:${first.id}"), actions)
+            state.value = state.value.copy(status = VpnStatus(ConnectionPhase.STARTING, requestedProfileId = first.id))
+        }
+        selector.assertDoesNotExist()
+        toggle.assertTextEquals("取消连接").performClick()
+        compose.runOnIdle {
+            assertEquals("disconnect:${first.id}", actions.last())
+            state.value = state.value.copy(status = VpnStatus(ConnectionPhase.CONNECTED, activeProfileId = first.id))
+        }
+        toggle.assertTextEquals("断开")
+        selector.assertDoesNotExist()
+        compose.runOnIdle { state.value = state.value.copy(profiles = ProfileIndex(listOf(first, second), second.id)) }
+        toggle.assertTextEquals("切换到 Loom B")
+        selector.performClick()
+        compose.runOnIdle {
+            assertEquals("choose", actions.last())
+            state.value = state.value.copy(
+                selectedTab = HomeTab.CONFIGURATION,
+                join = ready.copy(phase = EnrollmentPhase.ERROR, detail = "已加入，配置更新失败"),
+            )
+        }
+        val service = compose.onNodeWithTag("service-policy-card").getUnclippedBoundsInRoot()
+        val enrollment = compose.onNodeWithTag("enrollment-card").getUnclippedBoundsInRoot()
+        assertTrue(service.bottom < enrollment.top)
+        compose.onNodeWithText("重新检查").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("refresh:${second.id}", actions.last()) }
+    }
+
+    @Test
+    fun currentPathDetailsShowEveryServiceInOrderDuringReadbacks() {
+        val state = mutableStateOf(home(first).copy(
+            status = VpnStatus(ConnectionPhase.CONNECTED, activeProfileId = first.id),
+            activeRoute = route,
+        ))
+        compose.setContent { LoomTheme { LoomHomeScreen(state.value) } }
+        val firstDetail = compose.onNodeWithTag("route-detail-${domestic.service}")
+        val secondDetail = compose.onNodeWithTag("route-detail-${international.service}")
+        assertTrue(firstDetail.getUnclippedBoundsInRoot().bottom < secondDetail.getUnclippedBoundsInRoot().top)
+        compose.onNodeWithText("实际候选：${international.candidate}").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("实际候选：${domestic.candidate}").assertExists()
+
+        fun readback(paths: List<RoutePathStatus>, missing: List<String> = emptyList()) = compose.runOnIdle {
+            state.value = state.value.copy(activeRoute = route.copy(currentPaths = paths, scopesWithoutPath = missing))
+        }
+        val updated = international.copy(candidate = "demo-intl-wg-via-relay")
+        readback(listOf(domestic, updated))
+        assertTrue(firstDetail.getUnclippedBoundsInRoot().bottom < secondDetail.getUnclippedBoundsInRoot().top)
+        compose.onNodeWithText("实际候选：${updated.candidate}").performScrollTo().assertIsDisplayed()
+        readback(listOf(domestic), missing = listOf(international.service))
+        compose.onNodeWithText("该服务当前没有已选路径").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("实际候选：${domestic.candidate}").assertExists()
+        compose.onNodeWithText("实际候选：${updated.candidate}").assertDoesNotExist()
+        readback(listOf(updated, domestic))
+        compose.onNodeWithText("实际候选：${updated.candidate}").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("route-details-close").performScrollTo().performClick()
+        secondDetail.assertDoesNotExist()
+        compose.onNodeWithTag("route-details-open").assertTextEquals("查看 2 项详情").performScrollTo().performClick()
+        firstDetail.assertExists()
+        secondDetail.assertExists()
+        compose.onNodeWithText("上一项").assertDoesNotExist()
+        compose.onNodeWithText("下一项").assertDoesNotExist()
+    }
+
+    @Test
+    fun tabletPathsExtendThePageAndSwitchesTrackTheRunningProfile() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        assumeTrue(instrumentation.targetContext.resources.configuration.screenWidthDp >= 1044)
+        val active = VpnStatus(ConnectionPhase.CONNECTED, requestedProfileId = first.id, activeProfileId = first.id)
+        val longRoute = route.copy(businessEvidence = route.businessEvidence + (1..12).map {
+            sample.copy(target = "https://probe-$it.example/")
+        })
+        val state = mutableStateOf(home(first, second).copy(
+            status = active, activeRoute = longRoute, wideWindow = true, connectableProfiles = setOf(first.id, second.id),
+        ))
+        val actions = mutableListOf<String>()
+        compose.setContent {
+            LoomTheme {
+                LoomHomeScreen(state.value, HomeUiActions(
+                    onConnect = { actions += "connect:$it" },
+                    onDisconnect = { actions += "disconnect:$it" },
+                ))
+            }
+        }
+        val firstSwitch = compose.onNodeWithTag("tablet-switch-${first.id}")
+        val secondSwitch = compose.onNodeWithTag("tablet-switch-${second.id}")
+        val left = compose.onNodeWithTag("tablet-profile-list")
+        val leftBounds = left.getUnclippedBoundsInRoot()
+        val right = compose.onNodeWithTag("route-summary-card").getUnclippedBoundsInRoot()
+        val workspace = compose.onNodeWithTag("tablet-connections").getUnclippedBoundsInRoot()
+        val page = compose.onNodeWithTag("tablet-connection-page").getUnclippedBoundsInRoot()
+        assertEquals(workspace.top, leftBounds.top)
+        assertEquals(workspace.top, right.top)
+        assertEquals(workspace.right, right.right)
+        assertEquals(workspace.bottom, right.bottom)
+        assertTrue(right.bottom > page.bottom)
+        compose.onAllNodesWithTag("route-chain-horizontal").assertCountEquals(2)
+        val lastPath = compose.onNodeWithTag("route-detail-${international.service}").getUnclippedBoundsInRoot()
+        val observation = compose.onNodeWithTag("business-evidence").getUnclippedBoundsInRoot()
+        assertTrue(lastPath.bottom < observation.top)
+        compose.onNodeWithTag("path-profile-name").assertTextEquals(first.name)
+        compose.onNodeWithTag("choose-profile").assertDoesNotExist()
+        firstSwitch.assertIsOn()
+        secondSwitch.assertIsOff().assertIsEnabled()
+        val device = UiDevice.getInstance(instrumentation)
+        if (device.executeShellCommand("getprop ro.kernel.qemu").trim() == "1") {
+            val screenshot = compose.onRoot().captureToImage().asAndroidBitmap()
+            File(instrumentation.targetContext.getExternalFilesDir(null), "demo-tablet-connected.png").outputStream().use {
+                assertTrue(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+        val close = compose.onNodeWithTag("route-details-close")
+        close.performScrollTo().assertIsDisplayed()
+        val scrolled = leftBounds.top - left.getUnclippedBoundsInRoot().top
+        assertTrue(scrolled > 0.dp)
+        val lastObservation = compose.onNodeWithTag("business-target-${sample.scope}-https://probe-12.example/").getUnclippedBoundsInRoot()
+        assertTrue(lastObservation.bottom <= close.getUnclippedBoundsInRoot().top)
+        val density = instrumentation.targetContext.resources.displayMetrics.density
+        compose.onNodeWithTag("tablet-connection-page").performSemanticsAction(SemanticsActions.ScrollBy) { scrollBy ->
+            scrollBy(0f, -scrolled.value * density)
+        }
+        secondSwitch.assertIsDisplayed().performClick()
+        compose.runOnIdle {
+            assertEquals("connect:${second.id}", actions.last())
+            state.value = state.value.copy(status = active.copy(requestedProfileId = second.id))
+        }
+        firstSwitch.assertIsOn().assertIsNotEnabled()
+        secondSwitch.assertIsOff().performClick()
+        compose.onNodeWithTag("path-profile-name").assertTextEquals(first.name)
+        compose.runOnIdle {
+            assertEquals("disconnect:${second.id}", actions.last())
+            state.value = state.value.copy(status = active.copy(requestedProfileId = second.id, activeProfileId = second.id))
+        }
+        firstSwitch.assertIsOff()
+        secondSwitch.assertIsOn().performClick()
+        compose.runOnIdle { assertEquals("disconnect:${second.id}", actions.last()) }
+        compose.onNodeWithTag("path-profile-name").assertTextEquals(second.name)
+    }
+
+    @Test
+    fun servicePoliciesAreJoinedAndActionsShareTheLeftAlignedRow() {
+        val service = ServicePolicyStatus(
+            "demo-domestic", "国内站点", "demo-policy-a",
+            listOf(ServicePolicyOption("demo-policy-a", "固定出口 A"), ServicePolicyOption("demo-policy-d", "固定出口 D")),
+            scopedInternet = true,
+        )
+        val actions = mutableListOf<List<String>>()
+        val state = mutableStateOf(home(first).copy(
+            selectedTab = HomeTab.CONFIGURATION, route = RouteStatus(available = true, running = true, services = listOf(service)),
+        ))
+        compose.setContent {
+            LoomTheme {
+                LoomHomeScreen(state.value, HomeUiActions(
+                    onRebuildService = { profile, serviceID -> actions += listOf(profile, serviceID) },
+                    onSelectRoute = { profile, serviceID, policy -> actions += listOf(profile, serviceID, policy) },
+                ))
+            }
+        }
+
+        val group = compose.onNodeWithTag("service-policy-group-${service.serviceID}")
+        val firstPolicy = compose.onNodeWithTag("service-policy-${service.serviceID}-demo-policy-a")
+        val secondPolicy = compose.onNodeWithTag("service-policy-${service.serviceID}-demo-policy-d")
+        firstPolicy.performScrollTo().assertIsSelected()
+        secondPolicy.assertIsNotSelected()
+        val firstBounds = firstPolicy.getUnclippedBoundsInRoot()
+        val secondBounds = secondPolicy.getUnclippedBoundsInRoot()
+        assertEquals(firstBounds.left, secondBounds.left)
+        assertEquals(firstBounds.right, secondBounds.right)
+        assertTrue(secondBounds.top - firstBounds.bottom in 0.dp..2.dp)
+        secondPolicy.performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(first.id, service.serviceID, "demo-policy-d"), actions.last())
+            state.value = state.value.copy(route = state.value.route.copy(services = listOf(service.copy(policyID = "demo-policy-d"))))
+        }
+        secondPolicy.assertIsSelected()
+
+        val stop = compose.onNodeWithTag("service-enabled-${service.serviceID}")
+        val rebuild = compose.onNodeWithTag("service-rebuild-${service.serviceID}")
+        stop.performScrollTo()
+        val stopBounds = stop.getUnclippedBoundsInRoot()
+        val rebuildBounds = rebuild.getUnclippedBoundsInRoot()
+        assertEquals(group.getUnclippedBoundsInRoot().left, stopBounds.left)
+        assertEquals(stopBounds.top, rebuildBounds.top)
+        assertTrue(stopBounds.right < rebuildBounds.left)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        if (UiDevice.getInstance(instrumentation).executeShellCommand("getprop ro.kernel.qemu").trim() == "1") {
+            val screenshot = compose.onRoot().captureToImage().asAndroidBitmap()
+            File(instrumentation.targetContext.getExternalFilesDir(null), "demo-service-policies.png").outputStream().use {
+                assertTrue(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+        rebuild.performClick()
+        compose.runOnIdle { assertEquals(listOf(first.id, service.serviceID), actions.last()) }
+        stop.performClick()
+        compose.runOnIdle { assertEquals(listOf(first.id, service.serviceID, ""), actions.last()) }
+    }
+
+    private fun home(vararg profiles: ConnectionProfile) = HomeUiState(
+        VpnStatus(), ProfileIndex(profiles.toList(), profiles.first().id), ready, RouteStatus(), RouteStatus(),
+        notificationsAllowed = true, selectedTab = HomeTab.CONNECTION,
+        evidenceTime = Instant.parse("2030-01-02T03:04:12Z"),
+    )
+}

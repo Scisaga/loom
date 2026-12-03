@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -144,6 +145,13 @@ func TestLocalNetworkFormalAllocationRejectsStalePreviewAndPreservesRetry(t *tes
 		if value.ID == op.TargetID {
 			t.Fatal("read-only preview created authority")
 		}
+	}
+	invalid := op
+	withProbe := op.Payload.(Service)
+	withProbe.ProbeURLs = []string{"https://" + strings.Split(withProbe.LocalNetwork.VirtualPrefix, "/")[0] + "/health"}
+	invalid.Payload = withProbe
+	if response := localNetworkAdminHTTP(t, server, "/api/control/operations", invalid); response.Code != http.StatusUnprocessableEntity || !strings.Contains(response.Body.String(), "Shared LAN does not accept probe URLs") {
+		t.Fatalf("Shared LAN probe configuration accepted or incorrectly rejected: %d %s", response.Code, response.Body)
 	}
 	if response := localNetworkAdminHTTP(t, server, "/api/control/operations", op); response.Code != http.StatusOK {
 		t.Fatal("reviewed creation failed", response.Body.String())

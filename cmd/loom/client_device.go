@@ -206,7 +206,7 @@ func cmdClientInspect(args []string) error {
 	}{PossiblePermissionRestoration: store.PossiblePermissionRestoration(), Joined: lkg != nil, DeviceID: identity.DeviceID, Candidates: []control.RouteCandidate{}}
 	if lkg != nil {
 		result.DeviceID, result.ViewDigest, result.FactFrontier = lkg.View.DeviceID, lkg.ViewDigest, lkg.FactFrontier
-		execution, err := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(store.Preference()))
+		execution, err := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(store.Preference(), lkg.View))
 		if err != nil {
 			return err
 		}

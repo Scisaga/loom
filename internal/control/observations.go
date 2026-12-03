@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -37,6 +38,7 @@ type ObservationStore struct {
 	write    chan struct{}
 	cache    reportCache
 	now      func() time.Time
+	maxBytes int64
 }
 
 type reportOwner struct{ network, device string }
@@ -52,6 +54,10 @@ func OpenObservationStore(root string) (*ObservationStore, error) {
 }
 
 func openObservationStore(root string, historicalKeys func() (map[reportOwner]string, error)) (*ObservationStore, error) {
+	return openObservationStoreWithLimit(root, historicalKeys, reportDatabaseLimit)
+}
+
+func openObservationStoreWithLimit(root string, historicalKeys func() (map[reportOwner]string, error), limit int64) (*ObservationStore, error) {
 	if err := validateControlRoot(root); err != nil {
 		return nil, err
 	}
@@ -77,11 +83,11 @@ func openObservationStore(root string, historicalKeys func() (map[reportOwner]st
 	} else if err != nil {
 		return nil, err
 	}
-	db, entry, err := openReportDatabase(context.Background(), path, false)
+	db, entry, err := openReportDatabaseWithLimit(context.Background(), path, false, limit)
 	if err != nil {
 		return nil, err
 	}
-	store := &ObservationStore{path: path, entry: entry, db: db, write: make(chan struct{}, 1)}
+	store := &ObservationStore{path: path, entry: entry, db: db, write: make(chan struct{}, 1), maxBytes: limit}
 	indexed := false
 	err = db.View(func(tx *bolt.Tx) error { indexed = tx.Bucket(reportIndexBucket) != nil; return nil })
 	if err == nil && !indexed {
@@ -231,6 +237,7 @@ func (store *ObservationStore) mergeReports(ctx context.Context, reports []Devic
 	})
 	fork := false
 	err := store.withDatabase(ctx, true, func(tx *bolt.Tx) error {
+		fork = false
 		if index := tx.Bucket(reportIndexBucket); index == nil || index.Bucket(reportEventIndexBucket) == nil {
 			return errors.New("event candidate locations unavailable")
 		}
@@ -292,6 +299,16 @@ func (store *ObservationStore) mergeReports(ctx context.Context, reports []Devic
 				return err
 			}
 			owner := reportOwner{report.NetworkID, report.DeviceID}
+			through, err := reportPrunedThrough(tx, owner)
+			if err != nil {
+				return err
+			}
+			if report.ReportSequence <= through {
+				if historical {
+					continue
+				}
+				return ErrReportReplay
+			}
 			position := reportPosition{owner, report.ReportSequence}
 			id := ReleaseDigest(bodies[i])
 			ids := known[position]
@@ -448,7 +465,15 @@ func verifyReportViewFields(report DeviceReport, view DeviceView) error {
 		return err
 	}
 	if report.Preference != nil || report.PolicyChoices != nil {
-		return errors.New("current reports use one selected Policy, not historical routing preferences")
+		return errors.New("historical routing preferences cannot enter current reports")
+	}
+	if (view.InternetRanges != nil) != (report.ServicePolicyIDs != nil) {
+		return errors.New("report preference does not match its authenticated View")
+	}
+	if report.ServicePolicyIDs != nil {
+		if err := verifyReportedServiceChoices(report, view); err != nil {
+			return err
+		}
 	}
 	if report.PolicyID != "" {
 		if !containsString(view.Responsibilities, "access") || !containsString(view.PolicyIDs, report.PolicyID) {
@@ -483,7 +508,7 @@ func verifyReportViewFields(report DeviceReport, view DeviceView) error {
 			}
 		}
 	}
-	if len(report.Selections) > 0 && report.PolicyID == "" && len(report.LANPolicyIDs) == 0 {
+	if len(report.Selections) > 0 && report.PolicyID == "" && len(report.LANPolicyIDs) == 0 && report.ServicePolicyIDs == nil {
 		return errors.New("selected routes require the current Policy")
 	}
 	owned := map[string]TransportResource{}
@@ -505,11 +530,18 @@ func verifyReportViewFields(report DeviceReport, view DeviceView) error {
 			if resource.Kind == "wireguard" && (value.PublicKey != *resource.Authentication.PublicKey || value.CertificateDigest != "") || resource.Kind == "hysteria2" && (value.PublicKey != "" || ValidateDigest(value.CertificateDigest) != nil) {
 				return errors.New("resource readback identity does not match its transport")
 			}
+			for _, port := range value.AlternateUDPPorts() {
+				if !slices.ContainsFunc(resource.PeerPorts(), func(candidate TransportPeerPort) bool {
+					return candidate.Port == port
+				}) {
+					return errors.New("alternate UDP readback is outside the current peer configuration")
+				}
+			}
 		}
 	} else if len(owned) != 0 && report.Runtime.State == "running" && report.Runtime.AppliedViewDigest == report.ViewDigest {
 		return errors.New("running resource execution has no listener and ACL readback")
 	}
-	execution, err := ProjectDeviceCandidates(view, report.SelectedPolicyIDs())
+	execution, err := ProjectDeviceCandidates(view, report.SelectedPolicyIDs(view))
 	if err != nil {
 		return err
 	}
@@ -588,8 +620,17 @@ func verifyReportViewFields(report DeviceReport, view DeviceView) error {
 }
 
 // SelectedPolicyIDs is a disposable ordered inventory of explicit selections.
-func (report DeviceReport) SelectedPolicyIDs() []string {
+func (report DeviceReport) SelectedPolicyIDs(views ...DeviceView) []string {
 	values := map[string]bool{}
+	if report.ServicePolicyIDs != nil && len(views) != 0 {
+		for _, service := range views[0].Services {
+			if service.Kind == "local_network" || containsString(*report.EnabledInternetServiceIDs, service.ID) {
+				if id := (*report.ServicePolicyIDs)[service.ID]; id != "" {
+					values[id] = true
+				}
+			}
+		}
+	}
 	if report.PolicyID != "" {
 		values[report.PolicyID] = true
 	}
@@ -602,4 +643,30 @@ func (report DeviceReport) SelectedPolicyIDs() []string {
 	}
 	sort.Strings(result)
 	return result
+}
+
+func verifyReportedServiceChoices(report DeviceReport, view DeviceView) error {
+	if report.EnabledInternetServiceIDs == nil {
+		return errors.New("report lacks enabled Internet Services")
+	}
+	grants := make(map[string]string, len(view.PolicyIDs))
+	for _, policy := range view.Policies {
+		if policy.Action == "allow" && containsString(view.PolicyIDs, policy.ID) {
+			grants[policy.ID] = policy.ServiceID
+		}
+	}
+	for service, policy := range *report.ServicePolicyIDs {
+		if grants[policy] != service {
+			return errors.New("reported Service choice is outside its current grants")
+		}
+	}
+	var fallback bool
+	for _, id := range *report.EnabledInternetServiceIDs {
+		ref, present := view.InternetRangeFor(id)
+		if !present || (*report.ServicePolicyIDs)[id] == "" || fallback && ref.IsDefault() {
+			return errors.New("reported Internet enablement is outside its grants or repeats the default")
+		}
+		fallback = fallback || ref.IsDefault()
+	}
+	return nil
 }

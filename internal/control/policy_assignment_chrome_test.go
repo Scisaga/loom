@@ -67,7 +67,7 @@ func TestWebChromePolicyCopyPreservesAssignmentDraftAndSharedSource(t *testing.T
 	debug := openCommandChrome(t, httpServer.URL+"/policies?policy=demo-policy")
 	waitChromeEvaluation(t, debug, `document.querySelector('[data-policy-impact]')?.textContent.includes('2 authorized device(s)')`)
 	chromeDo(t, debug, `(()=>{history.pushState({},'','/devices/demo-access');dispatchEvent(new PopStateEvent('popstate'));window.demoParent=document.querySelector('#device-policy-form');demoParent.elements.name.value='Demo draft retained';demoParent.elements.dns_servers.value='192.0.2.54';window.demoTargets=demoParent.dataset.targets;demoParent.querySelector('[data-copy-policy="demo-policy"]').click();return true})()`)
-	waitChromeEvaluation(t, debug, `document.querySelector('#policy-form [name=id]')?.value===''`)
+	waitChromeEvaluation(t, debug, `document.querySelector('#policy-form [name=id]')?.value==='demo-service-default'`)
 	if chromeDo(t, debug, `(()=>{const f=document.querySelector('#policy-form');return f.elements.service_id.disabled&&f.elements.service_id.value==='demo-service'&&f.elements.allow_direct.checked&&f.elements.action.value==='allow'})()`) != true {
 		t.Fatal("copy lost source Service or rules")
 	}
@@ -123,8 +123,14 @@ func TestWebChromePolicyCopyPreservesAssignmentDraftAndSharedSource(t *testing.T
 		t.Fatal("single device assignment changed another device or identity")
 	}
 	permitted, err := ProjectDeviceView(projection, original.ID)
-	if err != nil || len(testDeviceExecution(permitted).Routes) != 2 || !reflect.DeepEqual(permitted.PolicyIDs, []string{"demo-copied-policy", "demo-policy"}) {
+	if err != nil || !reflect.DeepEqual(permitted.PolicyIDs, []string{"demo-copied-policy", "demo-policy"}) {
 		t.Fatal("saved same-Service policy collection did not reach the device view", err)
+	}
+	for _, id := range permitted.PolicyIDs {
+		execution, err := ProjectDeviceCandidates(permitted, []string{id})
+		if err != nil || len(execution.Routes) == 0 || execution.Routes[0].PolicyID != id {
+			t.Fatal("device cannot choose an assigned alternative", id, err)
+		}
 	}
 	allowed, err := ProjectDeviceView(projection, other.ID)
 	if err != nil || len(testDeviceExecution(allowed).Routes) == 0 {

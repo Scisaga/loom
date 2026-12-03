@@ -15,49 +15,41 @@ unchanged. Interrupted enrollment reuses its key and request ID.
 
 ## Normal user flow
 
-Android keeps zero or more named local profiles, which may not have joined yet.
-Create or select a profile, import its access Invite through the file or QR UI,
-then complete the private join using that profile's identity. Browsing or renaming
-a profile does not switch the running VPN. An explicit connect/switch action
-changes the requested profile; only runtime and selector readback establish the
-active profile. Business observations follow separately, so absent probe targets
-leave business status unknown without preventing an active VPN. These Android
-catalog rules differ from Windows, which adds a new profile to its list only
-after joining and saving. See the [profile model](../../docs/clients/android-profile-model.md).
-The final disconnected profile can be deleted. The empty catalog remains empty
-after restart and offers an explicit Add action; it never recreates a deleted
-identity. First installation still offers its initial empty profile for scanning.
+First installation opens an empty profile catalog. Scan an invitation or import
+an invitation file to add a profile. After local validation, Loom assigns the
+next available suggested name, saves the pending profile, and starts the private
+join. The profile can be renamed later. Dismissing the scanner or file picker
+leaves the catalog as it was. The catalog also stays empty across restarts after
+deleting the last disconnected profile.
+
+Android 0.5.33 (signed release catalog 172) removes the older automatically
+created `Loom A` row on upgrade when its protected slot is confirmed empty.
+Profiles with enrollment data and user-named profiles remain available.
+
+The connection page shows the only profile directly when the catalog has one
+entry. With multiple entries it offers a picker. Browsing or renaming leaves an
+active VPN running. An explicit connect or switch action sets the requested
+profile. Runtime and selector readback establish the active profile, and business
+observations are evaluated separately. [Android profile model](../../docs/clients/android-profile-model.md)
 
 Scan opens a centered camera dialog over the current page. The square camera
 viewport has no surrounding card; the underlying page keeps its scroll position
 and pauses interaction. Close, outside tap and Back dismiss the dialog and release
 its camera use cases. Permission and camera errors stay within the viewport.
-Dismissed sessions cannot deliver queued scan results; accepted results continue
-through the existing profile invitation import.
+Dismissed sessions cannot deliver queued scan results. A valid invitation opens
+the joining progress for the new profile. The existing-profile recovery action
+can still scan or import for that specific profile.
 
-The client selects one current Internet Policy per active profile. That Policy
-uniquely determines its Service; the granted PolicyIDs are available choices,
-including multiple policies under one Service, not simultaneous Internet rules.
-The Service contains expected-service probe URLs and an optional restriction to
-those targets. With the restriction off, the URLs do not form an Internet allowlist.
-There is no separate Destinations editor, Probe object, or geographic classifier.
-LAN authorization remains independent. See the [current business baseline](../../docs/core/control-model.md#服务与策略的当前业务基线).
+Each profile can enable multiple authorized Internet Services and select one
+granted Policy for each. A profile can enable one Service with an empty range as
+its fallback. Services keep explicit traffic ranges and separate HTTPS probe
+URLs. LAN authorization and choices remain independent.
+[Current business baseline](../../docs/core/control-model.md#服务与策略的当前业务基线)
 
-The previous per-Service preference shape requires explicit forward replacement;
-its presence in old storage, screenshots, or tests does not constrain the target.
-The current preference records one Internet Policy and independent LAN choices.
-Replacement preserves identity, signed originals, high-water/floor, latch, and
-report sequence. Implementation and physical migration acceptance are recorded
-separately in [delivery status](../../docs/delivery-audit.md); a migration helper
-does not by itself prove that an existing device has completed the transition.
-
-The existing certified-file import implements an earlier one-time replacement;
-it does not prove migration to the new single-current-Policy model. A revised
-forward replacement must preserve original protected identity and preference bytes,
-verify an actual certified fact-frontier advance, retain high-water/floor, latch,
-and report sequence, and become the only current representation. Ordinary startup
-and sync must not gain a historical runtime fallback. Normal imports of unchanged
-current values retain their identity and frontier checks.
+For a profile that predates explicit ranges, the existing signed configuration
+import performs the authenticated forward replacement. It preserves the device
+identity, original signed material, high-water/floor, latch and report sequence.
+[Migration and release results](../../docs/progress.md#internet-service-范围重建)
 
 ## Shared client contract
 
@@ -73,7 +65,7 @@ The Android app consumes a private `DeviceView` signed by an effective control,
 with a continuous control membership proof and signer fact frontier. The view
 contains stable authorization, eligible nodes and resources, and necessary
 transport identity material. The client derives candidates and runtime inputs
-for its current Internet Policy and independent LAN choices. Measurements and
+for enabled Services, selected Policies and independent LAN choices. Measurements and
 recommendations do not change that signed View. Enrollment, configuration sync,
 and reporting use the private device
 channel defined by the [Enrollment model](../../docs/core/enrollment-endpoint-model.md).
@@ -82,7 +74,7 @@ The protected Android Keystore store contains:
 
 - the Ed25519 device identity, bootstrap capability, monotonic observed-fact floor,
   control membership proof, and complete signed LKG as one state record;
-- the user's current Internet Policy choice or waiting intent, after explicit forward migration;
+- the user's saved Policy and enabled state for each Internet Service, plus independent LAN choices;
 - bounded business observations keyed by network generation.
 - a deletable first-hop observation cache bound to the profile identity, exact
   authorized resource inputs and network generation; original sample times survive restart.
@@ -93,7 +85,7 @@ client pins its SPKI and proves the device key before HTTP is available.
 
 `RouteCandidate.ID` maps directly to the same sing-box outbound and
 `RouteCandidate.Scope` maps directly to its selector. The shared Go model makes
-choices only within the current Internet Policy. Kotlin applies those choices and
+choices for each enabled Service within its selected Policy. Kotlin applies those choices and
 publishes selector readback. Missing, expired, and prior-network results remain
 `unknown`; Direct never receives a synthetic measurement. Access measures its own
 qualified first hops and consumes shared directed-link and exit measurements.
@@ -108,8 +100,8 @@ there is no fixed "2+1" budget or full candidate-by-URL scan. Measurement refres
 sample validity, and minimum performance-switch interval are separate. Performance
 switches keep existing connections and apply the preference to new connections.
 
-The normal connection page shows the selected Policy and its Service. Diagnostics
-can retain explicitly scoped historical results for other Services. It displays each measured
+The normal connection page shows the selected paths by Service. Diagnostics
+can retain explicitly scoped historical results. It displays each measured
 HTTPS target with its original candidate, result, sample time and expiry. A failed
 candidate leaving selection retains its historical explanation; missing samples
 remain unknown. UI expiry changes only the display, and normal stop or configuration
@@ -245,6 +237,11 @@ the release or physical-device acceptance above.
 
 ## Visual review in VS Code
 
+Loom follows the Android light or dark appearance. Connection and switching
+use a blue-violet primary button, while disconnect and cancellation use a
+neutral outline. The profile chooser and service policies mark selection
+separately from the running VPN and observed service availability.
+
 The production Compose tree is the sole rendering source for native visual
 regression screenshots. `LoomHomeRoute` owns
 `StateFlow`, managers, Android permissions, and side effects;
@@ -254,16 +251,13 @@ by Compose screenshot alpha16 at Chinese/light/`412×915dp`/font scale 1.0.
 The set includes `connection-business-failed` and the empty configuration and
 connection pages. References come from the native renderers and are strictly verified.
 
-The editable [Android SVGs](../../assets/client/android/) express target behavior.
-The connection error scene keeps an accepted configuration while VPN startup fails;
-the business-failure variant keeps the VPN connected and reports each Service's
-target separately. The configuration scene shows the authenticated configuration
-has been saved. Join errors distinguish retrying the same transaction from
-abandoning local pending join data; diagnostics labels each Service, actual target,
-result and observation time. Target scenes may differ from the existing native
-PNGs or have no native counterpart. Requirements determine scene coverage, not
-the current count of reference images. SVG changes do not update production UI
-or approve new screenshot baselines; those require implementation and native review.
+The editable SVGs cover scan-first profile creation and enrollment, VPN
+connection and switching, per-Service policy controls, and diagnostics.
+Android 0.5.32 in signed release catalog 171 adds a profile after saving a
+locally validated invitation. The connection page uses per-profile switches
+when its available width reaches 1044dp. Catalog 170 shipped Android 0.5.31
+with the earlier naming dialog.
+[Android prototype index](../../assets/client/android/index.html)
 
 From the repository root run:
 

@@ -23,6 +23,9 @@ func RuntimeExecutionDigest(view DeviceView) (string, error) {
 		"wireguard_private_key": view.WireGuardPrivateKey,
 		"wireguard_public_key":  view.WireGuardPublicKey,
 	}
+	if view.InternetRanges != nil {
+		inputs["internet_ranges"] = *view.InternetRanges
+	}
 	return digestContractValue("loom-runtime-execution-v3\x00", inputs)
 }
 

@@ -6,16 +6,18 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-
-	"loom/internal/localconfig"
 )
 
 type demoSetupRecoverySSH struct {
 	value NodeSetupLocalInputs
 	calls int
+	key   string
 }
 
 func (v *demoSetupRecoverySSH) Identity() (SSHKeyInfo, error) {
+	if v.key != "" {
+		return SSHKeyInfo{PublicKey: v.key}, nil
+	}
 	return sshKeyInfoForDemo(demoSSHConnection().ClientKey), nil
 }
 func (v *demoSetupRecoverySSH) Probe(context.Context, SSHConnection) (SSHKeyInfo, error) {
@@ -30,7 +32,7 @@ func (v *demoSetupRecoverySSH) Run(_ context.Context, target SSHConnection, scri
 	return append(body, '\n'), err
 }
 
-func TestDirectNodeWGRecoveryReadsFullProtectedMappingsWithoutDeploymentAliases(t *testing.T) {
+func TestDirectNodeWGRecoveryUsesPinnedInvitationManagement(t *testing.T) {
 	setup := demoNodeSetup()
 	setup.Ingress = setup.Ingress[1:]
 	setup.ControlServerName = ""
@@ -50,34 +52,12 @@ func TestDirectNodeWGRecoveryReadsFullProtectedMappingsWithoutDeploymentAliases(
 	transport := &demoSetupRecoverySSH{value: NodeSetupLocalInputs{Schema: 3, NetworkID: server.Config.NetworkID, NodeID: invite.DeviceID, DevicePublicKey: claim.DevicePublicKey, Ingress: setup.Ingress}}
 	server.EnrollmentSSH = transport
 	executor := server.wgRecoveryExecutor()
-	nodes, local, err := executor.WGPortMappings()
-	if err != nil || len(nodes) != 1 || local != server.Config.NodeID || nodes[0].ID != invite.DeviceID || len(nodes[0].Ingress) != 1 {
-		t.Fatal("new direct node did not supply its full mapped range", err)
+	body, err := executor.Run(context.Background(), invite.DeviceID, "loom client node-setup inspect")
+	if err != nil || !strings.Contains(string(body), invite.DeviceID) || transport.calls != 1 || server.SSH != nil {
+		t.Fatal("direct enrollment management read depended on an alias inventory", err)
 	}
-	resource := TransportResource{OwnerNodeID: invite.DeviceID, DialHost: setup.Ingress[1].PublicHost, DialPort: 40003}
-	mapped, err := executor.(*setupWGRecovery).mapping(invite.DeviceID, resource)
-	if err != nil || mapped.Port() != 50003 {
-		t.Fatal("new node lost its non-current WG reserve ports", err)
-	}
-	if transport.calls != 1 || server.SSH != nil {
-		t.Fatal("recovery depended on an SSH alias inventory")
-	}
-	transport.value.DevicePublicKey = server.Config.GenesisID
-	if _, _, err = server.wgRecoveryExecutor().WGPortMappings(); err == nil {
-		t.Fatal("mapping from another device identity was accepted")
-	}
-}
-
-func TestSetupWGRecoveryReservesPendingHy2PublicAndLocalPorts(t *testing.T) {
-	ingress := []localconfig.IngressMapping{
-		{Purpose: "hysteria2", Protocol: "udp", PublicHost: "demo-node.example", PublicPorts: localconfig.PortRange{First: 443, Last: 443}, HostAddress: "0.0.0.0", HostPorts: localconfig.PortRange{First: 50002, Last: 50002}},
-		{Purpose: "wireguard", Protocol: "udp", PublicHost: "demo-node.example", PublicPorts: localconfig.PortRange{First: 40000, Last: 40004}, HostAddress: "0.0.0.0", HostPorts: localconfig.PortRange{First: 50000, Last: 50004}},
-	}
-	got := setupWGRecoveryIngress(ingress)
-	if len(got) != 2 || got[0].PublicPorts != (localconfig.PortRange{First: 40000, Last: 40001}) || got[1].PublicPorts != (localconfig.PortRange{First: 40003, Last: 40004}) {
-		t.Fatal("recovery admitted the Hy2 public entry or its reserved mapped local port", got)
-	}
-	if got[0].HostPorts.Last != 50001 || got[1].HostPorts.First != 50003 {
-		t.Fatal("recovery changed the declared mapping offset", got)
+	transport.key = server.Config.GenesisID
+	if _, err := executor.Run(context.Background(), invite.DeviceID, "loom client node-setup inspect"); err == nil {
+		t.Fatal("a replaced installation SSH identity was accepted")
 	}
 }

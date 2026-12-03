@@ -6,6 +6,7 @@ import android.util.Log
 import io.github.scisaga.libbox.Libbox
 import io.github.scisaga.loom.BuildConfig
 import io.github.scisaga.loom.profiles.ProfileCatalog
+import io.github.scisaga.loom.profiles.ConnectionProfile
 import io.github.scisaga.loom.profiles.ProfileStorage
 import io.github.scisaga.loom.route.RouteManager
 import io.github.scisaga.loom.vpn.LoomVpnService
@@ -28,10 +29,21 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.time.Instant
 
 enum class EnrollmentPhase { CHECKING, NOT_JOINED, CLAIMING, WAITING, PULLING, READY, ERROR }
+
+internal fun readInvitationFile(body: ByteArray): String {
+    require(body.size in 1..16 * 1024) { "加入文件大小无效" }
+    val text = body.decodeToString(throwOnInvalidSequence = true)
+    return when {
+        text.endsWith("\r\n") -> text.dropLast(2)
+        text.endsWith("\n") || text.endsWith("\r") -> text.dropLast(1)
+        else -> text
+    }
+}
 
 data class EnrollmentStatus(
     val phase: EnrollmentPhase = EnrollmentPhase.CHECKING,
@@ -71,12 +83,27 @@ class EnrollmentManager private constructor(context: Context) {
     fun status(profileId: String): StateFlow<EnrollmentStatus> = statusSink(profileId).asStateFlow()
 
     fun initialize(profileId: String) {
-        requireProfileId(profileId)
-        synchronized(jobLock) {
-            if (activeJobProfileId == profileId && activeJob?.isActive == true) return
-        }
-        launch(profileId, "恢复设备状态失败") { store -> resumeUnlocked(profileId, store) }
+        launch(profileId, "恢复设备状态失败", skipIfRunning = true) { store -> resumeUnlocked(profileId, store) }
     }
+
+    suspend fun addInvite(raw: String): ConnectionProfile = withContext(Dispatchers.IO) {
+        val pending = Loomcore.newAndroidDeviceState(raw)
+        try {
+            val profile = operation.withLock {
+                currentCoroutineContext().ensureActive()
+                ProfileCatalog.get(appContext).createForEnrollment { id ->
+                    store(id).saveState(pending)
+                }
+            }
+            initialize(profile.id)
+            profile
+        } finally {
+            pending.fill(0)
+        }
+    }
+
+    internal fun hasCertifiedConfiguration(profileId: String): Boolean =
+        runCatching { store(profileId).acceptedViewDigest().isNotEmpty() }.getOrDefault(false)
 
     fun importInvite(profileId: String, raw: String) = launch(profileId, "加入失败") { store ->
         val state = operation.withLock {
@@ -91,7 +118,7 @@ class EnrollmentManager private constructor(context: Context) {
     }
 
     fun importFile(profileId: String, body: ByteArray) {
-        if (runCatching { JSONObject(body.decodeToString()).has("view") }.getOrDefault(false)) {
+        if (runCatching { JSONObject(body.decodeToString()).let { it.has("view") || it.has("configuration") } }.getOrDefault(false)) {
             launch(profileId, "配置替换失败") { store ->
                 operation.withLock {
                     val profile = LoomVpnService.acceptConfiguration(profileId) {
@@ -102,9 +129,7 @@ class EnrollmentManager private constructor(context: Context) {
                 }
             }
         } else {
-            require(body.size <= 16 * 1024) { "加入文件必须小于 16 KiB" }
-            // The download is one canonical URI followed by a text-file line ending.
-            importInvite(profileId, body.decodeToString().removeSuffix("\n").removeSuffix("\r"))
+            importInvite(profileId, readInvitationFile(body))
         }
     }
 
@@ -153,7 +178,7 @@ class EnrollmentManager private constructor(context: Context) {
             state to digest
         }
         val envelope: ByteArray? = try {
-            val request = Loomcore.newAndroidConfigurationRequest(input.first, background, round)
+            val request = Loomcore.newAndroidConfigurationRequestWithRanges(input.first, background, round, store.rangeDirectory)
             privateCall(request::run, request::cancel)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -167,13 +192,22 @@ class EnrollmentManager private constructor(context: Context) {
             if (!ProfileCatalog.get(appContext).contains(profileId)) return true
             consumeConfigurationResponse(store, input.second, envelope,
                 unchanged = { current ->
-                    if (!background) ready(profileId, store.decodeProfile(current), "认证配置已是最新")
+                    if (!background || statusSink(profileId).value.phase == EnrollmentPhase.ERROR) {
+                        ready(profileId, store.decodeProfile(current), "认证配置已是最新")
+                    }
                 },
                 changed = { current, received ->
                     // Merge into the actual current record; a report sequence
                     // reserved during the HTTP wait must never be lost.
-                    val next = Loomcore.acceptAndroidCertifiedView(current, received)
-                    if (store.certifiedViewDigest(next) == input.second) {
+                    val next = Loomcore.acceptFetchedAndroidCertifiedView(current, received, store.rangeDirectory)
+                    if (Loomcore.androidInternetRangeContentPending(next, store.rangeDirectory)) {
+                        LoomVpnService.acceptRangeAuthority(profileId) { store.saveState(next) }
+                        statusSink(profileId).value = EnrollmentStatus(
+                            EnrollmentPhase.ERROR,
+                            "认证权限已更新，正在等待完整的流量范围",
+                            viewDigest = store.certifiedViewDigest(next),
+                        )
+                    } else if (store.certifiedViewDigest(next) == input.second) {
                         store.saveState(next)
                         if (!background) ready(profileId, store.decodeProfile(next), "认证配置已是最新")
                     } else {
@@ -193,6 +227,12 @@ class EnrollmentManager private constructor(context: Context) {
     }
 
     fun currentProfile(profileId: String): ManagedProfile? = store(profileId).loadCurrent()
+
+    internal fun internetRangeContentPending(profileId: String): Boolean {
+        val store = store(profileId)
+        val body = store.state() ?: return false
+        return Loomcore.androidInternetRangeContentPending(body, store.rangeDirectory)
+    }
 
     internal fun prepareRuntimeProfile(profileId: String): ManagedProfile =
         store(profileId).prepareRuntime(readLocalInterfaceAddresses())
@@ -301,6 +341,7 @@ class EnrollmentManager private constructor(context: Context) {
 
     private suspend fun advanceUntilReady(profileId: String, store: ManagedProfileStore, initial: ByteArray) {
         var state = initial
+        var automaticRetryUsed = false
         while (true) {
             currentCoroutineContext().ensureActive()
             val before = JSONObject(Loomcore.androidEnrollmentState(state).decodeToString())
@@ -313,24 +354,32 @@ class EnrollmentManager private constructor(context: Context) {
                 )
             }
             val next = try {
-                val request = Loomcore.newAndroidEnrollmentRequest(state)
+                val request = Loomcore.newAndroidEnrollmentRequestWithRanges(state, store.rangeDirectory)
                 privateCall(request::run, request::cancel)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
                 currentCoroutineContext().ensureActive()
+                val willRetry = !automaticRetryUsed
                 operation.withLock {
                     if (!ProfileCatalog.get(appContext).contains(profileId) || store.state()?.contentEquals(state) != true) return
                     statusSink(profileId).value = EnrollmentStatus(
-                        EnrollmentPhase.WAITING,
-                        "私有通道暂不可用；将重试同一身份",
+                        phase = if (willRetry) EnrollmentPhase.WAITING else EnrollmentPhase.ERROR,
+                        detail = if (willRetry) {
+                            "私有通道暂不可用，将重试同一身份"
+                        } else {
+                            "加入事务已保留。请检查到签发中控的连接，再安全重试。"
+                        },
                         canAbandonPending = true,
                         diagnostic = error.javaClass.simpleName,
                     )
                 }
+                if (!willRetry) return
+                automaticRetryUsed = true
                 delay(RETRY_MS)
                 continue
             }
+            automaticRetryUsed = false
             currentCoroutineContext().ensureActive()
             val after = JSONObject(Loomcore.androidEnrollmentState(next).decodeToString())
             operation.withLock {
@@ -372,27 +421,29 @@ class EnrollmentManager private constructor(context: Context) {
     private fun launch(
         profileId: String,
         prefix: String,
+        skipIfRunning: Boolean = false,
         block: suspend (ManagedProfileStore) -> Unit,
     ) {
         requireProfileId(profileId)
         val store = store(profileId)
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-            guarded(profileId, store, prefix) { block(store) }
-        }
         synchronized(jobLock) {
+            if (skipIfRunning && activeJobProfileId == profileId && activeJob != null) return
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                guarded(profileId, store, prefix) { block(store) }
+            }
             activeJob?.cancel()
             activeJob = job
             activeJobProfileId = profileId
-        }
-        job.invokeOnCompletion {
-            synchronized(jobLock) {
-                if (activeJob === job) {
-                    activeJob = null
-                    activeJobProfileId = ""
+            job.invokeOnCompletion {
+                synchronized(jobLock) {
+                    if (activeJob === job) {
+                        activeJob = null
+                        activeJobProfileId = ""
+                    }
                 }
             }
+            job.start()
         }
-        job.start()
     }
 
     private suspend fun guarded(

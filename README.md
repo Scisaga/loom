@@ -39,7 +39,9 @@ Android 和 Windows 提供原生页面、配置选择与实际路径显示。界
 添加后分别显示 [SSH 执行结果](assets/control-center/02-nodes-add-ssh-result.svg)、
 [带 URL 的安装命令](assets/control-center/02-nodes-add-script-delivery.svg)或[二维码](assets/control-center/02-nodes-add-qr-delivery.svg)；
 等待执行、成员签名、加入完成及实际运行结果都在同一节点详情中回读，不另设 enrollment 进度页。
-总览与拓扑保留双圈结构和 24 小时传输柱状图。
+总览与拓扑共用[一体点阵地球交互原型](assets/control-center/03-topology-globe.html)，支持拖动旋转、
+滚轮缩放和四角信息悬放；保留 24 小时传输柱状图。下列 SVG 中的双圈仅作原页面内容基线，
+地球部分以交互原型为准。
 实时路径只保留两层、两张原型：[服务与设备](assets/control-center/04-live-paths.svg) →
 [设备路径详情](assets/control-center/04-live-paths-detail.svg)。左侧选服务，右侧直接显示对应设备，
 切换服务和筛选都在同页完成；点击设备查看路线、度量、候选与历史，异常和 LAN 沿用同一详情布局。
@@ -48,9 +50,9 @@ Android 和 Windows 提供原生页面、配置选择与实际路径显示。界
   <img src="assets/control-center/01-overview.svg" width="100%" alt="Loom 控制中心目标总览原型">
 </p>
 
-| 动态拓扑 | Service 管理 |
+| 拓扑页面基线（地球见上方交互原型） | Service 管理 |
 |---|---|
-| ![Loom 目标拓扑原型](assets/control-center/03-topology.svg) | ![Loom Service 设计资产，字段待按当前模型修订](assets/control-center/05-services.svg) |
+| ![Loom 拓扑页面基线](assets/control-center/03-topology.svg) | ![Loom Service 设计资产，字段待按当前模型修订](assets/control-center/05-services.svg) |
 
 Windows 原生界面保留多配置侧栏、路径和详细信息；策略控件须按当前一条 Policy 的目标修订，
 不能因旧 Direct/Auto/固定出口截图而保留旧偏好模型。三种交付形态是
@@ -62,8 +64,9 @@ Portable Mixed、Portable TUN 和 Installed；当前发行签名与实体机验�
 
 <p align="center"><sub>Windows · 同机测试 VM 的合成场景；图片不是生产连接证据。</sub></p>
 
-对应的可编辑[Windows 原型](assets/client/windows/connected.svg)与
-[Android 原型](assets/client/android/connection-connected-auto.svg)按原生截图整理，Windows 外框另表达目标圆角。
+两端的可编辑原型按原生布局整理。浅色使用暖白，深色使用石墨灰，主操作和选中项使用从蓝紫色 `#6061B6` 派生的配色。Loom 图标保留品牌紫，Windows 外框另表达目标圆角。
+Windows 连接页可对照[浅色稿](assets/client/windows/connected.svg)与[深色稿](assets/client/windows/connected-dark.svg)。
+Android 提供[浅色连接页](assets/client/android/connection-connected-auto.svg)、[深色连接页](assets/client/android/connection-connected-auto-dark.svg)和[手机与平板原型索引](assets/client/android/index.html)。
 
 ## 设计与操作入口
 

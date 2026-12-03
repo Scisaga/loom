@@ -52,7 +52,7 @@ func cmdConfig(args []string) error {
 
 func cmdControl(args []string) error {
 	if len(args) == 0 {
-		return errors.New("用法: loom control <init|join|serve|relay|edge|inspect|migrate-reports|prepare-report-index|endpoint-inputs|website|admin|write|member|prepare-key|prepare-ssh-key>")
+		return errors.New("用法: loom control <init|join|serve|relay|edge|inspect|migrate-reports|prepare-report-index|prune-reports|endpoint-inputs|website|admin|write|member|prepare-key|prepare-ssh-key>")
 	}
 	switch args[0] {
 	case "admin":
@@ -69,10 +69,14 @@ func cmdControl(args []string) error {
 		return cmdControlInspect(args[1:])
 	case "export-device-view":
 		return cmdControlExportDeviceView(args[1:])
+	case "apply-internet-range-migration":
+		return cmdApplyInternetRangeMigration(args[1:])
 	case "migrate-reports":
 		return cmdControlMigrateReports(args[1:])
 	case "prepare-report-index":
 		return cmdControlPrepareReportIndex(args[1:])
+	case "prune-reports":
+		return cmdControlPruneReports(args[1:])
 	case "endpoint-inputs":
 		return cmdControlEndpointInputs(args[1:])
 	case "website":
@@ -90,6 +94,27 @@ func cmdControl(args []string) error {
 	default:
 		return fmt.Errorf("未知 control 子命令 %q", args[0])
 	}
+}
+func cmdControlPruneReports(args []string) error {
+	fs := flag.NewFlagSet("control prune-reports", flag.ContinueOnError)
+	root := fs.String("state-dir", "/var/lib/loom-control", "已停止 control 的现行目录")
+	socket := fs.String("admin-socket", "", "实际管理 socket，默认由 state-dir 定位")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("prune-reports 不接受位置参数；先停止对应 control")
+	}
+	if *socket == "" {
+		*socket = filepath.Join(*root, "admin.sock")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	stats, err := control.PruneReports(ctx, *root, *socket)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(stats)
 }
 func cmdControlPrepareReportIndex(args []string) error {
 	fs := flag.NewFlagSet("control prepare-report-index", flag.ContinueOnError)
@@ -386,6 +411,9 @@ func cmdControlEndpointInputs(args []string) error {
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{"schema": 3, "endpoint_id": endpoint.ID, "generation": endpoint.Generation, "inputs_installed": true})
 }
 func cmdControlInspect(args []string) error {
+	if len(args) > 0 && args[0] == "internet-range-migration" {
+		return cmdInspectInternetRangeMigration(args[1:])
+	}
 	fs := flag.NewFlagSet("control inspect", flag.ContinueOnError)
 	root := fs.String("state-dir", "/var/lib/loom-control", "现行权威目录")
 	if err := fs.Parse(args); err != nil {
@@ -447,7 +475,10 @@ func cmdControlAdminRequest(args []string, member bool) error {
 			return fmt.Errorf("invalid canonical member request: %w", err)
 		}
 	} else if _, err := control.DecodeOperation(body); err != nil {
-		return fmt.Errorf("invalid canonical operation: %w", err)
+		var rangeOperation control.InternetRangeOperation
+		if rangeErr := control.DecodeCanonical(body, &rangeOperation, control.ContractDecodeLimits{MaxBytes: 8 << 20, MaxDepth: 64, MaxItems: 1 << 20}); rangeErr != nil {
+			return fmt.Errorf("invalid canonical operation: %w", err)
+		}
 	}
 	var client *http.Client
 	origin := strings.TrimRight(*endpoint, "/")

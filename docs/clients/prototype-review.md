@@ -2,11 +2,11 @@
 
 [设计入口](../README.md) · [客户端视觉审查](client-ui-visual-review.md) · [Web 投影](web-ui-projection.md)
 
-Web、Android、Windows 的目标原型均依据用户明确要求与现行模型制定。已有实现和原生截图用于核对
-有效交互、视觉延续和实现差距，不限定目标流程、业务状态、文案或场景数量。原型与模型不一致时，
-应按当前需求修订原型与说明，不能据旧字段或截图要求保留旧模型。互联网 Service 只保存
-网址与限制开关，客户端当前选一条 Policy 并唯一确定 Service；现有包含 Destinations、独立
-Probe 页面或按服务策略选择的 SVG 是待修订设计资产，不是现行契约。此轮文档审计未重绘 SVG。
+Web 章节记录按明确需求和现行模型制定的目标原型。Android 以 Compose 界面为底稿，
+合入已确认的扫码添加、配置选择和逐 Service 策略。Windows 原型对照当前发布的 Win32 界面。
+已有实现和原生截图用于核对布局与差距。
+互联网 Service 详情展示可分页的路由范围和独立 Probe URLs。客户端独立启用范围及全网兜底，
+每个启用项选择一条获授 Policy。
 实现完成由正式业务入口和运行回读验证，原生截图负责视觉验证。
 SVG 是可编辑的界面沟通稿，不读取 wire 或持久状态，也不参与客户端或 control 的运行判断：
 
@@ -23,156 +23,118 @@ domain、wire、persistent 的可逆性仍由各自核心模型规定；SVG 只�
 `control-a`、`relay-west`、`media` 等显示别名，去掉 `Prototype`、`sample data` 和 `demo-*` 水印或占位名称。
 这些别名仍然不是现网身份；地址与域名继续使用 RFC 5737 和 `example`。
 
-## Windows：原生场景与目标视觉设计
+## 客户端原型配色
 
-基准目录为 [`clients/windows/testdata/ui-golden/`](../../clients/windows/testdata/ui-golden/)，截图由生产
-`portableGUI` 在 Windows 11 VM 上以 96 DPI、`876×614 DIP` 渲染。当前有九张获批原生基准和九张目标 SVG，包含首次空态；整组已由生产控件渲染并严格复验。存在对应基准时用场景 ID
-关联；PNG 是 `WM_PRINT` 内容基准，不包含 DWM 外角和阴影。
-SVG 依据目标行为，通过 [`scripts/generate_windows_prototypes.py`](../../scripts/generate_windows_prototypes.py) 生成；
-它只读取固定合成内容和公开图形资源，不读取本机配置、身份、网络或时钟，不接入原生截图流程。
-`59f7d6f0` 的生产控件已按本节布局核对九项原生 current，并完成连续两次相同哈希及必要交互检查。
-正式 Portable Mixed EXE 的三目标原业务、正常断开与同身份重启另有 VM 回读；下表中的 PNG 已按用户整组批准更新，不能用截图替代正式发布或实体终验。
+两端的页面使用暖白或略带蓝调的石墨灰。浅色模式的主操作和焦点使用蓝紫色 `#6061B6`，深色模式取同色相的浅蓝紫。选中行用蓝紫底色，六瓣编织结使用品牌紫。[Loom 图标](../../assets/loom-logo-v4.svg)
 
-六款正式应用的界面交付已随第 108 代目录完成；第 111 代随后以相同页面接线交付了共享 WG
-关闭修正，源码为 `03d3f7f1`、数据面为 `1.11.4-loom.12`。三个正常私有 Releases 页面及实际 Portable Mixed ZIP、
-manifest 与签名下载均已核对，见[交付对账](../delivery-audit.md)。本软件业务链已闭环；
-整组 PNG 已获批准并严格复验；实体 ARM64、睡眠、切网与显示行为仍由用户终验。
+| 用途 | 浅色 | 深色 |
+|---|---|---|
+| 页面 / 卡片 | 暖白 `#FAF7F3` / 白 `#FFFFFF` | 石墨灰 `#20232A` / `#2B2E35` |
+| 正文 / 次要文字 | `#242527` / `#62646B` | `#F1F2F5` / `#BDC0C8` |
+| 主操作底色 / 文字 | 蓝紫 `#6061B6` / 白 | 浅蓝紫 `#AFB0F0` / `#20213B` |
+| 选中底色 | `#EBEBF6` | `#3B3D5C` |
 
-| 场景 | 类别 | 原生 PNG | 可编辑 SVG | 目标行为与当前差距 |
-|---|---|---|---|---|
-| `profiles-empty` | 正常流程 | [截图](../../clients/windows/testdata/ui-golden/profiles-empty.png) | [原型](../../assets/client/windows/profiles-empty.svg) | 首次列表为空，只有添加入口；无设备身份、当前连接和删除操作；已有获批原生基准 |
-| `connected` | 正常流程 | [截图](../../clients/windows/testdata/ui-golden/connected.png) | [原型](../../assets/client/windows/connected.svg) | 已连接、自动模式、按 Service 区分实际结果；当前生产布局与正常 VM 业务已核对，已更新获批基准 |
-| `path-expanded` | 正常流程 | [截图](../../clients/windows/testdata/ui-golden/path-expanded.png) | [原型](../../assets/client/windows/path-expanded.svg) | 当前 UI 已分别表达目标、范围、原业务采样/有效期及 selector 回读完成时间，与真实报告对应；新增说明已进入获批基准 |
-| `profile-rename` | 正常流程 | [截图](../../clients/windows/testdata/ui-golden/profile-rename.png) | [原型](../../assets/client/windows/profile-rename.svg) | 当前生产控件保留输入、焦点与光标，目标布局已原生核对；已更新获批基准 |
-| `join-draft` | 正常流程 | [截图](../../clients/windows/testdata/ui-golden/join-draft.png) | [原型](../../assets/client/windows/join-draft.svg) | 导入邀请并加入保存后才进列表；另一连接运行是示例上下文，不是新增前提 |
-| `join-empty` | 历史实现对照（异常条目） | [截图](../../clients/windows/testdata/ui-golden/join-empty.png) | [原型](../../assets/client/windows/join-empty.svg) | 已有条目缺加入身份或完整配置；原连接继续；不是首次使用或新增的下一步 |
-| `join-error` | 异常状态 | [截图](../../clients/windows/testdata/ui-golden/join-error.png) | [原型](../../assets/client/windows/join-error.svg) | 侧栏与主体均为导入失败；旧侧栏“连接错误”不再限制目标文案 |
-| `viewport-bottom` | 正常流程 | [截图](../../clients/windows/testdata/ui-golden/viewport-bottom.png) | [原型](../../assets/client/windows/viewport-bottom.svg) | 固定视口底部、滚动与完整服务行已由当前生产控件核对；已更新获批基准 |
-| `fixed-tun` | 正常流程 | [截图](../../clients/windows/testdata/ui-golden/fixed-tun.png) | [原型](../../assets/client/windows/fixed-tun.svg) | 指定最终出口、TUN 形态与当前选择的生产布局已原生核对；沿用既有 TUN 业务，未重复完整执行矩阵 |
+待连接时，「连接」用实心按钮。连接建立后，同一位置的「断开」改用中性描边，勾号和「已连接」标明运行状态。
+例如，手机上浏览 Loom B 时，选择框以蓝紫底显示 B，下方仍显示「✓ 已连接 · Loom A」。
+各服务的「可用」「测量未知」只按各自的业务观测显示。失败保留红色提示，选中的策略用勾号标记。
 
-`join-draft` 与 `join-empty` 不是连续两步。正常入口是侧栏“＋”→ 输入名称、导入邀请 →
-“加入并保存”→ 受保护的加入身份及认证配置提交后，新配置进入列表并保持断开；原有连接继续运行。
-首次启动由 `profiles-empty` 表达，点击添加进入相同的 `join-draft` 表单，不会自动创建空配置。
-草稿图中的另一条运行连接只是独立合成上下文，首次使用不要求它存在。
-具体入口约定见 [Windows 客户端](../../clients/windows/README.md#normal-user-flow)。
+后续更新两端原型时，各保留一组可直接打开的深色示例。深浅稿共用同一场景和布局，由
+[深色示例生成器](../../scripts/generate_client_dark_prototypes.py)从浅色 SVG 生成。已发布客户端的配色以各自原生截图为准。
 
-`join-empty` 来自原生截图 fixture 直接构造的“列表已有条目，但未加入”状态；现有实现仍有读取既有条目后
-缺少加入身份或完整认证配置的显示分支。这不证明它属于正常新增链路，也不能把截图保留要求解释为
-“先保存空配置，再导入邀请”。该场景仅保留作异常条目对照，不能替代 `profiles-empty` 的正常首次空态。
-场景来源写入 SVG 元数据与本表，不把测试构造说明放进产品页面。
+## Windows 原生界面与原型对照
+
+第 170 代签名目录沿用的六款 Windows 应用源码为 `2a37b731`。2026-11-26 使用对应 Win32 控件在 Windows 11 x64 VM 重绘九个场景，画面为 96 DPI 的 `876×614 DIP` 客户区。当前 SVG 在该布局上同步工作区的服务策略控件样式。
+
+SVG 由 [Windows 原型生成器](../../scripts/generate_windows_prototypes.py) 读取固定示例和项目标志生成。九个原生基准场景和服务策略展开态均有浅色稿。首次添加配置、已连接、策略菜单、导入失败和重命名另有深色稿。最近的原生复绘中，空态、加入草稿、未加入、导入失败和滚动底部与基准字节一致，连接、固定 TUN、路径详情和重命名场景有显示变化。
+
+| 场景 | 已批准的原生基准 | 当前 SVG | 画面与操作 |
+|---|---|---|---|
+| `profiles-empty` | [PNG](../../clients/windows/testdata/ui-golden/profiles-empty.png) | [浅色](../../assets/client/windows/profiles-empty.svg) · [深色](../../assets/client/windows/profiles-empty-dark.svg) | 首次列表为空。侧栏加号和主体的「添加连接配置」均打开加入表单。 |
+| `join-draft` | [PNG](../../clients/windows/testdata/ui-golden/join-draft.png) | [SVG](../../assets/client/windows/join-draft.svg) | 填写名称并选择邀请文件或粘贴二维码。邀请就绪后可「加入并保存」，提交成功后新配置进入列表并保持断开。 |
+| `join-empty` | [PNG](../../clients/windows/testdata/ui-golden/join-empty.png) | [SVG](../../assets/client/windows/join-empty.svg) | 已存在的条目缺加入身份或完整配置。主按钮选择邀请文件，另一份已连接配置继续运行。 |
+| `join-error` | [PNG](../../clients/windows/testdata/ui-golden/join-error.png) | [浅色](../../assets/client/windows/join-error.svg) · [深色](../../assets/client/windows/join-error-dark.svg) | 所选行及主体显示「导入失败」，主按钮为「重新选择…」，另可粘贴二维码。 |
+| `connected` | [PNG](../../clients/windows/testdata/ui-golden/connected.png) | [浅色](../../assets/client/windows/connected.svg) · [深色](../../assets/client/windows/connected-dark.svg) | 显示设备标识、断开操作、一个服务策略下拉菜单，以及各服务的路径和观测状态。 |
+| `service-policy-picker` | — | [浅色](../../assets/client/windows/service-policy-picker.svg) · [深色](../../assets/client/windows/service-policy-picker-dark.svg) | 展开列表覆盖「当前选路」上方区域。点击连接页 SVG 中的下拉控件可在同一配色内展开和收起。 |
+| `fixed-tun` | [PNG](../../clients/windows/testdata/ui-golden/fixed-tun.png) | [SVG](../../assets/client/windows/fixed-tun.svg) | 共用下拉显示固定出口策略。已连接状态下方显示 TUN 和本地代理提示。 |
+| `path-expanded` | [PNG](../../clients/windows/testdata/ui-golden/path-expanded.png) | [SVG](../../assets/client/windows/path-expanded.svg) | 「详细信息」展开所有服务。各行显示业务目标、样本依据、选路说明和 selector 回读时间。右栏向下滚动可继续阅读。 |
+| `profile-rename` | [PNG](../../clients/windows/testdata/ui-golden/profile-rename.png) | [浅色](../../assets/client/windows/profile-rename.svg) · [深色](../../assets/client/windows/profile-rename-dark.svg) | 双击配置名在侧栏原位编辑，窗口标题继续显示已连接的配置名。 |
+| `viewport-bottom` | [PNG](../../clients/windows/testdata/ui-golden/viewport-bottom.png) | [SVG](../../assets/client/windows/viewport-bottom.svg) | 主区滚动到底时显示第 3 项的下半部分及完整的第 4 至 7 项，侧栏和标题栏固定。 |
+
+### 服务策略交互
+
+选中已加入的配置后，「服务策略」位于设备标识下方和「当前选路」上方。收起时显示一个策略选项，展开后列出「服务 / 策略」选项，键入可筛选。列表覆盖下方区域，路径面板保持原位置。
+下拉框使用面板底色与中性灰描边，右端单列显示 12 DIP 宽的箭头。焦点描边使用蓝紫色，展开时箭头朝上。
+选择一项只更新它所属服务，已启用的服务在菜单中提供「停用」。停用后保留已保存的策略，其他服务的选择和启用状态继续生效。
+获授相应策略时，国内和国际服务可以在同一连接启用，并可同时启用一个空范围全网兜底。路径区根据客户端的实际选择和观测展示各服务结果。
+[Win32 选择器](../../clients/windows/misaka_route_windows.go) · [服务选项实现](../../clients/windows/route_windows.go) · [客户端偏好模型](client-runtime-model.md#preference-与-selection)
 
 ### 目标布局与线条
 
-原型保持中文、浅色、`876×614 DIP` 窗口、176 DIP 侧栏及 10 DIP 外框圆角。
-尺寸均按 SVG 的 1 单位对应 1 DIP 表达，统一使用下列尺度：
+客户区使用 36 DIP 标题栏、176 DIP 固定侧栏和 24 DIP 正文边距。面板圆角为 12 DIP，面板内边距为 16 DIP。
+侧栏行高为 64 DIP，行间距为 8 DIP。蓝紫底标出正在查看的配置，勾号标出正在运行的配置。添加按钮为 32 DIP 的中性灰底加号，标题旁的删除按钮高 28 DIP。
+侧栏原位重命名框高 24 DIP，圆角半径为 4 DIP，左内边距为 8 DIP。输入文字沿配置名称行垂直居中，各配置的状态文字以距本行顶部 46 DIP 处为中心。
+正文按钮和输入框高 32 DIP，固定 TUN 说明增加 24 DIP，后续策略和选路区随内容顺延。
 
-| 项目 | 目标规格 |
-|---|---|
-| 主内容边界 | `x=200` 至 `x=852`，距侧栏及窗口右侧各 24 DIP |
-| 内容间距 | 卡片内边距 16 DIP；分组间距 24 DIP；行内按 8、12、16 DIP 排列 |
-| 侧栏配置 | 每行高 64 DIP，行间距 8 DIP；为 32 DIP 重命名输入框和下方状态文字留出独立空间 |
-| 面板组 | 12 DIP 圆角、无描边；标题与操作在面板内，分隔线贯穿面板全宽 |
-| 滚动条 | 轨道与滑块右缘贴住窗体内缘 `x=875.5`，不留额外右边距；正文留白独立保留 |
-| 滚动底界 | 内容裁切和轨道延伸到窗体内底缘 `y=613.5`；24 DIP 末尾留白属于可滚动内容，不得形成固定底部空带 |
-| 操作控件 | 正文按钮、输入框、出口选择统一高 32 DIP、圆角 8 DIP；系统标题栏和图标按钮单独布局 |
-| 服务策略 | 沿用同一区域的原生选择器；选择当前一条互联网 Policy，并显示其所属 Service；授权集合、保存意图与实际路径分开 |
-| 描边 | 需要描边的控件及分隔线 0.75 DIP；路径和普通图标 1 DIP；状态图标 1.25 DIP |
-| 文字层级 | 页面标题 20 DIP、分组标题 14 DIP、正文与控件 12 DIP、说明 11 DIP |
-
-当前 Policy 及其所属 Service 的说明在同一区域对齐；路径行的名称、观测摘要及状态垂直居中对齐，
-节点与标签的距离一致。加入表单沿用同一控件和间距尺度，空状态、错误状态使用相同操作位置。
-减少重复边框和无意义留白，不能通过删掉证据、状态、入口或缩小视口来获得整齐效果。
-
-对齐与间距进一步遵循以下规则：
-
-- 连接状态单行区域高 64 DIP，状态图标、标题和按钮居中；TUN 说明增加 24 DIP 内容高度，
-  后续服务策略行和路径面板随内容顺延，两段分组间距均保持 24 DIP。设备标识底栏高 48 DIP、垂直居中。
-- 侧栏重命名输入框保留 12 DIP 左内距，与状态文字至少相隔 4 DIP；编辑态与普通态使用同一行高，
-  光标位于文字末尾之后。侧栏底部说明沿用原有上下留白。
-- 路径节点直径为 32 DIP，四个中心等距排列；首尾各预留 80 DIP 标签列，标签不侵入面板的 16 DIP 内边距。
-  节点与箭头、节点与标签的间隔均为 8 DIP。展开证据按 24 DIP 行距排列，说明块上下各保留 16 DIP。
-- 观测摘要在固定列内右对齐，状态区域预留 80 DIP；只读标签内部使用 12 DIP 左右内距、4 DIP 状态点和
-  8 DIP 图文间隔。带展开箭头的按钮左右各留 16 DIP，文字与箭头相隔 8 DIP。
-- 加入表单的辅助说明距对应操作 12–16 DIP；空态与错误态共用相同的位置与间距。
-  只读信息底栏与操作按钮底栏分别按内容居中，不把多余空白作为固定面板高度保留。
-
-### 与 Android 共用的组件样式
-
-Windows 参考 Android [连接页](../../assets/client/android/connection-connected-auto.svg)与
-[配置页](../../assets/client/android/configuration-ready-multiple-profiles.svg)的面板分组，
-采用同一浅绿灰画布 `#F0F4F1`、白色内容面、浅绿连接状态面 `#F7FBF8` 和绿色选中填充 `#239B68`。
-深浅层级与状态语义共用，控件尺寸仍适配桌面：保留 32 DIP 高度、横向逐跳路径和固定侧栏。
-
-“当前选路”是一个完整白色面板，标题、展开/收起按钮、各 Service 的路径与观测证据都在组内。
-连接状态脚注、选路标题、各 Service 和展开说明的分隔线均贯穿所属面板的左右边界；
-文字与控件仍保留 16 DIP 内边距。展开说明仍属于该 Service，不再套独立描边面板。
-可用状态用浅绿标签、测量未知用中性灰标签；节点与箭头维持中性细线，不能把服务级业务成功投影为逐跳健康。
-连接操作、模式选择、说明按钮与普通输入框共用圆角和颜色层级；状态标签是只读信息，不是操作按钮。
-三个加入场景的右侧主体也各自使用一个白色圆角面板：新增页将说明、表单和提交操作归组，
-未加入与导入失败页将状态、导入或重试操作、当前连接提示归组。页标题及删除入口位于面板外；
-面板沿用 12 DIP 圆角、16 DIP 内边距和贯穿全宽的分隔线，空态与错误态的控件位置保持一致。
-组件样式对齐不自动更新任何一端的原生实现或 PNG 基准。
-
-### 原型最小核对
-
-- 按目标需求核对场景覆盖，不以原生基准数量冻结目标；选中配置与当前运行配置分别表达，不能把未加入配置画成已断开现有连接。
-- 首次空态不画配置行、设备身份、当前连接或删除操作；保留添加入口，与异常条目对照分开。
-- 新配置尚未导入邀请时保存不可用；保留邀请文件、二维码粘贴、导入失败后的重试，以及保存后保持断开的说明。
-- 重命名保留未提交输入及焦点；连接状态保留设备标识和断开入口；固定出口保留出口名称、前置路径自动选择和 TUN 说明。
-- 按 Service 展示路径，真实可用与测量未知不能合并；展开内容区分业务目标、范围、采样时间/有效期与当前选择回读时间。
-- 固定视口中保留展开后的溢出及滚动底部场景；检查滚动范围、内容裁切和侧栏不随主区滚动。
-  底部场景使用与首屏相同的完整面板和行高，完整显示服务 4–7，顶部可见服务 3 的路径尾部。
-  未到内容末尾时，路径面板可以延伸并裁切于窗体底缘；不能在未显示完的服务下固定预留背景空带。
-- 重新生成应得到相同 SVG；逐页检查 XML、控件尺寸、等距内留白、文字溢出和遮挡，并在原始尺寸及放大后查看线条。
-
-展开详情与底部视图统一采用右侧主区滚动，侧栏和标题栏固定。原型检查记录见[实施状态](../progress.md#文档与原型审查记录)，
-不能替代原生内容或 DWM 验收。
+路径节点使用 34 DIP 外圈，节点间为 1 DIP 中性连线。观测摘要与状态标签沿固定列对齐，每条路径在同一面板内展开说明。
+右侧滚动视口自标题栏下方裁切内容，末尾 24 DIP 随面板一起滚动。当前 SVG 以原生客户区回读为准，系统滚动条、外框与阴影随 Windows 桌面呈现。
 
 ### 原生验收边界
 
-`WM_PRINT` 只核对内容，不能用它的方角判断 DWM 外框；外框须由 DWM 合成截图回读。
-既有 RDP 合成结果与 10 DIP 目标圆角仍有差距，详细条件和证据范围见
-[历史视觉记录](../progress.md#既有-windows-视觉记录)。这些结果不抵扣实体显示器、跨屏移动或长期窗口行为验收，
-也不能通过改写原生内容基准掩盖差距。
+SVG 是可编辑的当前界面对照。原生基准仍由 `portableGUI` 和 `WM_PRINT` 产生，外框、阴影、真实 DPI 与物理显示行为由桌面合成画面独立核对。
+既有发布、真实业务、原生基准批准和 RDP 外框结果见[交付对账](../delivery-audit.md)与[历史视觉记录](../progress.md#既有-windows-视觉记录)。
 
-## Android：Compose 场景
+## Android 原型
 
-提交的唯一原生基准目录为
-[`clients/android/app/src/screenshotTestDebug/reference/.../HomeScreenshotTestKt/`](../../clients/android/app/src/screenshotTestDebug/reference/io/github/scisaga/loom/HomeScreenshotTestKt/)。
-下表已有 PNG 的模式在该目录内各匹配唯一文件，文件名含渲染器生成的哈希；使用
-`scripts/ui-review preview android` 可在 `out/ui-review/android/baseline/` 得到稳定场景名副本。
-原生基准固定为中文、浅色、`fontScale=1.0`、`412×915dp`。当前有十个获批原生基准、十张目标 SVG。
+[打开原型索引](../../assets/client/android/index.html)。浅色稿含 17 张手机图与两张横屏平板图，使用 Loom A、Loom B 示例配置。
+[深色模式](../../assets/client/android/index.html#dark)收录待连接、已连接、配置选择、查看另一份配置、服务策略和横屏平板诊断六个场景。
+手机图通常为 412×915，服务策略图以 412×1091 展示纵排策略组及下方的签名配置。平板连接图以 1280×1166
+画布展示超出 800dp 视口的完整内容，平板诊断图为 1280×800。
+新增配置按扫码优先流程绘制。索引保留主要画面和状态，读取、绑定、拉取、自动重试和断开清理等短暂进度归入对应流程。
+已加入时，「检查更新」和「导入签名配置」所在面板位于「服务策略」下方。
+窄窗口有多份配置时，连接卡首行为全宽配置选择入口，下方依次显示运行状态和主操作。状态文字与配置名左对齐，选择入口与主操作同宽。
 
-| 场景 | 类别 | 原生 PNG 文件名模式 | 可编辑 SVG | 目标行为与当前差距 |
-|---|---|---|---|---|
-| `connection-disconnected-unjoined` | 正常流程 | `*connection-disconnected-unjoined*.png` | [原型](../../assets/client/android/connection-disconnected-unjoined.svg) | 未加入/未连接及加入入口；固定截图不证明加入链已完成 |
-| `connection-connected-auto` | 正常流程 | `*connection-connected-auto*.png` | [原型](../../assets/client/android/connection-connected-auto.svg) | 已连接、当前路径、按 Service 展示；目标运行规则已有原生与生产验收，视觉覆盖按当前原生基准单独核对 |
-| `connection-error` | 异常状态 | `*connection-error*.png` | [原型](../../assets/client/android/connection-error.svg) | 认证配置已保存、VPN 启动失败，无 active；旧 PNG 的业务失败推导未连接不再作为目标 |
-| `connection-business-failed` | 异常业务观测 | `*connection-business-failed*.png` | [原型](../../assets/client/android/connection-business-failed.svg) | 当前生产 Compose 已实现并生成原生 current；VPN 保持连接，目标失败依据和另一 Service 分列，原时间/有效期不重写；已纳入整组获批基准 |
-| `configuration-not-joined` | 正常流程 | `*configuration-not-joined*.png` | [原型](../../assets/client/android/configuration-not-joined.svg) | Android 可先有未加入本机配置；区别于 Windows 正常新增流程 |
-| `configuration-ready-multiple-profiles` | 正常流程 | `*configuration-ready-multiple-profiles*.png` | [原型](../../assets/client/android/configuration-ready-multiple-profiles.svg) | 区分认证配置已保存、当前连接和模式；保存文案已进入获批基准 |
-| `configuration-join-error` | 异常状态 | `*configuration-join-error*.png` | [原型](../../assets/client/android/configuration-join-error.svg) | 原事务重试；放弃本机资料不撤销远端设备；目标文案已进入获批基准 |
-| `diagnostics-connected` | 正常运行与未知观测 | `*diagnostics-connected*.png` | [原型](../../assets/client/android/diagnostics-connected.svg) | 当前生产 UI 已逐 Service/目标展示来源、采样/有效期；获批 PNG 已更新为逐目标文案，实际业务与原签名报告已经对应 |
-| `profile-picker` | 正常流程 | `*profile-picker*.png` | [原型](../../assets/client/android/profile-picker.svg) | 当前连接与浏览配置分开；请求切换中的状态尚无原生截图 |
-| `notification-warning` | 异常提示 | `*notification-warning*.png` | [原型](../../assets/client/android/notification-warning.svg) | 通知警告不改变连接和业务结果；截图不证明系统通知权限流程 |
+| 流程 | 关键画面 |
+|---|---|
+| 创建与加入 | [首次打开](../../assets/client/android/connection-empty.svg) → [扫码添加配置](../../assets/client/android/profile-add.svg)或导入加入文件 → 校验后创建新配置并显示[加入进度](../../assets/client/android/configuration-joining.svg) → [已加入](../../assets/client/android/configuration-joined.svg) |
+| 继续加入 | [已有配置待加入](../../assets/client/android/configuration-not-joined.svg)可在所选配置下扫码或导入邀请。 |
+| 处理错误 | [待加入事务](../../assets/client/android/configuration-join-error.svg)支持安全重试或确认放弃；[配置更新错误](../../assets/client/android/configuration-update-error.svg)提供重新检查和签名配置导入 |
+| 建立连接 | [多配置待连接](../../assets/client/android/connection-ready.svg)、[单配置连接中](../../assets/client/android/connection-single-starting.svg)和[已连接及路径](../../assets/client/android/connection-connected-auto.svg)。另有[策略待选](../../assets/client/android/connection-connected-waiting.svg)与[连接失败](../../assets/client/android/connection-error.svg) |
+| 平板路径 | [横屏平板](../../assets/client/android/connection-connected-tablet.svg)在左栏平铺配置，每行用开关直接连接、切换或停用。右栏依次展开所有服务的路径与回读信息，随后汇总业务观测，收起操作排在最后一条观测之后。两栏的分隔线贯穿各自卡片。 |
+| 选择与管理配置 | [选择配置](../../assets/client/android/profile-picker.svg)与 VPN 当前连接独立；[浏览另一份配置](../../assets/client/android/connection-profile-viewed.svg)后可发起切换；[更多操作](../../assets/client/android/profile-menu.svg)提供重命名和删除 |
+| 服务策略 | [逐服务选择、启停和重建连接](../../assets/client/android/configuration-policy-selected.svg)展示国内与国际站点各自的纵向单选按钮组。停用和重建操作带图标并排，与策略组左缘对齐。 |
+| 手机诊断 | [手机诊断](../../assets/client/android/diagnostics-connected.svg)逐网址显示观测，同日的采样与有效期共用 UTC 日期，TCP 建连和信任边界依次排列。 |
+| 平板诊断 | [横屏平板](../../assets/client/android/diagnostics-connected-tablet.svg)在诊断卡顶部显示配置、设备和签名上报，左侧按目标对照业务观测并显示本机 TCP 建连情况，右侧显示组件版本、测量统计和原生拨号。 |
 
-Android 的正式 Activity 与截图 fixture 共用 `LoomHomeScreen`。真机尺寸和系统栏可能不同，
-因此真机截图只用于设备交互回读，不与固定 Layoutlib PNG 逐像素比较。
-第 111 代 `03d3f7f1` 的正式 APK 随共享 WG 关闭修正再次完成 WG HTTPS、正常断开、同身份重启及
-原报告核对，页面和获批基准保持；此前第 107 代正式 APK `3adb949f` 的连接页、诊断页、两服务三目标、同身份重启及正常停止已由同机模拟器
-验证，公开及私有下载和原报告验签见[交付对账](../delivery-audit.md)。十项原生基准已整组批准、原生重录并严格复验；基准更新不能抵扣实体终验。
+同一服务的可见策略按原顺序纵向排列，每项占满组宽。相邻按钮直接相接，长标签可以换行，策略组随配置页滚动。
+实心、描边及带底色的图标按钮统一使用 12dp 圆角。策略组外框采用相同圆角，组内相邻边为直线。
 
-加入错误稿保留同一事务重试；“放弃本机加入”清理本机未完成的加入资料，不代表远端设备已撤销。
-诊断稿分别展示 `demo-web` 对 `web.example` 的有效观测，以及 `demo-api` 对 `api.example` 尚无当前网络
-有效观测的状态；局部成功不代表全部业务可用。连接错误稿表达 VPN 启动失败而认证配置保留；
-业务失败稿表达 VPN 仍运行、`demo-web` 的具体目标失败、`demo-media` 尚无有效观测，失败不传播到其他服务。
-这两种场景不新增页面导航；状态来自现有配置接受、运行回读和业务观测的不同输入。
-Android SVG 直接维护，无独立生成器；原型文案与原生截图的差异需在后续实现后验收。
+第 171 代目录中的 Android 0.5.32 已接入扫码和文件添加、窄窗口配置选择、宽窗口逐行开关及服务策略下方的签名配置面板。
+连接页可用宽度达到 1044dp 时使用双栏，左栏直接操作各配置，右栏填满剩余区域并显示当前连接的路径和业务观测。
+平板左栏交互参考 [WireGuard Android 的列表开关](https://github.com/WireGuard/wireguard-android/blob/master/ui/src/main/res/layout/tunnel_list_item.xml)。
+
+Compose 连接页在详情中依次展示服务路径。平板右栏随连接页滚动，两栏分隔线贯穿各自卡片。
+配置页使用纵向单选策略组，停用和重建操作在左对齐的一行内并列。按钮与策略组外框共用 12dp 圆角。
+
+诊断页在卡片可容纳完整观测表和信任边界时并排显示两栏，其余宽度纵向排列。诊断优先回读当前运行配置。
+进程测量从现有本机回读取得，原生拨号对应当前运行实例。缺少样本和原生计数时显示未知。
+
+第 170 代目录所载 Android 0.5.31（`2a37b731`）使用命名弹窗创建本机配置，再从所选配置扫码或导入。
+0.5.32 以原证书签名，在 API 35 模拟器通过覆盖升级后读回原名称、设备身份及认证配置。
+[配置模型](android-profile-model.md) · [Compose 页面](../../clients/android/app/src/main/java/io/github/scisaga/loom/HomeScreen.kt) · [回调与状态](../../clients/android/app/src/main/java/io/github/scisaga/loom/MainActivity.kt)
+
+导入加入文件和导入签名配置分别打开系统文件选择器。相机、VPN 和通知权限由系统管理。
+原生回归图由正式 Compose 组件生成并保存在 [Android 截图目录](../../clients/android/app/src/screenshotTestDebug/reference/io/github/scisaga/loom/HomeScreenshotTestKt/)。
 
 ## Web：目标页面与当前实现差距
 
-Web 原型由 [`scripts/generate_control_center_prototypes.py`](../../scripts/generate_control_center_prototypes.py)
-确定性生成到 [`assets/control-center/`](../../assets/control-center/)，使用固定英文文案和合成数据。
+Web 原型统一存放于 [`assets/control-center/`](../../assets/control-center/)。页面 SVG 由
+[`scripts/generate_control_center_prototypes.py`](../../scripts/generate_control_center_prototypes.py)
+确定性生成，使用固定英文文案和合成数据。
+Overview 与 Topology 共用的[地球交互原型](../../assets/control-center/03-topology-globe.html)
+直接维护，只保留这一份最新 HTML；陆地、城市示例坐标、点阵和带完整许可声明的 D3 均已内嵌，可离线打开。
+示例节点全部使用 `demo-*` 身份，不查询现网或地理服务；陆地及 D3 来源见
+[嵌入资源说明](../../internal/control/static-earth-sources.md)，城市示例取自 Natural Earth 1:110m populated places。
+截图、参考素材和临时检查结果留在被忽略的 `out/`，不作为原型源文件。
 现有浏览器场景截图在被忽略的 `out/ui-review/web/current/`，由真实 Web handler 和 Chrome fixture 生成；
 该 fixture 仍带旧业务语义，所以不能作为目标原型的内容依据。
 目标原型保留控制中心原有的紧凑顶栏、分层信息布局、可辨识的筛选与编辑控件，以及有明确数据来源的图表；
@@ -181,11 +143,15 @@ Web 原型由 [`scripts/generate_control_center_prototypes.py`](../../scripts/ge
 Overview 与 Topology 的概览采用已确认的一体点阵地球：真实陆地、四角悬浮信息、滚轮缩放、
 拖动旋转，无独立 header/footer 和缩放按钮。位置使用公开入口 IP 的城市级估计，缺失时保留
 位置未知的节点，不带入原型示例城市。同址数量保持中性，所有设备身份与键盘入口保留。
-蓝色只表示设备报告的 Service 选择，节点标记只读取当前运行报告。
+每对节点共用一条弧线。颜色表达探测失败，线型表达确认方向，报告选中的 Service 首跳加粗原线。
+节点标记只读取当前运行报告。
 Topology 继续保留 Service 筛选、链路选择、右侧双向详情与共享计数及下方完整连接列表；
 全网方向统计仍在页头，桌面图与详情接近等宽、共同高度，小屏顺序阅读。
-旧 SVG 的双圈部分已被此目标替代，原稿只用于核对其他页面内容与有效能力，
-具体映射见[拓扑的可读布局](web-ui-projection.md#拓扑的可读布局)。
+页级搜索、Service 与所选路径开关同排，协议选项在交互地球内。Service 菜单锚定在控件下缘，
+覆盖下面的图和详情，展开和收起保持布局位置。[查看 Service 菜单](../../assets/control-center/03-topology.svg#topology-service)
+静态 Overview 和 Topology SVG 使用同一份 Natural Earth 点阵，包含同一节点对的 WG 双向成功与
+Hy2 单向失败示例。该对画琥珀实线，原方向观测在详情独立展示。
+图内入口可打开地球交互原型。具体映射见[拓扑的可读布局](web-ui-projection.md#拓扑的可读布局)。
 原中继记录与各方向观测继续分别保留，WG 与 hy2 的观测独立展示。
 
 ### 文件命名与导航分组
@@ -197,13 +163,17 @@ Access configuration，内部保留 Services、Policies、Private DNS 三个视�
 正式界面沿同一访问配置分组实现，保留 `/services`、`/policies` URL 和既有权威对象；
 部署及实际入口回读仍以实施状态为准。
 
+正式 Web 沿用各稿的页头、分区、紧凑列表和选中态。节点与策略选择器展开在控件下缘，覆盖下方内容。
+设备权限保存结果展示实际新增和移除的策略，以及本机接受、其他控制接收和设备应用各自的回读。
+未提供有效管理员证书时，私有 HTTPS 入口直接显示证书获取和导入步骤。
+
 | 一级导航 | 文件名 | 覆盖场景 |
 |---|---|---|
-| Overview | `01-overview.svg` | 总览 |
+| Overview | `01-overview.svg`、`03-topology-globe.html` | 页面基线；共用地球交互 |
 | Nodes | `02-nodes.svg`、`02-nodes-*.svg` | 设备列表；三种添加草稿；`add-ssh-result`、`add-script-delivery`、`add-qr-delivery`；统一 `detail` 内的待加入、成员签名及完成状态；`access-edit` / `access-result`；`rejoin`、`lan-mapping` |
-| Topology | `03-topology.svg` | 拓扑 |
+| Topology | `03-topology.svg`、`03-topology-globe.html` | 页面基线；共用地球交互 |
 | Live paths | `04-live-paths.svg`、`04-live-paths-detail.svg` | 两层：左侧服务与右侧设备同页 → 设备路径详情；服务切换和设备筛选均不离开主页面 |
-| Access configuration | `05-services.svg`、`05-services-lan.svg`、`06-policies.svg`、`06-policies-new.svg`、`06-policies-lan.svg`、`05-services-dns.svg`、`05-services-probes.svg` | 服务、访问策略、私有 DNS、共享 HTTPS 探测目标四个同级视图 |
+| Access configuration | `05-services.svg`、`05-services-lan.svg`、`06-policies.svg`、`06-policies-new.svg`、`06-policies-lan.svg`、`05-services-dns.svg` | 服务、访问策略、私有 DNS 三个同级视图 |
 | Releases | `07-releases-*.svg` | Linux、Android、Windows 与部署回读 |
 | Events | `08-events.svg` | 事件 |
 | Administration | `09-administration.svg`、`09-administration-administrators.svg`、`09-administration-certificates.svg`、`09-administration-configuration.svg` | 同级的控制节点、管理员、网站证书、当前配置；操作与结果都在原视图展开 |
@@ -212,20 +182,21 @@ Access configuration，内部保留 Services、Policies、Private DNS 三个视�
 ### 业务入口与职责
 
 按用户确认的关系，Service 定义互联网网址/地址范围或某节点共享的 LAN；Policy 固定属于一个
-Service、定义允许/拒绝及路径规则；节点只选择 Policy。同服务可以有多个策略，同一节点最多选一个。
+Service，定义访问许可及路径规则。同一 Service 可以有多条策略，设备为每个已启用的 Service 选择一条获授策略。
 策略里的“不限”表示所有合格节点，未选策略则没有该服务权限。创建、复制和共享编辑都进入 Policies；
 节点添加/权限编辑/重新添加仅用策略多选标签和只读摘要，不再套服务页签或规则编辑器。
 Services 展示所属策略，Policies 展示所属服务和引用节点，避免操作者在两处重复绑定。
-共享 HTTPS 探测池独立管理，未使用、未匹配服务或没有观测的目标仍可见；Services 只读显示按
-已保存目标与各设备有效 Policy 过滤的结果，实际观测仍进入 Live paths 的设备/服务/候选范围。
+Probe URLs 在所属 Service 的详情中编辑，实际观测进入 Live paths 的设备、服务和候选详情。
 `02-nodes-access-result.svg` 仍为指定设备的保存反馈，不是通用 operation 台。
 
 添加设备先多选职责，纯 access 仅二维码，含其他职责仅 SSH/sh。角色可修改，平台由目标执行识别并在
-claim 绑定。access 选择策略时标签同时显示服务；没有 access 不显示该区域。策略页按入口 → 中间转发 →
-最终出口排列，Direct 独立；各节点范围并列展示“不限 / 指定节点 / 不允许”，限定节点时用可搜索的
+claim 绑定。access 选择策略时标签同时显示服务；没有 access 不显示该区域。互联网策略先呈现与服务范围相容的出口选择，
+受管路径再展示入口和中继。各节点范围并列展示“不限 / 指定节点 / 不允许”，限定节点时用可搜索的
 tag selector，清空限定标签不是自动不限。
-`06-policies-lan.svg` 展示入口改为指定节点的未保存草稿，包含已选标签及展开的复选列表；勾选后保持
-列表展开，支持连续多选，标签顺序不代表路径顺序。保存前不改变其他页面读取的既有不限规则。
+`06-policies-lan.svg` 展示入口改为指定节点的未保存草稿。复选菜单贴着选择框下沿，浮在后续控件上方。
+原型点选择框右侧箭头可切换菜单，两种状态共用一套表单布局。
+[展开菜单](../../assets/control-center/06-policies-lan.svg#entry-nodes-expanded) ·
+[收起菜单](../../assets/control-center/06-policies-lan.svg#entry-nodes-collapsed)
 LAN 策略终点只读固定为服务网关，不显示互联网出口或 Direct。
 二维码和重新添加仍遵循[二维码场景](../core/enrollment-endpoint-model.md#二维码的使用场景)。
 
@@ -303,10 +274,11 @@ WG DNS RTT 与波动已接入既有真实探测、原签名报告和页面，在
 一致显示冲突暂停，没有有效 matcher 或候选；`demo-phone-f` 的 `demo-video` 业务结果可用，但其设备
 运行报告仍为 `unknown`。Windows 发布稿没有已入网目标，因此期望与应用阶段均不能标为已完成。
 补充的局域网创建稿明确表示创建前草稿，不与主页面已存在的映射混作同一时刻。
-添加设备的三张图是不同目标的未提交草稿：SSH 的 workstation 已检查合成目标为 Linux、没有旧身份，
-选择 access + forward，并选择已有 media-access 与 office-lan；脚本的 new-relay 为 forward + internet_egress，
-没有访问策略；二维码 new-phone 仅 access，选择已有 direct-access，平台等待首次 claim 识别。
-服务分别由策略推导，不单独选择。media-access 允许 Direct 及经 internet-exit 的受管路径，入口与中间
+添加设备的三张图是不同目标的未提交草稿。SSH 的 workstation 使用示例 IP、端口和用户，显示执行 control 的安装公钥。
+目标检查已确认 Linux 和适用职责，未检出旧身份。草稿选择 access + forward 及已有 media-access 与 office-lan。
+脚本的 new-relay 为 forward + internet_egress，没有访问策略。二维码 new-phone 仅 access，
+选择已有 direct-access，平台等待首次 claim 识别。
+服务分别由策略推导。media-access 固定使用 internet-exit，入口与中间
 转发不限；office-lan 允许到固定网关 relay-west 的合格路径。不限只枚举现有合格资源，不制造可达性。
 图中已有选择是场景输入，不是表单自动授权。原 SSH 的 LAN Tab 状态已移除，LAN 规则在策略页独立展示。
 三种添加结果分别复用各自草稿的名字、职责与策略选择。QR 对应 `demo-invite-qr` / `demo-access-g`，
@@ -366,13 +338,14 @@ office-network 下 workstation 的路径选择与目标结果均未知。同一 
 设备表上方提供搜索及路径/目标结果快捷筛选，快捷范围互斥且不暗中叠加，选择“全部”清除筛选。
 默认 media 清单含全部四台设备，成功设备也可直接进入详情；服务已经固定，不在每行重复服务列。
 目标结果与更新时间放在同一列，保留来源与缺失原因。点击具体设备才进入第二层详情，所有入口携带同一设备与 Service。
-详情去掉必选设备/服务下拉框，保留只读范围与返回设备列表的入口。手机详情仍选中
+详情页头右侧返回设备列表，正文并列回读设备、Service、已分配策略和设备实际报告的策略。LAN 显示固定网关。
+当前路线有独立标题带，端到端结果与设备运行回读各占一栏。手机详情仍选中
 `demo-phone-f` 的 `demo-video / demo-policy`，设备报告所选 media-access 策略及
 经 `demo-control-a`、`demo-egress-e` 访问 `media.example` 的 WG 路线。业务当前成功，设备 runtime
 仍未知。中继段测量与 Topology 的 `demo-link-wg` 共用输入；首跳检查、完整 HTTPS 耗时和业务历史
-是各有范围的独立合成观测，不通过链路 RTT 或流量推算。Direct 业务可用但没有可比较耗时；一跳出口
-的入口报告过期，原位展开原因；hy2 中继没有当前报告。候选仍由设备选择，不在图中发明“最快”结论。
-筛选下方只读回显策略的访问、Direct、入口、转发与出口限制；当前成功只对应 `media.example/health`，
+是各有范围的独立合成观测。固定受管出口下的三条候选均到达 internet-exit；一跳出口的入口报告过期，
+原位展开原因，hy2 中继仍没有当前报告。new-phone 使用另一条固定 Direct 的授权策略。
+详情只读回显访问、入口、中继与出口条件，当前成功只对应 `media.example/health`，
 图中的速率标为共享 LinkID 速率。下方“候选路径 / 历史采样”页签共用一个区域。24 小时业务图保留
 20 个成功、2 个明确失败、2 个未知小时，表示每小时最后一个匹配样本，不是完整请求数或连续在线率。
 
@@ -380,8 +353,8 @@ office-network 下 workstation 的路径选择与目标结果均未知。同一 
 不增加页面层级，也不是操作者修改设备状态的开关。等待确认场景为 relay-west 已换成
 `demo-direct-policy`，新范围尚无回读，旧 WG 路线只作历史预览；过期场景保持原策略，但当前选择已
 超过有效期，不能显示旧绿色结果，但历史页签仍保留原 WG 路线的 24 个样本，窗口明确截止于最后
-报告（12 分钟前），不把历史成功移到现在。deny 场景是 `demo-policy` 后续禁止访问的独立快照；
-未授权场景是手机没有 `demo-private` 的策略，不新增策略对象。等待确认、deny 和未授权场景不借用
+报告（12 分钟前），不把历史成功移到现在。未授权场景是手机没有 `demo-private` 的策略。
+等待确认及未授权场景不借用
 默认场景的当前观测或历史图。
 LAN 场景选中已加入的 `demo-laptop` 与 `demo-office / demo-lan-policy`：固定网关为 `demo-forward-c`，
 示例目标 `198.51.100.42` 在网关映射到 `192.0.2.42`；路径仅为获授权候选预览，设备选择、首跳及目标
@@ -402,7 +375,6 @@ LAN 场景选中已加入的 `demo-laptop` 与 `demo-office / demo-lan-policy`�
 [LAN](../../assets/control-center/04-live-paths-detail.svg#paths-lan-candidates)沿用同一详情布局。
 补充的[报告过期](../../assets/control-center/04-live-paths-detail.svg#paths-expired-candidates)及其
 [历史](../../assets/control-center/04-live-paths-detail.svg#paths-expired-history)、
-[禁止访问](../../assets/control-center/04-live-paths-detail.svg#paths-denied-candidates)、
 [未授权](../../assets/control-center/04-live-paths-detail.svg#paths-unassigned-candidates)也只作为详情状态。
 
 两个文件各自的默认画面可在缩略图、编辑器预览和 `<img>` 中直接查看；浏览器打开可操作服务导航、筛选与页签。
@@ -417,38 +389,38 @@ LAN 场景选中已加入的 `demo-laptop` 与 `demo-office / demo-lan-policy`�
 候选和图表中保留。部署回读留在设备详情及 Releases。当前 SPA 的 `/routing` 已恢复该两层布局、实际路径归组、逐设备 Service/Policy、目标与业务历史；
 三个正式浏览器及原度量回读见[交付对账](../delivery-audit.md)，原型不作为远端即时状态。
 
-Access configuration 的四个视图及 `07` 至 `09` 的管理稿沿用这种组织方式。服务和策略目录分别保留
-四个与三个对象，选中有效对象时编辑草稿，使用者列表从设备授权派生；字段旁不另建 Policy 绑定。
-新增的 LAN 服务详情选中同一个 office-network，展示网关 relay-west 和虚拟到本地的地址映射，
-没有增加第五个 Service。节点详情中的 LAN 区域按网关过滤同一目录，创建入口仍签发 Service。
+Access configuration 的三个视图及 `07` 至 `09` 的管理稿沿用这种组织方式。服务目录展示五个对象，
+策略目录展示三个对象。选中有效对象时编辑草稿，使用者列表从设备授权派生。
+LAN 服务详情选中同一个 office-network，展示网关 relay-west 和虚拟到本地的地址映射。
+节点详情中的 LAN 区域按网关过滤同一目录，创建入口仍签发 Service。
 策略页选中 media-access 时固定显示所属 media、目标、完整路径限制及唯一的 android-phone 引用；
 共享保存影响引用，复制另存不改原对象。LAN 状态选中既有 office-lan，终点仍是 relay-west。
-新建状态以 private-app 的 demo-private-access 为未保存草稿：allow、普通 Direct 和路径不限作为
-新建默认。草稿不增加目录已保存的三条策略，也不自动分配给任何设备。
-Services 右侧编辑预期服务的网址及限制开关，保留共享影响、保存与关联策略；回读基于已保存配置，
-不因编辑草稿而被当作新规则已生效。DNS 将保留名的两个入口答案归入一行，来源和只读性跟随记录，
+同一个新建原型可打开 [多规则服务](../../assets/control-center/06-policies-new.svg#new-policy-media)、
+[单精确端点](../../assets/control-center/06-policies-new.svg#new-policy-private)及
+[LAN 服务](../../assets/control-center/06-policies-new.svg#new-policy-office)草稿。
+默认示例为 media 的固定受管出口。只有单端点草稿展示 Auto，LAN 草稿显示固定网关。从服务详情进入时带入对应服务。
+Services 右侧展示范围统计、固定版来源、规则分页、关联策略和 Probe URLs。回读基于已保存配置。DNS 将保留名的两个入口答案归入一行，来源和只读性跟随记录，
 名称总数与自定义记录数分开；普通记录在原位编辑，保留多 A/AAAA 地址，解析观测仍为 unknown。
-旧 Probe targets 独立列表及 CRUD 原型退出目标范围；Service 内直接编辑网址，不再维护
-稳定目标 ID、匹配表或独立页面。保留该 SVG 只能作为历史设计对照，不能据其恢复旧入口。
-
-该次历史访问配置稿共七张，其中独立 Probe 稿已退出当前目标；使用 `role="document"` 保留浏览器中的链接导航；其他原型和正式页面不在
-本次布局修订范围。DNS 合成场景改为 3 个名称、1 个系统名、2 条自定义记录、5 个答案：`control.loom`
+旧版独立 Probe targets 页可在 Git 历史中查阅。原型使用 `role="document"` 保留浏览器中的链接导航。
+DNS 合成场景改为 3 个名称、1 个系统名、2 条自定义记录、5 个答案：`control.loom`
 含两个 IPv4 入口，`demo-printer.loom` 仍关联 office-network 且只有 IPv4，独立的 `demo-app.loom`
 同时有 IPv4/IPv6 并默认展开编辑。新增双栈场景只检验多答案表达，不改写原生产记录或历史验收。
-策略使用 Paths through Loom 标题组织入口、中间转发与最终出口，Direct 仍是独立许可。
-该次历史审阅覆盖原四视图往返、完整目录与分组、共享影响、DNS 多答案、Service 内网址与限制开关的操作场景（旧独立探测稿须修订）；
+该次历史审阅覆盖原四视图往返、完整目录与分组、共享影响、DNS 多答案、Service 内网址与限制开关的操作场景；
 生成文件和固定场景演示不表示正式写入、运行消费或部署已经完成。
 
 发布目录固定为 generation 42，共九个已验签精确文件，每平台三个；三张图的选中文件均未声明最低
-兼容版本。每行补齐 `Download` / `Copy link`，APK、Windows 安装包与 portable 的按钮直接标明下载对象，
-受限文件保留认证分发说明；这些是目标交互，不给合成制品编造真实可下载 URL。
+兼容版本。文件表将 `Download` 与 `Copy link` 放在同一行，两者等高并相隔 12 px。APK、Windows
+安装包与 portable 的按钮直接标明下载对象，受限文件保留认证分发说明。交互原型使用合成制品。
 Linux 的 `demo-forward-c` 有同组件、平台与摘要的匹配回报，Android 的 `demo-phone-f`
 缺少新鲜回报，Windows 没有已入网部署目标。Device versions 的五行保持一匹配、一不同、三未知：
 `demo-egress-e` 期望 `sha256:6b…`，当前报告 `sha256:51…`，原因及交付情况未知；其余未知分别来自
 手机无新鲜报告、`demo-control-a` 未报告应用摘要、`demo-forward-b` 报告过期。摘要都是合成缩写，
 不是可复制的完整发布坐标。
 
-Events 的筛选控件及 Apply/Clear 排在一行、统一高 42 px，默认 Last 72 hours / 10 min buckets。柱状图使用固定
+Device versions 与 Events 的搜索、筛选和应用控件统一高 36 px，同组间隔 12 px。菜单从控件下缘展开，
+覆盖当前内容，展开或收起时表格位置和页面滚动保持原位。可打开[设备结果菜单](../../assets/control-center/07-releases-deployments.svg#version-results)、
+[事件时间范围菜单](../../assets/control-center/08-events.svg#event-window)及[制品设备菜单](../../assets/control-center/07-releases-linux.svg#application-device)查看。
+Events 默认 Last 72 hours / 10 min buckets。柱状图使用固定
 `2030-01-01 10:50 UTC` 作为窗口结束，共 432 个十分钟区间；合成历史记录的类型、时间与计数由同一
 输入生成，图例总数、各柱段及列表总数一致。原有六条记录作为首批加载内容保留，新增更早的合成历史用于
 展示 72 小时分布；不把六条列表记录冒充完整窗口。底部展示已加载数量和 Loading earlier events，表示
@@ -456,8 +428,9 @@ Events 的筛选控件及 Apply/Clear 排在一行、统一高 42 px，默认 La
 该合成窗口明确完整覆盖；实际历史未覆盖区间须按 Web 模型显示缺失。结果列仍是接收当时的状态，
 冲突历史链接当前 Configuration state。
 后者保留五个目标和两个独立签发者前沿；列表优先显示影响，签发序号放入来源详情。
-`demo-work` 的对比状态展示两条冲突引用和目标差异，选择 A/B 后再确认提交；结果状态只确认本地
-恢复投影，不代替其他 control 接收或设备应用。默认与解决后的 fragment 是不同的合成时刻。
+`demo-work` 的对比状态展示两个并发 Probe URL 值及其签名引用。选择 A 或 B 后审阅最终 URL，再提交普通
+元数据冲突解决。流量范围键由成员多数确认。解决结果分别展示本地投影已恢复、其他 control 接收未知、设备应用未知。
+默认与解决后的 fragment 是不同的合成时刻。
 对比与提交确认均展示本机已知的受影响引用：`demo-work-access` / work-access、已分配设备
 `demo-laptop` / workstation，以及未绑定 Invite `demo-work-phone-invite` / join-work-phone，
 其目标为 `demo-work-phone` / work-phone、职责 access、期限 `2030-01-02T00:00Z`。
@@ -472,15 +445,14 @@ Configuration state；普通同对象显式解决已完成正常浏览器、签�
 
 | 场景/页面 | 目标原型 | 当前界面迭代重点 |
 |---|---|---|
-| Overview | [页面基线](../../assets/control-center/01-overview.svg) · [地球概览](web-ui-projection.md#拓扑的可读布局) | 一体地球、24 小时 TX 柱状图和设备 RX／TX；成员前沿、授权、运行及应用回读分开 |
+| Overview | [页面基线](../../assets/control-center/01-overview.svg) · [地球交互原型](../../assets/control-center/03-topology-globe.html) | 一体地球、24 小时 TX 柱状图和设备 RX／TX；成员前沿、授权、运行及应用回读分开 |
 | Devices | [nodes](../../assets/control-center/02-nodes.svg) | 每个稳定设备一行，保留职责、授权、服务策略、当前状态与证据，并展示状态历史和 RX／TX 小柱图 |
 | Device detail | [统一设备详情](../../assets/control-center/02-nodes-detail.svg) | 同一页组合服务权限、当前路径、转发资源、LinkID、RX／TX 与局域网服务；身份和设备操作共用 |
-| Topology | [页面基线](../../assets/control-center/03-topology.svg) · [地球概览](web-ui-projection.md#拓扑的可读布局) | 一体地球、独立 WG/hy2 观测；选中连线及逐链路的延迟、实测速率、RTT 波动和历史流量 |
+| Topology | [页面基线](../../assets/control-center/03-topology.svg) · [地球交互原型](../../assets/control-center/03-topology-globe.html) | 一体地球、独立 WG/hy2 观测；选中连线及逐链路的延迟、实测速率、RTT 波动和历史流量 |
 | Live paths | [服务与设备](../../assets/control-center/04-live-paths.svg) · [路径详情](../../assets/control-center/04-live-paths-detail.svg) | 两层；左侧服务导航、右侧设备表；详情含候选/历史页签及 LAN 范围 |
-| Services | [互联网服务](../../assets/control-center/05-services.svg) · [局域网服务](../../assets/control-center/05-services-lan.svg) | 统一目录；互联网网址及限制开关，或 LAN 网关及地址映射；从设备授权回读使用者，无全局 Policy 选择器 |
+| Services | [互联网服务](../../assets/control-center/05-services.svg) · [局域网服务](../../assets/control-center/05-services-lan.svg) | 统一目录；互联网范围及独立 Probe URLs，或 LAN 网关及地址映射；从设备授权回读使用者，无全局 Policy 选择器 |
 | Policies | [互联网策略](../../assets/control-center/06-policies.svg) · [新建](../../assets/control-center/06-policies-new.svg) · [LAN 策略](../../assets/control-center/06-policies-lan.svg) | 策略固定所属服务；新写入仅 allow，路径范围及引用节点明确；历史 deny 只读；完整编辑与复制在此完成 |
 | Private DNS | [私有名称与编辑](../../assets/control-center/05-services-dns.svg) | 系统与自定义来源、名称与自定义计数、多 A/AAAA 答案；保留名只读 |
-| 已退役的独立 Probe 页面 | [旧设计对照](../../assets/control-center/05-services-probes.svg) | 不再是目标页面；网址与限制开关归 Service，旧 SVG 不构成实现依据 |
 | Device versions | [device versions](../../assets/control-center/07-releases-deployments.svg) | 按设备对照期望与实报摘要；不一致行原位展开，未知逐行说明原因 |
 | Events | [events](../../assets/control-center/08-events.svg) | 单行筛选、72h / 10min 类型堆叠柱状图、三列历史；展开事件说明当时影响，再链接当前对象状态 |
 | Administration | [控制节点](../../assets/control-center/09-administration.svg) · [管理员](../../assets/control-center/09-administration-administrators.svg) · [网站证书](../../assets/control-center/09-administration-certificates.svg) · [配置状态](../../assets/control-center/09-administration-configuration.svg) | 四项左侧导航；成员与同步分离，管理员公开叶授权，网站证书手工续签，原位解决配置冲突 |
@@ -493,8 +465,8 @@ Configuration state；普通同对象显式解决已完成正常浏览器、签�
 [网站证书](../../assets/control-center/09-administration-certificates.svg)。过期的 Web TLS 无法呈现该入口的浏览器管理页；
 从其他有效 control 入口或受保护本机 CLI 诊断，不把过期页画成可直接操作的恢复入口。
 
-Administration 的四个文件对应四个同级内容视图，均使用相同左侧导航；续签、添加、撤权和解决冲突
-不另建文件或页面层级。浏览器打开下列 fragment 可查看同页的固定操作/结果场景，按钮链接只是原型
+Administration 的四个文件共用左侧导航、标题基线和表格内边距。续签、添加、撤权和冲突审阅在右侧内容
+面板按章节展开。浏览器打开下列 fragment 可查看同页的固定操作/结果场景，按钮链接只是原型
 演示；下载控件标明交付对象和认证边界，不生成虚构的证书、CSR、API 地址或可执行命令。
 
 | 视图 | 同页场景 |
@@ -529,16 +501,11 @@ Administration 的四个文件对应四个同级内容视图，均使用相同�
 
 - [精确 DNS 编辑](../../assets/control-center/05-services-dns.svg)：Access configuration 的 Private DNS 视图，3 个名称共 5 个答案；
   `control.loom` 合并显示两个 serving 入口且只读，printer 保留 LAN IPv4，独立 app 记录默认展开双栈编辑。
-- 共享探测池：[默认列表](../../assets/control-center/05-services-probes.svg#probes-overview)、
-  [新增](../../assets/control-center/05-services-probes.svg#probes-new)、
-  [编辑 media 目标](../../assets/control-center/05-services-probes.svg#probes-edit)、
-  [删除未匹配目标](../../assets/control-center/05-services-probes.svg#probes-delete)。浏览器打开同一 SVG 切换原位内容；
-  作为图片嵌入时显示默认列表，不执行探测、事实写入或删除。
 - [局域网服务创建](../../assets/control-center/02-nodes-lan-mapping.svg)：设备详情中预选网关的创建表单，只选择网关已认证
   报告的前缀，展示自动分配的等长虚拟前缀和固定网关；创建后进入统一 Services 目录。随后为该 Service 创建 Policy，
   再给访问节点分配策略；映射不绑定全局唯一策略。
 
-以上共 33 张路由页面及补充状态稿，均为可编辑矢量。Live paths 只保留两张稿，对应主页面与设备路径详情；
+以上共 32 张路由页面及补充状态稿，均为可编辑矢量。Live paths 只保留两张稿，对应主页面与设备路径详情；
 交付/加入分支及策略创建/编辑也是既有入口的状态，
 不增加独立产品导航或权威状态。生成器写入正式 SVG 后须逐图渲染核对，并再次运行
 比较文件摘要；只预览临时渲染图不能算更新了 README 引用的原型。程序解析、边界检查和仓库测试通过仅代表
@@ -546,73 +513,80 @@ Administration 的四个文件对应四个同级内容视图，均使用相同�
 
 ### 布局与间距
 
-Add Device 的三种媒介共用 880 px 宽的居中纵向表单，标题与字段对齐，不使用外层面板、步骤编号、
-角色卡片或独立 Review 面板。角色用一行复选框，SSH/sh 用紧凑切换控件，二维码只显示方式文字。
-访问策略为一组多选标签，下方平铺所选策略的所属服务和规则摘要；规则编辑进入独立策略页。
-标签可搜索、删除和换行，无 access 时整个区域消失。邀请设置收起，底部仅数量、取消及主动作。
-权限编辑和重新添加复用同一策略选择区，不为不同场景强撑同样高度。策略页的节点限制用范围模式
-配合 tag selector，LAN 固定网关与互联网出口明确区分。SVG 表达控件和状态，搜索、替换、草稿保留、
-焦点与提交行为以 Web 投影文档为准，不把静态图当作已实现交互。
+添加、交付、SSH 执行结果、权限编辑与保存反馈、LAN 创建共用页头。面包屑、主标题、副标题与内容面板外沿
+左对齐，顶栏到面包屑及副标题到内容面板各留约 24 px。
 
-统一设备详情改为与 Policies 一致的左侧导航、右侧内容，宽 1586、高 1040；仅保留一个 SVG，
-内部按职责显示分区，浏览器独立打开可演示，作为普通图片嵌入时显示默认概览。交付稿的“打开节点详情”
+Add Device 的三种媒介共用居中白底面板，内容宽 880 px，按设备与职责、安装方式、适用的策略授权分区。
+SSH 在安装方式下另列目标、安装公钥和检查结果。角色用一行复选框，SSH/sh 用紧凑切换控件，二维码直接显示媒介。
+策略使用可搜索、删除和换行的多选标签，下方显示所属服务和规则摘要；有 access 职责时展示该区。
+收起的邀请设置紧邻提交区，底部对齐职责与授权摘要、取消及主动作。
+策略页的节点限制使用范围模式与标签选择，LAN 固定网关和互联网出口各有对应控件。SVG 表达控件与状态，
+搜索、替换、草稿保留、焦点及提交行为见 [Web 控制台投影](web-ui-projection.md#管理页面的分工)。
+
+统一设备详情使用宽 1586 px 的双区布局。270 px 浅色导航与右侧白底内容面板间隔 24 px。
+右侧通过贯穿浅色标题带区分设备状态、流量、授权、当前路径、转发与 LAN、身份与操作。状态行等宽，相关动作贴近所属章节。
+同一 SVG 按职责显示分区，浏览器独立打开可演示，作为普通图片嵌入时显示默认概览。交付稿的“打开节点详情”
 链接定位对应设备，左栏切换保持同一设备与加入状态。授权、配置、runtime 和业务状态仍各自表达，
 已有设备的完整 RX/TX 序列保留，撤权/删除放在身份分区。最小检查覆盖添加→交付→对应详情、各状态与分区、
 默认/未知 fragment、鼠标与键盘导航、前进/后退、内容边界、图表数据不变与无关原型不变；
 核对待加入无授权、control 等待无临时权限、未报告不伪造失败、完成不等于运行、旧交付页引用已清理。
 这种页面选择只是 UI 展示，不新增领域、wire、持久或运行时状态。
 
-其余流程沿用相同方式：权限编辑、重新添加、添加交付、SSH 执行结果、操作反馈、LAN
-服务创建和无 admin 私有入口使用纵向内容；Services、Policies、Private DNS 的目录/记录查询部分保留，
-Services 与 Policies 的整个编辑区置于一个主要内容面板，内部字段与章节保持平铺；Private DNS 与
-Service 内的网址及限制开关在原编辑面板表达，以浅底区分草稿，不增加独立目标编辑卡片。只读身份不伪装成可编辑输入，删除操作与主保存按钮分开，当前事实、
-未提交草稿及待回读结果保留各自语义。流程页不强制等高，不以另一张说明卡填补留白。
+QR 和脚本交付先呈现二维码或完整命令，再读邀请资料和加入状态。SSH 先显示本次执行结果，
+再读邀请、执行与加入证据及获授策略，失败或结果未确认时把继续原邀请作为主动作。权限编辑将选择区与授权前后对比分开；
+保存结果先显示本地接受和设备应用，再列授权变更和各项回读。LAN 服务创建依次呈现固定网关和已报告前缀、
+地址映射预览、创建后的授权操作。这些流程与添加页共用标题带和底部动作区，面板高度随内容变化。
+
+重新添加和无 admin 私有入口使用纵向布局。Services、Policies、Private DNS 提供目录或记录查询；
+Services 与 Policies 的编辑区使用单一主要内容面板，字段与章节平铺。Private DNS、Service 范围及 Probe URLs
+使用原详情分区，范围正文按页查看。身份只读，删除操作与主保存按钮分开，当前事实、草稿和待回读结果各有明确状态。
 列表和监测页面保留面板式布局。Nodes 在每行并列状态采样条与 RX／TX 小柱图；Topology 增加选中链路
 的三项测量，连线数字使用无背景、无边框的纯文字。链路表按链路、当前度量、状态历史、传输历史四列
-组织，合并端点与身份、合并三项度量；详细统计在悬停和右侧展示，每行保留小时采样。
+组织。单向连接为 64 px 一行，并列方向、LinkID、时序和共享发送量。双向连接为 96 px，两个方向
+各显示小时采样，共用同一个发送量图。详细统计在悬停和右侧展示。
 Live paths 只有两层：服务导航与设备表在同一主页面，切换服务或点击数量仅筛选右侧设备；设备行直接打开路径详情。
 详情只读显示已携带的设备/服务，当前路线下以候选/历史页签共用内容区；页签、返回主页面及浏览器前进/后退
 保留来源 Service 与筛选。直接打开详情而无来源时，返回该 Service 的全部设备。来源 fragment 只保存导航上下文，
-不决定授权、路径或健康。服务导航使用独立浅底面板，右侧设备清单与路径详情各使用一个白底内容面板；
-内部仍用贯穿分隔线，不为每行或每段路线加卡片。历史图和逐段度量保留。
-Services 与 Policies 使用约 300 px 的浅底目录，每项名称与摘要均左对齐；选中背景覆盖完整行，
-右侧使用单一白底编辑面板。目录内边距约 20 px，主内容内边距约 24 px，相邻区域留 24 px；
-细边框与 10 px 圆角区分区域，不加阴影。Service 按“配置 → 共享影响与保存 → 关联策略 → 探测回读”归组；Policy 把访问决定、
-独立 Direct、入口 → 中继 → 最终出口和高级限制分开，LAN 终点只读固定网关。删除与主保存分开。
-Private DNS、Device versions、Events 和 Administration 使用对象列表与原位展开内容；
+不决定授权、路径或健康。服务导航和右侧设备清单顶部对齐，正式页面中各自按内容确定高度。搜索与快捷筛选共用一行。
+目标结果与更新时间相邻，选择设备行可进入详情。路径详情用同一白底面板展示路线、候选及历史图。
+Services 与 Policies 共用 300 px 浅底目录、24 px 列间距及白底编辑面板，目录和编辑面板的标题带及顶部对齐。
+Service 顶部展示流量范围统计或 LAN 地址映射，名称和单行 Probe URLs 并排编辑，共享影响跟随保存动作。
+下方按页签切换适用的 Traffic range、Related policies 和 Saved probe URLs。范围页签保留搜索、导出和预设更新。
+Policy 将互联网出口或 LAN 固定网关、
+受管入口与中继、规则预览和保存影响分区，删除单独放在底部。
+Private DNS 的已保存名称与答案在表中对应显示，草稿在选中行下展开，名称和 LAN 关系位于左列，地址位于右列。
+解析观测回读紧随保存区。Device versions、Events 和 Administration 使用对象列表与原位展开内容；
 筛选只出现一次，状态、依据和关联入口跟随对应对象，不再旁置通用规则卡。
 Administration 的四个视图共用浅底导航面板及单一白底主内容面板，原有表格、续签、授权和冲突审阅
-在其内部以章节分隔；容器不代表新的领域对象或操作状态。以上调整只影响视觉分组，不改变 Policy
-规则、设备分配、候选或观测的含义，示例继续只使用合成名称与地址。
+在其内部以章节分隔。无 admin 的私有入口独立展示证书取回、导入和重载，标题与步骤面板共用左边线。
 Releases 以验签摘要、三列文件列表、设备应用结果组织，取消把验签与应用混合的步骤进度。
 Releases 与 Device versions 的哈希使用 11 px、400 字重和浅灰绿色（目录摘要 10 px），仍可选择和复制完整原值；文件名、普通版本、验签状态与下载操作保持原样。
-展开区域使用同一列表的留白或浅底色，不再嵌套面板；Overview 保留现有布局。
+展开区域使用同一列表的留白或浅底色，不再嵌套面板。
 
-Web 各页的面板和章节标题使用 400 字重；面板标题统一为 16 px，较小的子章节标题保留 14 px。
-页面主标题、路径中的服务名称、指标数字和拓扑节点标签保留各自的字号层级。
+Web 原型共用顶栏及八个一级导航。页面主标题使用 29 px，面板标题使用 16 px，较小的子章节标题保留 14 px。
+页面组间距以 8、12、16、24 px 为基准。正文使用系统字体，技术标识保留等宽体，选中行统一使用浅蓝底和蓝色侧线。
 16 px 面板和章节标题前放置与内容对应的 16 px 线条 SVG 图标，图文间距为 8 px，图标使用说明文字色。
 图标只作装饰，不进入可访问名称或键盘焦点；标题文字、换行及页面操作沿用原行为。
 
 面板沿用当前 Web 界面的贯穿分隔线：48 px 标题栏下的横线连接左右边框，指标栏及已有分栏的竖线
 连接上下边框。面板内部的章节线、表头线和行分隔线也延伸到各自容器边缘；文字与控件仍保留内边距。
 相邻面板以 16 px 为主要间距，标题线下首个控件至少留 16 px，正文至少留 12 px。
+正式 Web 的设备操作和主编辑面板在末行下方留 16 px。折叠行与表格说明使用自身的行内留白。
 
-同类表格记录使用等高基础行；多答案 DNS 行按实际内容增高，展开详情独立占位。
+实时路径、访问配置、发布、事件与管理清单的列表工具使用 36 px 高的控件，同组控件横向间隔 12 px。范围规则、
+关联策略和管理详情的单行记录为 36 px，带说明的设备、发布文件、事件、成员和两条答案的 DNS 记录为 56 px。
+更多 DNS 答案按内容增高，展开编辑独立占位。
 单行值、状态徽标与相邻的双行内容在行内垂直居中。选中背景覆盖完整行高，
 不会跨行或与分隔线错位。Events 的筛选工具栏、设备列表、签名事实、发布表格及表单页均按此核对，
-表格底部说明使用独立空间，不挤入最后一行。Overview 增加内容高度，让设备列表与右侧面板底部对齐。
+表格底部说明使用独立空间。正式 Overview 的拓扑与设备表共用左列，其余面板共用右列，两列间距为 16 px。
+各列独立堆叠，面板随内容确定高度，设备表使用等高行。近期事件使用 Events 的
+同一批合成记录和截至时间，显示最近一小时内最新三条的接收时间。
 
 原页面图形、文字、柱状图与坐标轴保留为 SVG 元素；新版地球以 Canvas 绘制陆地点阵，
 前景保留原节点、LinkID、路径的 SVG 身份和命中交互。正式文件须逐页渲染，检查正文与徽标对齐、
 行距、内边距、分隔线、SVG 边界、图例和节点标签；几何检查不能代替视觉复看。
-Overview 为 `1586×1140`，Nodes 为 `1586×1120`，Topology 为 `1586×1840`；流程稿宽 1586、高度随内容变化，
-一次粘贴脚本交付稿高 1112，为完整命令、历史风险提示与后续入口分别保留空间。
-Live paths 的服务与设备合并页高 864、路径详情高 1224，宽均为 1586；同页服务切换、筛选和详情页签共用对应文件。
-Services 高 1208、LAN Service 高 1184；Policies 高 1504、新建高 1344、LAN Policy 高 1576；
-Private DNS 高 1400；旧 Probe 稿的尺寸仅作历史资产信息；Linux / Android Releases
-高 1150，Windows 无目标场景高 1060，Device versions 高 1240；Events 高 1552；Administration 的
-控制节点高 984、管理员高 1160、网站证书高 1192、配置状态高 1224。同页结果共用对应视图高度。
-页面宽度均为 1586，不为凑齐统一高度添加无关面板。
+现行 SVG 画布统一为 1586 px 宽，高度保留各页主要内容与操作所需空间。同页详情和结果共用对应视图画布，
+Live paths 的服务切换、设备筛选及候选和历史仍由两张原型承载。脚本交付稿为完整命令和后续入口留出空间。
 
 检查历史与原型修订范围统一记录在[实施状态](../progress.md#文档与原型审查记录)。
 

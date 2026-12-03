@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -62,7 +63,11 @@ func evaluateTestRoutes(routesBody, observationsBody, preferenceBody, currentBod
 		}
 		targets["service:"+group.ServiceID], targets["local_network:"+group.ServiceID] = group.Targets, group.Targets
 	}
-	return evaluateAndroidRouting(routes, state, current, scopes, targets, nowMS, monotonicMS)
+	inputs, err := newAndroidRouteInputs(state.Preference, routes, state.Graphs, scopes, targets, state.NativeExecutionSpec)
+	if err != nil {
+		return nil, err
+	}
+	return inputs.evaluate("", state, current, nowMS, monotonicMS)
 }
 
 func TestAndroidEvaluationUsesCurrentPolicyAndIndependentLAN(t *testing.T) {
@@ -119,6 +124,30 @@ func TestAndroidEvaluationUsesCurrentPolicyAndIndependentLAN(t *testing.T) {
 			if json.Unmarshal(first, &application) != nil || application.PolicyID != "demo-policy" || application.ServiceID != "demo-service" || len(application.Selections) != 2 || application.LANPolicyIDs["demo-lan"] != "demo-policy-lan" {
 				t.Fatal("current Internet/LAN choice was not applied", string(first))
 			}
+			inputs, err := PrepareAndroidRoutes(chosen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := inputs.Evaluate("internet:demo-ungranted", nil, nil, "demo-network", now, nil, nil, nil, 1000, nil, nil); err == nil {
+				t.Fatal("evaluated an ungranted scope")
+			}
+			for _, want := range application.Selections {
+				body, err := inputs.Evaluate(want.Selector, nil, nil, "demo-network", now, nil, nil, nil, 1000, nil, nil)
+				var one runtimeApplication
+				if err != nil || json.Unmarshal(body, &one) != nil || len(one.Selections) != 1 ||
+					!reflect.DeepEqual(one.Selections[0], want) || len(one.Memory) != 1 ||
+					!reflect.DeepEqual(one.Memory[want.Selector], application.Memory[want.Selector]) ||
+					one.ServiceID != application.ServiceID || one.NativeFixedExit != application.NativeFixedExit {
+					t.Fatal("scoped output differs from full evaluation", want.Selector, err)
+				}
+				latest := map[string]clientmodel.Selection{want.Selector: {Scope: want.Selector, PolicyID: want.PolicyID, CandidateID: want.Candidate, Choices: want.Choices, Targets: want.Targets, Revision: "demo-new-revision"}}
+				current, _ := json.Marshal(latest)
+				body, err = inputs.Evaluate(want.Selector, nil, current, "demo-new-network", now+30000, nil, nil, nil, 31000, nil, nil)
+				var fresh runtimeApplication
+				if err != nil || json.Unmarshal(body, &fresh) != nil || len(fresh.Selections) != 1 || fresh.Selections[0].ExpectedRevision != "demo-new-revision" || fresh.Memory[want.Selector].NetworkGeneration != "demo-new-network" {
+					t.Fatal("reused an earlier scope readback or network", err)
+				}
+			}
 			current := map[string]clientmodel.Selection{}
 			for _, item := range application.Selections {
 				current[item.Selector] = clientmodel.Selection{Scope: item.Selector, PolicyID: item.PolicyID, Choices: item.Choices, CandidateID: item.Candidate, Targets: item.Targets}
@@ -149,5 +178,33 @@ func TestAndroidEvaluationUsesCurrentPolicyAndIndependentLAN(t *testing.T) {
 func TestAndroidEvaluationRejectsUnauthenticatedState(t *testing.T) {
 	if _, err := EvaluateAndroidRoutes([]byte(`{"schema":3}`), nil, nil, "demo-network", 1, nil, nil, nil, 1, nil, nil); err == nil {
 		t.Fatal("raw projections bypassed the protected identity boundary")
+	}
+}
+
+func TestAndroidScopedInternetChoiceAndRejectMatchFullView(t *testing.T) {
+	policies := map[string]string{"demo-a": "demo-policy-a", "demo-b": "demo-policy-b"}
+	enabled := []string{"demo-a"}
+	pref := clientmodel.Preference{Schema: 3, ServicePolicyIDs: &policies, EnabledInternetServiceIDs: &enabled}
+	scopes := []string{"internet:demo-a", "internet:demo-b"}
+	candidate := clientmodel.RouteCandidate{ID: "demo-direct", Scope: scopes[0], PolicyID: policies["demo-a"], FinalExit: "direct", Transport: "direct", FixedExit: true}
+	p, err := newAndroidRouteInputs(pref, []clientmodel.RouteCandidate{candidate}, nil, scopes, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func(scope string) runtimeApplication {
+		t.Helper()
+		raw, err := p.Evaluate(scope, nil, nil, "demo-network", 1893456020000, nil, nil, nil, 1000, nil, nil)
+		var result runtimeApplication
+		if err != nil || json.Unmarshal(raw, &result) != nil {
+			t.Fatal("scope evaluation failed", scope, err)
+		}
+		return result
+	}
+	full, first, second := snapshot(""), snapshot(scopes[0]), snapshot(scopes[1])
+	if len(full.Selections) != 1 || len(full.BlockedScopes) != 1 || !reflect.DeepEqual(first.Selections, full.Selections) ||
+		len(first.BlockedScopes) != 0 || len(second.Selections) != 0 || !reflect.DeepEqual(second.BlockedScopes, full.BlockedScopes) ||
+		!reflect.DeepEqual(second.BlockedPolicies, full.BlockedPolicies) || !reflect.DeepEqual(first.ServicePolicyIDs, full.ServicePolicyIDs) ||
+		!reflect.DeepEqual(second.EnabledInternetServiceIDs, full.EnabledInternetServiceIDs) {
+		t.Fatal("independent evaluation changed the saved or applied choice")
 	}
 }

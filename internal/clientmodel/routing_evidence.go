@@ -170,11 +170,11 @@ func mergeNativeFact(old routeFact, found bool, value routeFact) routeFact {
 // constructs the candidate x URL product.
 func evaluateRouting(routes []RouteCandidate, observations []Observation, resources []control.Observation, shared []control.DeviceLinkObservation,
 	preference Preference, current, generation string, now time.Time, targets []string) (routingEvaluation, error) {
-	return evaluateNativeRouting(routes, observations, nil, resources, shared, preference, current, generation, now, targets)
+	return evaluateNativeRouting(routes, observations, nil, resources, shared, preference, current, generation, now, targets, DefaultPerformanceRule)
 }
 
 func evaluateNativeRouting(routes []RouteCandidate, observations, nativeObservations []Observation, resources []control.Observation, shared []control.DeviceLinkObservation,
-	preference Preference, current, generation string, now time.Time, targets []string) (routingEvaluation, error) {
+	preference Preference, current, generation string, now time.Time, targets []string, rule PerformanceRule) (routingEvaluation, error) {
 	e := routingEvaluation{paths: map[string]routeEvidence{}, origins: map[string][]string{}, exits: map[string]map[string]routeFact{}, business: map[string]map[string]routeFact{}, native: map[string]map[string]routeFact{}, knownOrigins: map[string]bool{}, originCache: map[string]map[string]originEvidence{}, now: now}
 	if preference.Validate() != nil || !validName(generation) {
 		return e, errors.New("invalid routing input")
@@ -386,11 +386,19 @@ func evaluateNativeRouting(routes []RouteCandidate, observations, nativeObservat
 		return e, ErrNoUsableCandidate
 	}
 	if e.fixed {
-		var selected routeEvidence
+		var selected, oneHop routeEvidence
 		for _, path := range e.paths {
 			if selected.route.ID == "" || transportLess(path, selected, current) {
 				selected = path
 			}
+			if len(path.route.Chain) == 1 && (oneHop.route.ID == "" || transportLess(path, oneHop, current)) {
+				oneHop = path
+			}
+		}
+		// Compare the best one-hop route against the overall transport winner
+		// once. Pairwise "close enough" comparisons do not define a sort order.
+		if preferOneHop(oneHop, selected, rule) {
+			selected = oneHop
 		}
 		e.selection = Selection{CandidateID: selected.route.ID, Scope: control.AccessSelectorScope, Targets: map[string]string{}}
 		return e, nil

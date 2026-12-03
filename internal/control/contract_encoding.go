@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"loom/protocol"
 )
 
 // ContractDecodeLimits bounds one complete input. Callers choose all three
@@ -32,6 +34,9 @@ var contractValidatorType = reflect.TypeFor[interface{ Validate() error }]()
 // plans in sequence. Every concrete value still runs its validator and
 // cycle/null/collection checks.
 func CanonicalEncode(value any) ([]byte, error) {
+	if manifest, ok := value.(protocol.InternetRangeManifest); ok {
+		return encodeInternetRangeManifest(manifest)
+	}
 	return newContractCodec().encode(value)
 }
 
@@ -64,6 +69,9 @@ func (codec *contractCodec) encodeCapacity(value any, capacity int) ([]byte, err
 // Optional fields use omitempty; all
 // other fields must occur, even when their value is false, zero, or an empty set.
 func DecodeCanonical(body []byte, out any, limits ContractDecodeLimits) error {
+	if manifest, ok := out.(*protocol.InternetRangeManifest); ok {
+		return decodeInternetRangeManifest(body, manifest, limits)
+	}
 	return newContractCodec().decode(body, out, limits)
 }
 

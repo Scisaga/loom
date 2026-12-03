@@ -338,27 +338,28 @@ func (value TransportCredential) Validate() error {
 }
 
 type DeviceView struct {
-	Schema               int                   `json:"schema"`
-	NetworkID            string                `json:"network_id"`
-	DeviceID             string                `json:"device_id"`
-	Name                 string                `json:"name"`
-	Platform             string                `json:"platform"`
-	DevicePublicKey      string                `json:"device_public_key"`
-	Responsibilities     []string              `json:"responsibilities"`
-	PolicyIDs            []string              `json:"policy_ids"`
-	Nodes                []ViewNode            `json:"nodes"`
-	Services             []Service             `json:"services"`
-	Policies             []NetworkPolicy       `json:"policies"`
-	Resources            []TransportResource   `json:"resources"`
-	TransportCredentials []TransportCredential `json:"transport_credentials"`
-	WireGuardPrivateKey  string                `json:"wireguard_private_key,omitempty"`
-	WireGuardPublicKey   string                `json:"wireguard_public_key,omitempty"`
-	Endpoints            []EndpointGeneration  `json:"endpoints"`
-	DNSServers           []string              `json:"dns_servers"`
-	DNSRecords           []DNSRecord           `json:"dns_records,omitempty"`
-	WebEndpoints         []EndpointGeneration  `json:"web_endpoints,omitempty"`
-	PublicTrust          []PublicTrust         `json:"public_trust,omitempty"`
-	ExpectedComponents   []ComponentReadback   `json:"expected_components"`
+	Schema               int                       `json:"schema"`
+	NetworkID            string                    `json:"network_id"`
+	DeviceID             string                    `json:"device_id"`
+	Name                 string                    `json:"name"`
+	Platform             string                    `json:"platform"`
+	DevicePublicKey      string                    `json:"device_public_key"`
+	Responsibilities     []string                  `json:"responsibilities"`
+	PolicyIDs            []string                  `json:"policy_ids"`
+	Nodes                []ViewNode                `json:"nodes"`
+	Services             []Service                 `json:"services"`
+	Policies             []NetworkPolicy           `json:"policies"`
+	Resources            []TransportResource       `json:"resources"`
+	TransportCredentials []TransportCredential     `json:"transport_credentials"`
+	WireGuardPrivateKey  string                    `json:"wireguard_private_key,omitempty"`
+	WireGuardPublicKey   string                    `json:"wireguard_public_key,omitempty"`
+	Endpoints            []EndpointGeneration      `json:"endpoints"`
+	DNSServers           []string                  `json:"dns_servers"`
+	DNSRecords           []DNSRecord               `json:"dns_records,omitempty"`
+	WebEndpoints         []EndpointGeneration      `json:"web_endpoints,omitempty"`
+	PublicTrust          []PublicTrust             `json:"public_trust,omitempty"`
+	ExpectedComponents   []ComponentReadback       `json:"expected_components"`
+	InternetRanges       *[]InternetRangeReference `json:"internet_ranges,omitempty"`
 }
 
 func (view DeviceView) Validate() error {
@@ -383,24 +384,36 @@ func (view DeviceView) Validate() error {
 	if err := validateDeviceDNS(view.DNSServers); err != nil {
 		return err
 	}
+	if err := validateDeviceRangeReferences(view); err != nil {
+		return err
+	}
 	return validateDeviceViewAuthorization(view)
 }
 
 type DeviceViewEnvelope struct {
-	Schema          int            `json:"schema"`
-	NetworkID       string         `json:"network_id"`
-	GenesisDigest   string         `json:"genesis_digest"`
-	IssuerControlID string         `json:"issuer_control_id"`
-	IssuerKeyID     string         `json:"issuer_key_id"`
-	ControlProof    ControlProof   `json:"control_proof"`
-	FactFrontier    []FactFrontier `json:"fact_frontier"`
-	View            DeviceView     `json:"view"`
-	ViewDigest      string         `json:"view_digest"`
-	Signature       string         `json:"signature"`
+	Schema          int                         `json:"schema"`
+	NetworkID       string                      `json:"network_id"`
+	GenesisDigest   string                      `json:"genesis_digest"`
+	IssuerControlID string                      `json:"issuer_control_id"`
+	IssuerKeyID     string                      `json:"issuer_key_id"`
+	ControlProof    ControlProof                `json:"control_proof"`
+	FactFrontier    []FactFrontier              `json:"fact_frontier"`
+	RangeFrontier   *InternetRangeFrontier      `json:"range_frontier,omitempty"`
+	RangeProof      *[]InternetRangeCertificate `json:"range_proof,omitempty"`
+	View            DeviceView                  `json:"view"`
+	ViewDigest      string                      `json:"view_digest"`
+	Signature       string                      `json:"signature"`
 }
 
 func (envelope DeviceViewEnvelope) unsigned() map[string]any {
-	return map[string]any{"schema": envelope.Schema, "network_id": envelope.NetworkID, "genesis_digest": envelope.GenesisDigest, "issuer_control_id": envelope.IssuerControlID, "issuer_key_id": envelope.IssuerKeyID, "control_proof": envelope.ControlProof, "fact_frontier": envelope.FactFrontier, "view": envelope.View, "view_digest": envelope.ViewDigest}
+	fields := map[string]any{"schema": envelope.Schema, "network_id": envelope.NetworkID, "genesis_digest": envelope.GenesisDigest, "issuer_control_id": envelope.IssuerControlID, "issuer_key_id": envelope.IssuerKeyID, "control_proof": envelope.ControlProof, "fact_frontier": envelope.FactFrontier, "view": envelope.View, "view_digest": envelope.ViewDigest}
+	if envelope.RangeFrontier != nil {
+		fields["range_frontier"] = *envelope.RangeFrontier
+	}
+	if envelope.RangeProof != nil {
+		fields["range_proof"] = *envelope.RangeProof
+	}
+	return fields
 }
 
 func DeviceViewDigest(view DeviceView) (string, error) {
@@ -456,6 +469,9 @@ func (envelope DeviceViewEnvelope) validateCanonicalUnsigned(body []byte) error 
 	}
 	config, err := VerifyControlProof(envelope.ControlProof, envelope.NetworkID, envelope.GenesisDigest)
 	if err != nil {
+		return err
+	}
+	if err := verifyDeviceRangeProof(envelope); err != nil {
 		return err
 	}
 	memberKeys := make(map[string]bool, len(config.Members))
@@ -708,6 +724,11 @@ func CheckDeviceViewAdvance(next, previous DeviceViewEnvelope, highWater []FactF
 		previousPrefixes[prefix.KeyID] = prefix.Sequence
 	}
 	advanced := len(next.ControlProof.Successors) > len(previous.ControlProof.Successors)
+	rangeAdvanced, err := checkDeviceRangeAdvance(next, previous)
+	if err != nil {
+		return err
+	}
+	advanced = advanced || rangeAdvanced
 	for _, prefix := range next.FactFrontier {
 		if prefix.Sequence > previousPrefixes[prefix.KeyID] {
 			advanced = true

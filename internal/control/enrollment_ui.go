@@ -67,12 +67,15 @@ func (server *Server) inviteValue(r *http.Request) (Invite, string, error) {
 	if err != nil {
 		return Invite{}, "", err
 	}
+	if state != "open" {
+		return Invite{}, "", errors.New("invite is not open for a new claim")
+	}
 	bootstrap, err := server.bootstrapInvite(transactionID)
 	if err != nil {
 		return Invite{}, "", err
 	}
 	invite := bootstrap.Material.Payload.(Invite)
-	if state != "open" || !server.now().Before(time.UnixMilli(invite.ExpiresAt)) {
+	if !server.now().Before(time.UnixMilli(invite.ExpiresAt)) {
 		return Invite{}, "", errors.New("invite is not open for a new claim")
 	}
 	encoded, err := EncodeInvite(bootstrap)
@@ -143,11 +146,23 @@ func (server *Server) inviteReadback(w http.ResponseWriter, r *http.Request) {
 	}
 	id, _ := MaterialID(material)
 	command, deliveryError := "", ""
-	qrAvailable := false
+	var qrPNG []byte
 	if encoded != "" && value.Medium == "qr" {
-		_, qrErr := inviteQRCode(encoded)
-		qrAvailable = qrErr == nil
-		if qrErr != nil {
+		png, qrErr := renderInviteQR(encoded)
+		// The transaction may have been claimed while independent decoding ran.
+		// The inline image and the copyable reference share the same boundary.
+		latest, stateErr := authority.EnrollmentState(transactionID)
+		if stateErr != nil {
+			http.Error(w, "invite state unavailable", http.StatusConflict)
+			return
+		}
+		state = latest
+		if state != "open" || !server.now().Before(time.UnixMilli(value.ExpiresAt)) {
+			encoded = ""
+		} else if qrErr == nil {
+			qrPNG = png
+		}
+		if encoded != "" && qrErr != nil {
 			deliveryError = "The enrollment QR could not be rendered. Refresh the invitation to retry."
 		}
 	}
@@ -169,7 +184,10 @@ func (server *Server) inviteReadback(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	response := map[string]any{"schema": 3, "transaction": value, "state": state, "material_id": id, "invite": encoded, "expires_at": value.ExpiresAt, "shell_command": command, "qr_available": qrAvailable, "delivery_error": deliveryError}
+	response := map[string]any{"schema": 3, "transaction": value, "state": state, "material_id": id, "invite": encoded, "expires_at": value.ExpiresAt, "shell_command": command, "qr_available": len(qrPNG) != 0, "delivery_error": deliveryError}
+	if len(qrPNG) != 0 {
+		response["qr_png"] = qrPNG
+	}
 	if continued {
 		response["shell_continuation"] = true
 	}
@@ -245,9 +263,12 @@ func inviteQRCode(invite string) (*qrcode.QRCode, error) {
 		}
 		fits = true
 		for size := code.VersionNumber; size <= 40; size++ {
-			candidate, err := qrcode.NewWithForcedVersion(invite, size, level)
-			if err != nil {
-				return nil, err
+			candidate := code
+			if size != code.VersionNumber {
+				candidate, err = qrcode.NewWithForcedVersion(invite, size, level)
+				if err != nil {
+					return nil, err
+				}
 			}
 			bitmap, err := gozxing.NewBinaryBitmapFromImage(candidate.Image(-5))
 			if err != nil {
@@ -265,20 +286,28 @@ func inviteQRCode(invite string) (*qrcode.QRCode, error) {
 	return nil, errors.New("no single QR image passed independent client decoding")
 }
 
+func renderInviteQR(invite string) ([]byte, error) {
+	code, err := inviteQRCode(invite)
+	if err != nil {
+		return nil, err
+	}
+	return code.PNG(-5)
+}
+
 func (server *Server) inviteQR(w http.ResponseWriter, r *http.Request) {
 	value, invite, err := server.inviteValue(r)
 	if err != nil || value.Medium != "qr" {
 		http.Error(w, "QR invite unavailable", http.StatusForbidden)
 		return
 	}
-	code, err := inviteQRCode(invite)
+	png, err := renderInviteQR(invite)
 	if err != nil {
 		http.Error(w, "enrollment QR rendering unavailable", http.StatusUnprocessableEntity)
 		return
 	}
-	png, err := code.PNG(-5)
-	if err != nil {
-		http.Error(w, "invite QR unavailable", http.StatusServiceUnavailable)
+	state, err := server.Runtime.Authority.EnrollmentState(value.ID)
+	if err != nil || state != "open" || !server.now().Before(time.UnixMilli(value.ExpiresAt)) {
+		http.Error(w, "QR invite unavailable", http.StatusForbidden)
 		return
 	}
 	w.Header().Set("Content-Type", "image/png")

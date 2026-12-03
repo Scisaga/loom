@@ -11,6 +11,7 @@ import io.github.scisaga.loom.enrollment.ManagedProfileStore
 import io.github.scisaga.loom.profiles.ProfileCatalog
 import io.github.scisaga.loomcore.Loomcore
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,20 +37,23 @@ class MemberWarningInstrumentedTest {
         val catalog = ProfileCatalog.get(context)
         val profileName = args.getString("demoMemberName") ?: "Demo member review"
         val resume = args.getString("demoMemberResume") == "true"
-        val profile = if (resume) catalog.state.value.profiles.single { it.name == profileName }
-            else catalog.create(profileName)
-        if (!resume) {
+        val profile = if (resume) {
+            catalog.state.value.profiles.single { it.name == profileName }
+        } else {
             val before = File(directory, "demo-member-before.json").readBytes()
             val after = File(directory, "demo-member-after.json").readBytes()
             try {
-                val store = ManagedProfileStore(context, profile.id)
-                assertEquals(null, store.state())
-                store.saveState(before)
-                assertFalse(store.possiblePermissionRestoration())
-                val review = JSONObject(Loomcore.androidMemberReview(after, before).decodeToString())
-                assertTrue(review.getBoolean("possible_permission_restoration"))
-                assertTrue(review.getJSONArray("changes").length() > 0)
-                store.acceptCertified(after)
+                val created = catalog.createForEnrollment { id ->
+                    val store = ManagedProfileStore(context, id)
+                    store.saveState(before)
+                    assertFalse(store.possiblePermissionRestoration())
+                    val review = JSONObject(Loomcore.androidMemberReview(after, before).decodeToString())
+                    assertTrue(review.getBoolean("possible_permission_restoration"))
+                    assertTrue(review.getJSONArray("changes").length() > 0)
+                    store.acceptCertified(after)
+                }
+                catalog.rename(created.id, profileName)
+                checkNotNull(catalog.state.value.viewed)
             } finally {
                 before.fill(0)
                 after.fill(0)
@@ -66,12 +70,19 @@ class MemberWarningInstrumentedTest {
         compose.activityRule.scenario.recreate()
         compose.waitForIdle()
         compose.onNodeWithTag("member-permission-warning").assertIsDisplayed().assertTextContains(profileName, substring = true)
-        val other = catalog.state.value.profiles.first { it.id != profile.id }
-        catalog.view(other.id)
-        compose.waitUntil(15_000) { catalog.state.value.viewedProfileId == other.id }
-        compose.waitForIdle()
-        compose.onNodeWithTag("member-permission-warning").assertDoesNotExist()
-        catalog.view(profile.id)
+        val existingOther = catalog.state.value.profiles.firstOrNull { it.id != profile.id }
+        val other = existingOther ?: catalog.createForEnrollment { }
+        try {
+            catalog.view(other.id)
+            compose.waitForIdle()
+            compose.onNodeWithTag("member-permission-warning").assertDoesNotExist()
+        } finally {
+            catalog.view(profile.id)
+            if (existingOther == null) {
+                runBlocking { enrollment.removeProfile(other.id) }
+                catalog.removeIndex(other.id)
+            }
+        }
         compose.waitForIdle()
         compose.onNodeWithTag("member-permission-warning").assertIsDisplayed().assertTextContains(profileName, substring = true)
         assertTrue(UiDevice.getInstance(instrumentation).takeScreenshot(File(directory, "demo-member-visible.png")))

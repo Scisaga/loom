@@ -178,9 +178,6 @@ func checkLocalNetworkWrite(operation Operation, projection Projection, reports 
 		return err
 	}
 	allocation := want.Payload.(Service)
-	// Sampling and an optional narrowing restriction are submitted in this same
-	// Service fact, but do not change the reviewed address allocation.
-	allocation.ProbeURLs, allocation.RestrictToProbeTargets = value.ProbeURLs, value.RestrictToProbeTargets
 	if !sameContractValue(allocation, value) {
 		return errors.New("LAN allocation preview is stale; review a new allocation")
 	}

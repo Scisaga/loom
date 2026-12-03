@@ -29,7 +29,7 @@ func NewAndroidBusinessRequest(body []byte, candidate, target, generation string
 	if err != nil || state.LKG == nil {
 		return nil, errors.New("business probe requires an accepted View")
 	}
-	execution, err := control.ProjectDeviceCandidates(state.LKG.View, clientmodel.MeasurementPolicies(androidPreference(state)))
+	execution, err := control.ProjectDeviceCandidates(state.LKG.View, clientmodel.MeasurementPolicies(androidPreference(state), state.LKG.View))
 	if err != nil {
 		return nil, err
 	}

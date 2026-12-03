@@ -8,6 +8,7 @@ import (
 
 	"loom/internal/clientadapter"
 	"loom/internal/control"
+	"loom/protocol"
 )
 
 const maxSingBoxBytes = 16 << 20
@@ -60,7 +61,7 @@ func (c WindowsRuntimeConfig) validate() error {
 // not decode a platform-specific copy of Service, Policy or native transport.
 // External execution inputs are supplied by the caller, keeping this pure.
 func DeriveWindowsRuntimeConfig(view control.DeviceView, profile WindowsRuntimeProfile, secret string,
-	website clientadapter.WebsiteAccess, connected *[]string) (WindowsRuntimeConfig, error) {
+	website clientadapter.WebsiteAccess, connected *[]string, ranges ...map[string]protocol.InternetRangeManifest) (WindowsRuntimeConfig, error) {
 	if view.Platform != "windows" {
 		return WindowsRuntimeConfig{}, errors.New("Windows capture requires a Windows device View")
 	}
@@ -71,7 +72,7 @@ func DeriveWindowsRuntimeConfig(view control.DeviceView, profile WindowsRuntimeP
 	if err != nil || !reflect.DeepEqual(wantWebsite, website) {
 		return WindowsRuntimeConfig{}, errors.New("Windows website input differs from the certified entry")
 	}
-	source, err := clientadapter.AccessRuntimeSource(view, secret)
+	source, err := clientadapter.AccessRuntimeSource(view, secret, ranges...)
 	if err != nil {
 		return WindowsRuntimeConfig{}, err
 	}

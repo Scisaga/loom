@@ -12,11 +12,44 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"loom/protocol"
 )
 
 func TestControlMemberRunsFromTLSClaimAndOriginalFacts(t *testing.T) {
+	t.Run("ordinary originals", func(t *testing.T) { testControlMemberRunsFromTLSClaimAndOriginalFacts(t, false) })
+	t.Run("sealed range originals", func(t *testing.T) { testControlMemberRunsFromTLSClaimAndOriginalFacts(t, true) })
+}
+
+func testControlMemberRunsFromTLSClaimAndOriginalFacts(t *testing.T, scoped bool) {
 	f := newEndpointFixture(t)
 	a := f.server.Runtime
+	if scoped {
+		manifest := protocol.InternetRangeManifest{Schema: 3, Rules: []protocol.InternetRule{"+.scope.example"}}
+		delta, err := DiffInternetRanges(emptyInternetRangeManifest(), manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edits := InternetRangeEdits{Schema: 3, Services: []InternetRangeEdit{{ServiceID: "demo-existing-scope", Delta: delta,
+			Definition: &InternetRangeDefinition{Additions: manifest.Rules, Removals: []protocol.InternetRule{}}, Metadata: &InternetServiceMetadata{Name: "Demo range"}}}}
+		digest, err := edits.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		position := a.Authority.rangePositionLocked()
+		proposal := InternetRangeProposal{Schema: 3, RequestID: "demo-existing-scope", Position: position, ChangesDigest: digest,
+			Services: []InternetRangeServiceChange{{ServiceID: "demo-existing-scope", ReviewedMaterialIDs: []string{}, AfterDigest: delta.ResultDigest}}}
+		if _, err := a.ChangeInternetRange(t.Context(), InternetRangeSubmission{Value: InternetRangeValue{Proposal: proposal, Edits: edits}}, f.server.now()); err != nil {
+			t.Fatal(err)
+		}
+		target, _ := a.Authority.Snapshot().CurrentTarget("service", "demo-existing-scope")
+		op := authorityService("demo-existing-scope", "demo-post-range-rename")
+		op.Dependencies = target.MaterialIDs
+		op.Payload = Service{ID: op.TargetID, Name: "Demo renamed scope", Kind: "internet"}
+		if _, _, err := f.server.HandleOperation(t.Context(), op); err != nil {
+			t.Fatal(err)
+		}
+	}
 	target, _ := a.Authority.Snapshot().CurrentTarget("endpoint", f.endpoint.ID)
 	invite := Invite{ID: "demo-control-transaction", GenesisDigest: a.Config.GenesisID, IssuerControlID: a.Config.ControlID, DeviceID: "demo-joined-control", Name: "Demo joined control", Responsibilities: []string{"control"}, PolicyIDs: []string{}, Medium: "sh", Endpoint: f.endpoint, ExpiresAt: f.clock.Load() + 60000}
 	issued, extra, err := f.server.HandleOperation(context.Background(), Operation{Schema: 3, RequestID: "demo-member-invite", Operation: "invite.issue", TargetKind: "invite", TargetID: invite.ID, Dependencies: target.MaterialIDs, Payload: invite})
@@ -66,7 +99,11 @@ func TestControlMemberRunsFromTLSClaimAndOriginalFacts(t *testing.T) {
 		}
 		return io.ReadAll(io.LimitReader(response.Body, 8<<20))
 	}
-	originals, err := CollectMemberMaterials(ctx, view.ControlProof, fetch)
+	ranges, err := CollectMemberRanges(ctx, view, view.ControlProof, fetch)
+	if err != nil || scoped != (len(ranges) == 1) {
+		t.Fatal("member did not receive its sealed range originals", err)
+	}
+	originals, err := CollectMemberMaterials(ctx, view.ControlProof, fetch, ranges...)
 	if err != nil {
 		t.Fatal("member did not receive original authenticated facts", err)
 	}
@@ -80,7 +117,7 @@ func TestControlMemberRunsFromTLSClaimAndOriginalFacts(t *testing.T) {
 	pendingConfig.PeerTLS = nil
 	pendingConfig.BrowserTLS = nil
 	pendingRoot := filepath.Join(parent, "pending-authority")
-	if _, err = InitializeMemberAuthority(pendingRoot, pendingConfig, view.ControlProof, originals); err != nil {
+	if _, err = InitializeMemberAuthority(pendingRoot, pendingConfig, view.ControlProof, originals, ranges...); err != nil {
 		t.Fatal("certified identity could not initialize before TLS signing", err)
 	}
 	request, err := PrepareWebsiteRequest(pendingRoot, SetupObjectID(invite.DeviceID, "website"), 1)
@@ -95,7 +132,7 @@ func TestControlMemberRunsFromTLSClaimAndOriginalFacts(t *testing.T) {
 	if _, err = InitializeMemberAuthority(root, config, view.ControlProof, nil); err == nil {
 		t.Fatal("new member initialized without original claim facts")
 	}
-	if _, err = InitializeMemberAuthority(root, config, view.ControlProof, originals); err != nil {
+	if _, err = InitializeMemberAuthority(root, config, view.ControlProof, originals, ranges...); err != nil {
 		t.Fatal(err)
 	}
 	b, err := OpenRuntime(root, nil)
@@ -106,7 +143,16 @@ func TestControlMemberRunsFromTLSClaimAndOriginalFacts(t *testing.T) {
 	if !b.Writable() {
 		t.Fatal("certified member with originals cannot sign")
 	}
-	if _, err = InitializeMemberAuthority(root, config, view.ControlProof, originals); err == nil {
+	if scoped {
+		value, err := b.Authority.rangeAdminView("demo-existing-scope")
+		if err != nil || value.position.Sequence != 2 || len(value.manifest.Rules) != 1 {
+			t.Fatal("joined control lost previously confirmed scope", err)
+		}
+		if _, err := InitializeMemberAuthority(filepath.Join(parent, "missing-ranges"), config, view.ControlProof, originals); err == nil {
+			t.Fatal("joined control accepted a missing sealed prefix")
+		}
+	}
+	if _, err = InitializeMemberAuthority(root, config, view.ControlProof, originals, ranges...); err == nil {
 		t.Fatal("join overwrote existing authority")
 	}
 	addresses := []string{testLoopbackAddress(t), testLoopbackAddress(t)}
@@ -131,6 +177,9 @@ func TestControlMemberRunsFromTLSClaimAndOriginalFacts(t *testing.T) {
 	// A newly admitted member signs through the same formal operation handler;
 	// the previous member verifies and consumes it through real member TLS.
 	op := authorityService("demo-new-member-service", "demo-new-member-write")
+	if scoped {
+		op.Payload = Service{ID: op.TargetID, Name: "Demo new member service", Kind: "internet"}
+	}
 	accepted, _, err := servers[1].HandleOperation(ctx, op)
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +191,12 @@ func TestControlMemberRunsFromTLSClaimAndOriginalFacts(t *testing.T) {
 	if _, err = a.Authority.Material(accepted.MaterialID); err != nil {
 		t.Fatal(err)
 	}
-	report, err := SignDeviceReport(DeviceReport{Schema: 3, NetworkID: config.NetworkID, DeviceID: config.NodeID, ReportSequence: 1, ViewDigest: view.ViewDigest, NetworkGeneration: "demo-underlay", ReportedAt: f.clock.Load(), Selections: []ReportSelection{}, Observations: []Observation{}, Runtime: RuntimeReadback{State: "running", AppliedViewDigest: view.ViewDigest}, Components: []ComponentReadback{}}, key)
+	report := DeviceReport{Schema: 3, NetworkID: config.NetworkID, DeviceID: config.NodeID, ReportSequence: 1, ViewDigest: view.ViewDigest, NetworkGeneration: "demo-underlay", ReportedAt: f.clock.Load(), Selections: []ReportSelection{}, Observations: []Observation{}, Runtime: RuntimeReadback{State: "running", AppliedViewDigest: view.ViewDigest}, Components: []ComponentReadback{}}
+	if scoped {
+		report.ServicePolicyIDs = new(map[string]string{})
+		report.EnabledInternetServiceIDs = new([]string{})
+	}
+	report, err = SignDeviceReport(report, key)
 	if err != nil {
 		t.Fatal(err)
 	}

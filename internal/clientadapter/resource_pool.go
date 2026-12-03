@@ -555,6 +555,11 @@ func RuntimePermissionChanges(before, after string) ([]ReceiverChange, bool, err
 			return nil, false, nil
 		}
 	}
+	if !sameNativeRangeServices(a.base["loom_internet_ranges"], b.base["loom_internet_ranges"]) {
+		return nil, false, nil
+	}
+	delete(a.base, "loom_internet_ranges")
+	delete(b.base, "loom_internet_ranges")
 	if !reflect.DeepEqual(a.base, b.base) || len(old) != len(next) {
 		return nil, false, nil
 	}
@@ -646,6 +651,10 @@ func (selector *HTTPSelector) ApplyRuntimeAuthorization(ctx context.Context, bef
 		return result, err
 	}
 	next, err = WithRuntimeResourceDescriptions(next, after)
+	if err != nil {
+		return result, err
+	}
+	next, err = withRuntimeRangeTable(next, after)
 	if err != nil {
 		return result, err
 	}
@@ -880,8 +889,10 @@ func (selector *HTTPSelector) readRuntimePermissions(ctx context.Context, source
 }
 
 func (selector *HTTPSelector) ConfirmRuntimePermissions(ctx context.Context, source string) error {
-	_, err := selector.readRuntimePermissions(ctx, source)
-	return err
+	if _, err := selector.readRuntimePermissions(ctx, source); err != nil {
+		return err
+	}
+	return selector.confirmRuntimeRangeTable(ctx, source, false)
 }
 
 func (selector *HTTPSelector) ApplyRuntimePermissions(ctx context.Context, source string) error {
@@ -912,6 +923,9 @@ func (selector *HTTPSelector) ApplyRuntimePermissions(ctx context.Context, sourc
 		if err := selector.ApplyReceiverChanges(ctx, []ReceiverChange{permission}); err != nil {
 			return err
 		}
+	}
+	if err := selector.confirmRuntimeRangeTable(ctx, source, true); err != nil {
+		return err
 	}
 	return selector.ConfirmRuntimePermissions(ctx, source)
 }

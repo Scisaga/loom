@@ -66,7 +66,7 @@ func resolveWireGuardEndpoints(ctx context.Context, desired, current wireGuardEx
 }
 
 func invalidateWireGuardObservations(state LocalState, view control.DeviceView, previous, next wireGuardExecution) LocalState {
-	execution, err := control.ProjectDeviceCandidates(view, clientmodel.MeasurementPolicies(state.Preference))
+	execution, err := control.ProjectDeviceCandidates(view, clientmodel.MeasurementPolicies(state.Preference, view))
 	if err != nil {
 		state.Observations = nil
 		return state

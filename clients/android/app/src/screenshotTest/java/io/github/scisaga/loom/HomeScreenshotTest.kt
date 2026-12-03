@@ -3,6 +3,7 @@ package io.github.scisaga.loom
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -111,7 +112,6 @@ private fun homeState(
     route = route,
     activeRoute = activeRoute,
     notificationsAllowed = notificationsAllowed,
-    diagnostics = "libbox demo-1.11.4 · core demo-v2",
     selectedTab = tab,
     evidenceTime = Instant.parse("2030-01-01T00:00:20Z"),
 )
@@ -248,14 +248,31 @@ fun configurationJoinError() {
 @Composable
 fun diagnosticsConnected() {
     LoomTheme {
+        val route = connectedRoute.copy(
+            observationDetail = "尚无本机 TCP 建连观测",
+            businessEvidence = listOf(
+                RouteBusinessStatus("service:demo-domestic", "https://status.example/", "demo-web-wg", "demo-network"),
+                RouteBusinessStatus("service:demo-domestic", "https://web.example/", "demo-web-wg", "demo-network",
+                    "available", "2030-01-02T03:04:05Z", "2030-01-02T03:05:05Z", 123, true),
+            ),
+        )
         LoomHomeScreen(
             homeState(
                 tab = HomeTab.DIAGNOSTICS,
-                status = connectedStatus,
-                profiles = multipleProfiles,
+                status = connectedStatus.copy(trustedReport = "签名上报成功"),
+                profiles = ProfileIndex(listOf(ConnectionProfile("primary", "Loom A")), "primary"),
                 join = readyEnrollment,
-                route = connectedRoute,
-                activeRoute = connectedRoute,
+                route = route,
+            ).copy(
+                diagnostics = DiagnosticsUiState(
+                    components = "libbox demo-1.11.4 · core demo-v3",
+                    measurements = DiagnosticMeasurements(
+                        flights = listOf("开始", "成功", "失败", "取消", "超时", "执行推迟", "在途").map { it to 0L },
+                        consumers = listOf("共享", "预算推迟", "消费者取消", "缓存复用检查").map { it to 0L },
+                        nativeDials = null,
+                    ),
+                ),
+                evidenceTime = Instant.parse("2030-01-02T03:04:12Z"),
             ),
         )
     }
@@ -266,7 +283,7 @@ fun diagnosticsConnected() {
 @Composable
 fun profilePicker() {
     LoomTheme {
-        Surface(modifier = Modifier.fillMaxSize(), color = Paper) {
+        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.padding(top = 520.dp)) {
                 ProfilePickerContent(
                     index = multipleProfiles,
@@ -284,7 +301,7 @@ fun profilePicker() {
 @Composable
 fun notificationWarning() {
     LoomTheme {
-        Surface(modifier = Modifier.fillMaxSize(), color = Paper) {
+        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.padding(22.dp)) {
                 NotificationPermissionCard(onOpenSettings = {})
             }

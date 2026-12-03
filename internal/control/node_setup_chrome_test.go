@@ -49,6 +49,12 @@ func TestChromeNodeSetupRolesDefaultsMappingsAndDraftPreservation(t *testing.T) 
 		}
 		accessConfigurationChromeScreenshot(t, debug, fmt.Sprintf("node-setup-hierarchy-%d", width))
 	}
+	if chromeDo(t, debug, `(async()=>{const {nodeSetupValue}=await import('/assets/node-setup.js');const f=document.querySelector('#enrollment-form');f.elements.setup_wg_local_ranges.value='50000,50100';try{nodeSetupValue(f);return false}catch(e){return e.message.includes('same number of ports')&&f.elements.setup_wg_ranges.value==='442-445,40000'}})()`) != true {
+		t.Fatal("the form accepted a public range paired with one local port")
+	}
+	if chromeDo(t, debug, `(async()=>{const {nodeSetupValue}=await import('/assets/node-setup.js');const f=document.querySelector('#enrollment-form');f.elements.setup_wg_local_ranges.value='50000-50003,50100';f.elements.setup_hy2_port.value='446';const values=nodeSetupValue(f).ingress.filter(row=>row.purpose==='wireguard');return !f.elements.setup_wg_mapping&&!f.elements.setup_wg_local_ranges.disabled&&values.length===2&&values[0].public_ports.first===442&&values[0].public_ports.last===445&&values[0].host_ports.first===50000&&values[0].host_ports.last===50003;})()`) != true {
+		t.Fatal("the enrollment form did not preserve the complete corresponding ranges")
+	}
 	chromeDo(t, debug, `(()=>{const f=document.querySelector('#enrollment-form');f.elements.setup_wg.click();f.querySelector('[value=control]').click();f.querySelector('[value=forward]').click();f.querySelector('[value=internet_egress]').click();return true})()`)
 	if chromeDo(t, debug, `(async()=>{const {nodeSetupValue}=await import('/assets/node-setup.js');const v=nodeSetupValue(document.querySelector('#enrollment-form'));return v.ingress.length===1&&v.ingress[0].purpose==='hysteria2'&&!v.website})()`) != true {
 		t.Fatal("Hy2-only remote egress retained WG or control fields")

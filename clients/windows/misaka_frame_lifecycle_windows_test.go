@@ -64,7 +64,7 @@ func misakaAssertVisibleFrame(t *testing.T, app *portableGUI, stage string) {
 	defer portableUser32.NewProc("ReleaseDC").Call(app.hwnd, dc)
 	for _, y := range []int32{10, 20, 30} {
 		pixel, _, _ := portableGDI32.NewProc("GetPixel").Call(dc, uintptr(client.right/2), uintptr(app.scale(y)))
-		if uint32(pixel) != misakaColorRef(misakaWhite) {
+		if uint32(pixel) != misakaColorRef(misakaLight.surface) {
 			t.Errorf("[§7.2] %s 后自绘标题被默认框覆盖：y=%d pixel=%#x", stage, y, pixel)
 		}
 	}

@@ -28,7 +28,7 @@ func linkResources(link NetworkLink, resources map[string]TransportResource) (Tr
 		if err != nil || link.ProbeTarget.Action != "wireguard_echo" || link.ProbeTarget.Host != address.String() || link.ProbeTarget.Port != 53 {
 			return from, to, to, errors.New("WG link lacks its exact execution entry")
 		}
-	} else if to.Kind != "hysteria2" || link.ProbeTarget.Action != "hysteria2_echo" || link.ProbeTarget.Host != to.DialHost || link.ProbeTarget.Port != to.DialPort {
+	} else if to.Kind != "hysteria2" || link.ProbeTarget.Action != "hysteria2_echo" || link.ProbeTarget.Host != to.DialHost || link.ProbeTarget.Port != to.PeerDialPort(link.FromNodeID) {
 		return from, to, to, errors.New("Hy2 link lacks its exact native receiver")
 	}
 	return from, to, to, nil

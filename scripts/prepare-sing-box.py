@@ -127,7 +127,7 @@ def prepare(destination):
             "quic_go_version": QUIC_GO_VERSION, "quic_go_commit": QUIC_GO_COMMIT, "quic_go_module_sum": QUIC_GO_SUM,
             "sing_version": SING_VERSION, "sing_commit": SING_COMMIT, "sing_module_sum": SING_SUM,
             "wireguard_version": WG_VERSION, "wireguard_commit": WG_COMMIT, "wireguard_module_sum": WG_SUM,
-            "artifact_version": "1.11.4-loom.35"}
+            "artifact_version": "1.11.4-loom.38"}
 
 
 if __name__ == "__main__":

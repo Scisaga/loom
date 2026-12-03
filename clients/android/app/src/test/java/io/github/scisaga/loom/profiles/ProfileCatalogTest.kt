@@ -62,7 +62,7 @@ class ProfileCatalogTest {
             seed("device-state-v2", byteArrayOf(9))
             seed(ProfileStorage.state(ProfileStorage.PRIMARY_ID), byteArrayOf(1, 2, 3))
         }
-        val replay = loadOrMigrateProfileIndex(storage) { error("空目录不得恢复已删除身份") }
+        val replay = storage.load { error("空目录不得恢复已删除身份") }
         assertEquals(empty, replay)
         assertArrayEquals(encoded, encodeProfileIndex(replay))
         assertNull(storage.bytes("device-state-v2"))
@@ -79,6 +79,75 @@ class ProfileCatalogTest {
         assertEquals(second, index.withoutProfile(first.id).viewed)
         assertEquals(first, index.withoutProfile(second.id).viewed)
         assertThrows(IllegalStateException::class.java) { index.withoutProfile("missing") }
+    }
+
+    @Test
+    fun freshInstallationCommitsEmptyCatalog() {
+        val storage = RecordingStore()
+        val index = storage.load { error("全新安装没有旧身份") }
+        assertEquals(ProfileIndex(emptyList(), ""), index)
+        assertArrayEquals(encodeProfileIndex(index), storage.bytes("profile-index-v1"))
+    }
+
+    @Test
+    fun oldPlaceholderIsRemovedFromTheSavedCatalogOnFirstLoad() {
+        val placeholder = ConnectionProfile(ProfileStorage.PRIMARY_ID, "Loom A")
+        val other = ConnectionProfile("0123456789abcdef0123456789abcdef", "demo-other")
+        for (remaining in listOf(emptyList(), listOf(other))) {
+            val original = ProfileIndex(listOf(placeholder) + remaining, placeholder.id)
+            val storage = RecordingStore().apply { seed("profile-index-v1", encodeProfileIndex(original)) }
+            val expected = ProfileIndex(remaining, remaining.firstOrNull()?.id.orEmpty())
+
+            assertEquals(expected, storage.load { error("空占位项没有设备状态") })
+            assertArrayEquals(encodeProfileIndex(expected), storage.bytes("profile-index-v1"))
+            assertEquals(expected, storage.load { error("重启不得恢复占位项") })
+        }
+    }
+
+    @Test
+    fun knownOrUnconfirmedProtectedDataKeepsThePrimaryProfile() {
+        val id = ProfileStorage.PRIMARY_ID
+        val original = ProfileIndex(listOf(ConnectionProfile(id, "Loom A")), id)
+        val bytes = encodeProfileIndex(original)
+        val protectedRecord = byteArrayOf(1, 2, 3)
+        val state = ProfileStorage.state(id)
+        val keys = listOf(state, ProfileStorage.candidate(id), ProfileStorage.policyIdentityEvidence(id),
+            ".$state.tmp", "device-state-v2")
+        for (key in keys) {
+            val storage = RecordingStore().apply {
+                seed("profile-index-v1", bytes)
+                seed(key, protectedRecord)
+            }
+            assertEquals(original, storage.load { error("不得解码持久占位检查发现的记录") })
+            assertArrayEquals(protectedRecord, storage.bytes(key))
+            assertArrayEquals(bytes, storage.bytes("profile-index-v1"))
+        }
+        val unreadable = RecordingStore().apply { seed("profile-index-v1", bytes) }
+        assertEquals(original, loadOrMigrateProfileIndex(unreadable, { null }) { error("目录未知") })
+        assertArrayEquals(bytes, unreadable.bytes("profile-index-v1"))
+    }
+
+    @Test
+    fun userNamesAndGeneratedProfileIdsDoNotIdentifyAPlaceholder() {
+        val renamed = ConnectionProfile(ProfileStorage.PRIMARY_ID, "demo-renamed")
+        val added = ConnectionProfile("0123456789abcdef0123456789abcdef", "Loom A")
+        val original = ProfileIndex(listOf(renamed, added), added.id)
+        val bytes = encodeProfileIndex(original)
+        val storage = RecordingStore().apply { seed("profile-index-v1", bytes) }
+        assertEquals(original, storage.load { error("原目录可直接恢复") })
+        assertArrayEquals(bytes, storage.bytes("profile-index-v1"))
+    }
+
+    @Test
+    fun partialLegacySlotIsPreservedWithoutPublishingAProfile() {
+        val candidate = byteArrayOf(1, 2, 3)
+        val storage = RecordingStore().apply { seed("device-candidate-v2", candidate) }
+        assertThrows(IllegalStateException::class.java) {
+            storage.load { error("旧槽缺少身份") }
+        }
+        assertArrayEquals(candidate, storage.bytes("device-candidate-v2"))
+        assertNull(storage.bytes(ProfileStorage.candidate(ProfileStorage.PRIMARY_ID)))
+        assertNull(storage.bytes("profile-index-v1"))
     }
 
     @Test
@@ -110,7 +179,7 @@ class ProfileCatalogTest {
         legacy.forEach(storage::seed)
         val validated = mutableListOf<ByteArray>()
 
-        val index = loadOrMigrateProfileIndex(storage) { validated += it.copyOf() }
+        val index = storage.load { validated += it.copyOf() }
 
         assertEquals(ProfileStorage.PRIMARY_ID, index.viewedProfileId)
         assertEquals("Loom A", index.viewed?.name)
@@ -131,9 +200,11 @@ class ProfileCatalogTest {
 
         val replay = RecordingStore().apply {
             seed("profile-index-v1", encodeProfileIndex(index))
-            seed("device-state-v2", byteArrayOf(9))
+            val original = legacy.getValue("device-state-v2")
+            seed("device-state-v2", original)
+            seed(ProfileStorage.state(ProfileStorage.PRIMARY_ID), original)
         }
-        assertEquals(index, loadOrMigrateProfileIndex(replay) { error("不得回读旧槽") })
+        assertEquals(index, replay.load { error("不得回读旧槽") })
         assertNull(replay.bytes("device-state-v2"))
     }
 
@@ -147,6 +218,9 @@ class ProfileCatalogTest {
         fun bytes(key: String): ByteArray? = values[key]?.copyOf()
 
         fun firstPut(key: String): Int = puts.indexOf(key)
+
+        fun load(validateDeviceState: (ByteArray) -> Unit): ProfileIndex =
+            loadOrMigrateProfileIndex(this, { values.keys.toSet() }, validateDeviceState)
 
         override fun get(key: String): ByteArray? {
             return values[key]?.copyOf()

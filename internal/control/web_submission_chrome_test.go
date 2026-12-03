@@ -31,9 +31,9 @@ func TestWebChromeIntentSubmissionWaitRetryAndNavigation(t *testing.T) {
 				id, route = "demo-wait-policy", "/policies?new=1&service=demo-wait-lan"
 			}
 			name := "Demo pending " + kind
-			waitingLabel := "Saving service…"
+			waitingLabel, savedLabel := "Saving service…", "Service saved on this control."
 			if kind == "policy" {
-				waitingLabel = "Adding policy…"
+				waitingLabel, savedLabel = "Adding policy…", "Accepted locally"
 			}
 			admin := server.AdminHandler()
 			var mu sync.Mutex
@@ -115,7 +115,7 @@ func TestWebChromeIntentSubmissionWaitRetryAndNavigation(t *testing.T) {
 			chromeDo(t, debug, `document.querySelector('nav[aria-label="Access configuration"] a[href="/services?tab=dns"]').click();true`)
 			waitChromeEvaluation(t, debug, `new URLSearchParams(location.search).get('tab')==='dns'&&!document.querySelector('.submission-overlay')`)
 			release(1)
-			waitChromeEvaluation(t, debug, `document.querySelector('#notice').textContent.includes('Accepted locally')`)
+			waitChromeEvaluation(t, debug, fmt.Sprintf(`document.querySelector('#notice').textContent.includes(%q)`, savedLabel))
 			mu.Lock()
 			identical := len(requests) == 2 && bytes.Equal(requests[0], requests[1])
 			mu.Unlock()
@@ -225,7 +225,7 @@ func TestWebChromeServiceDefaultPolicyPartialRetry(t *testing.T) {
 	defer func() { finish(); host.Close() }()
 	debug := openCommandChrome(t, host.URL+"/services?new=1&kind=internet")
 	waitChromeEvaluation(t, debug, `document.querySelector('#service-form')?.elements.kind.value==='internet'`)
-	chromeDo(t, debug, `(()=>{const f=document.querySelector('#service-form');window.demoAutoForm=f;f.elements.id.value='demo-auto-service';f.elements.name.value='Demo automatic access';const matcher=f.querySelector('[data-matcher-value]');matcher.value='demo-auto.example';matcher.dispatchEvent(new Event('input',{bubbles:true}));f.requestSubmit();return true})()`)
+	chromeDo(t, debug, `(()=>{const f=document.querySelector('#service-form');window.demoAutoForm=f;f.elements.id.value='demo-auto-service';f.elements.name.value='Demo automatic access';f.elements.probe_urls.value='https://demo-auto.example/health';f.requestSubmit();return true})()`)
 	waitChromeEvaluation(t, debug, `demoAutoForm.submitting&&document.querySelector('.submission-message').textContent==='Adding default policy…'`)
 	select {
 	case <-seen:

@@ -11,15 +11,16 @@ import (
 	"loom/internal/clientmodel"
 	"loom/internal/control"
 	"loom/internal/netx"
+	"loom/protocol"
 )
 
 // AccessProjection is a one-way execution input. It never decodes authority,
 // signs facts, persists a second view, or supplies fields missing from a view.
-func AccessProjection(view control.DeviceView, selected []string) ([]clientmodel.RouteCandidate, clientmodel.RuntimeProfile, error) {
+func AccessProjection(view control.DeviceView, selected []string, ranges ...map[string]protocol.InternetRangeManifest) ([]clientmodel.RouteCandidate, clientmodel.RuntimeProfile, error) {
 	if !slices.Contains(view.Responsibilities, "access") {
 		return nil, clientmodel.RuntimeProfile{}, errors.New("view has no access runtime")
 	}
-	execution, err := control.ProjectDeviceExecution(view, selected)
+	execution, err := control.ProjectDeviceExecution(view, selected, ranges...)
 	if err != nil {
 		return nil, clientmodel.RuntimeProfile{}, err
 	}
@@ -131,22 +132,21 @@ func accessCandidatesWithLinks(execution control.DeviceExecution, refs []clientm
 // adapters must complete this value before passing it to a process. It remains
 // disposable and must never replace the signed RuntimeProfile.
 func ManagedRuntimeConfig(view control.DeviceView, secret string, websites ...WebsiteAccess) (string, error) {
-	_, config, err := AccessRuntimeProjection(view, nil, secret, websites...)
-	return config, err
+	return ManagedRuntimeWithRanges(view, secret, nil, websites...)
 }
 
 // AccessRuntimeProjection validates the certified View once for both selection
 // and host execution. Its private helpers never accept unvalidated inputs.
 func AccessRuntimeProjection(view control.DeviceView, selected []string, secret string, websites ...WebsiteAccess) ([]clientmodel.RouteCandidate, string, error) {
-	routes, _, err := AccessProjection(view, selected)
+	routes, err := AccessCandidates(view, selected)
 	if err != nil {
 		return nil, "", err
 	}
-	config, err := managedRuntimeConfig(view, secret, websites...)
+	config, err := ManagedRuntimeWithRanges(view, secret, nil, websites...)
 	return routes, config, err
 }
 
-func managedRuntimeConfig(view control.DeviceView, secret string, websites ...WebsiteAccess) (string, error) {
+func ManagedRuntimeWithRanges(view control.DeviceView, secret string, ranges map[string]protocol.InternetRangeManifest, websites ...WebsiteAccess) (string, error) {
 	if len(websites) > 1 {
 		return "", errors.New("runtime has more than one website execution input")
 	}
@@ -157,7 +157,7 @@ func managedRuntimeConfig(view control.DeviceView, secret string, websites ...We
 			return "", errors.New("website execution differs from the certified entry projection")
 		}
 	}
-	config, err := runtimeSource(view, secret, true)
+	config, err := runtimeSource(view, secret, true, ranges)
 	if err != nil {
 		return "", err
 	}
@@ -174,24 +174,21 @@ func managedRuntimeConfig(view control.DeviceView, secret string, websites ...We
 
 // AccessRuntimeSource retains the complete certified authorization and adds
 // only the local API. Capture adapters add DNS once for their own inbounds.
-func AccessRuntimeSource(view control.DeviceView, secret string) (string, error) {
-	if _, _, err := AccessProjection(view, nil); err != nil {
-		return "", err
-	}
-	return runtimeSource(view, secret, true)
+func AccessRuntimeSource(view control.DeviceView, secret string, ranges ...map[string]protocol.InternetRangeManifest) (string, error) {
+	return runtimeSource(view, secret, true, ranges...)
 }
 
 // RuntimeSource adds only local listeners and diagnostics to the one certified
 // profile. A profile's presence is never interpreted as the access role.
-func RuntimeSource(view control.DeviceView, secret string, access bool) (string, error) {
+func RuntimeSource(view control.DeviceView, secret string, access bool, ranges ...map[string]protocol.InternetRangeManifest) (string, error) {
 	if err := view.Validate(); err != nil {
 		return "", err
 	}
-	return runtimeSource(view, secret, access)
+	return runtimeSource(view, secret, access, ranges...)
 }
 
-func runtimeSource(view control.DeviceView, secret string, access bool) (string, error) {
-	execution, err := control.ProjectDeviceExecution(view, nil)
+func runtimeSource(view control.DeviceView, secret string, access bool, ranges ...map[string]protocol.InternetRangeManifest) (string, error) {
+	execution, err := control.ProjectDeviceExecution(view, nil, ranges...)
 	if err != nil {
 		return "", err
 	}
@@ -216,7 +213,7 @@ func runtimeSource(view control.DeviceView, secret string, access bool) (string,
 		return "", errors.New("unsupported authorization runtime facilities")
 	}
 	for field := range document {
-		if field != "outbounds" && field != "route" && field != "endpoints" && field != "dns" {
+		if field != "outbounds" && field != "route" && field != "endpoints" && field != "dns" && field != "loom_internet_ranges" {
 			return "", errors.New("unsupported authorization runtime facilities")
 		}
 	}

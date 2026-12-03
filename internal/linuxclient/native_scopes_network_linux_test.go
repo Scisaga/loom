@@ -45,7 +45,7 @@ func TestOfficialLinuxNativeInternetAndLANScopesKeepConcurrentConnections(t *tes
 		t.Skip("requires the reviewed native executable in a dedicated namespace")
 	}
 	current, err := os.Stat("/proc/self/ns/mnt")
-	initial, initialErr := os.Stat("/proc/1/ns/mnt")
+	initial, initialErr := initialNamespaceInfo("mnt", 2)
 	if err != nil || initialErr != nil || os.SameFile(current, initial) {
 		t.Fatal("Scope business acceptance requires a separate mount namespace")
 	}
@@ -395,6 +395,15 @@ func TestOfficialLinuxNativeInternetAndLANScopesKeepConcurrentConnections(t *tes
 		}
 	}
 	checkConcurrent()
+	diagnostic, err := clientadapter.WithNativeDiagnostic(ctx, string(mustNativeForwardConfig(t, options.Config)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counters, err := clientadapter.ObserveWireGuardCounters(diagnostic, lkg.View, time.Now)
+	if err != nil || counters == nil || counters.Interface != control.WireGuardEndpointTag ||
+		!slices.ContainsFunc(counters.Peers, func(peer control.WireGuardPeerCounter) bool { return peer.TXBytes > 0 }) {
+		t.Fatal("the applied scoped View did not read actual WG peer transmit counters", err)
+	}
 	connections := func() []nativeForwardConnection {
 		t.Helper()
 		values, err := api.connections(ctx)

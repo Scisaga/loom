@@ -173,7 +173,21 @@ func (runtime *Runtime) ChangeControl(ctx context.Context, request ControlChange
 	var config ControlConfig
 	if selected != nil {
 		config = *selected
+		if config.RangeSeal != nil {
+			for _, promise := range promises {
+				if promise.ResponderControlID == runtime.Config.ControlID || len(promise.Votes) == 0 {
+					continue
+				}
+				member, _ := proofMember(base, promise.ResponderControlID)
+				if err = runtime.reconcileInternetRanges(ctx, member, *config.RangeSeal); err == nil {
+					break
+				}
+			}
+		}
 	} else {
+		if err = runtime.recoverRangeBeforeControlChange(ctx, base, baseID, now); err != nil {
+			return ControlChangeResult{}, err
+		}
 		if request.Operation == "add" {
 			if err = runtime.Authority.prepareMemberAuthorization(ctx, request.TransactionID, runtime.Config, now); err != nil {
 				return ControlChangeResult{}, err
@@ -248,6 +262,9 @@ func (a *Authority) controlChangeProposal(request ControlChangeRequest, base Con
 		return ControlConfig{}, errors.New("member table changed while collecting promises")
 	}
 	config := ControlConfig{Schema: 3, NetworkID: base.NetworkID, PreviousConfigID: request.BaseConfigID, Operation: request.Operation, TargetNodeID: request.TargetNodeID, Members: []Member{}, SealedKeys: []ControlSealedKey{}, OriginPromises: promises}
+	if a.internetRanges.frontier.Sequence != 0 || base.RangeSeal != nil {
+		config.RangeSeal = new(a.internetRanges.frontier)
+	}
 	for _, member := range base.Members {
 		if member.NodeID != request.TargetNodeID || request.Operation == "add" || request.Operation == "invalidate_join" {
 			config.Members = append(config.Members, member)

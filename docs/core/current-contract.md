@@ -10,9 +10,9 @@
 |---|---|---|
 | 控制事实 `Material` | 一份规范签名的不可变事实；绑定网络、签发 control 及验证键、引用的成员表、该键连续序列与前哈希、因果依赖、稳定目标和操作。操作限于设备（含组合申请 control 时的条件授权事实）、网络意图、管理员证书、私有入口、Invite 生命周期与冲突解决。接收只判定事实自身及其声明依赖；设备授权携带的 `RuntimeKey` 使 Material 含秘密，只在 control 间加密同步。 | 当前 `Projection` 从有效事实与成员表确定性重建，不另存可写副本；依赖之外的并发事实只影响是否生效，不影响接收。 |
 | control 成员 `ControlConfig` | 首个受保护信任锚及引用前驱摘要的成员表链；后继表按全序轮次由旧成员在同一轮次多数签名，只封存失去资格的验证键；逐轮计算可能选定项后，仅在最高轮提案唯一时继承，同轮多个不同提案仍可能已选定则补取证据，封存点及 tip 摘要由首次合法提案所引多数签名前缀报告和完整原始事实链证明，后轮安全继承时不重算。增员证书绑定 Invite/事务 ID、目标设备 ID、首次 claim 的公钥，以及非 control 职责所需的条件授权事实 ID，并直接完成该事务；成员不变的作废证书绑定事务 ID 与取消/到期原因，阻止迟到增员。整体删除 control 节点时同一多数载荷带不可复活墓碑。只有成员表赋予 `control` 职责。 | 多数派从成员集合计算，不保存冗余阈值、连接或健康状态；整体删除原子收口其他职责和依赖。诚实成员遵守持久投票规则时防止分叉，不防御单个被攻破的 control。 |
-| 网络意图 `NetworkIntent` | 节点、稳定且不随每台设备参与而改写的 `TransportResource`、Service（含网址与限制开关）、Policy、精确 `.loom` DNS、局域网映射、公开信任材料和期望组件均随各自稳定 ID 的规范事实更新；不以全量 `network.update` 或全局 `base_head` 覆盖并发变化。 | 普通 access 首跳由授权及共享资源投影；中继候选引用 LinkID；观测按 Service、底层网络代与实际依赖摘要记录，不因无关事实变化全网失效。 |
+| 网络意图 `NetworkIntent` | 节点、稳定且不随每台设备参与而改写的 `TransportResource`、Service（含显式范围与独立探测网址）、Policy、精确 `.loom` DNS、局域网映射、公开信任材料和期望组件均随各自稳定 ID 的规范事实更新；不以全量 `network.update` 或全局 `base_head` 覆盖并发变化。 | 普通 access 首跳由授权及共享资源投影；中继候选引用 LinkID；观测按 Service、底层网络代与实际依赖摘要记录，不因无关事实变化全网失效。 |
 | 私有入口与 Invite | `EndpointGeneration` 定义入口身份和生命周期，只由承载它的 control 签发，承载者失去 control 资格时一并退出；Invite 是 control 签名的一次性受限能力，固定发行者、首次信任锚、目标设备、职责与授权。首次 claim 只由发行者处理；纯 `access` 使用二维码，含其他职责使用 SSH/sh 脚本，三处入口均校验职责与媒介匹配。 | 已加入设备以设备身份使用认证管理通道；入口可达不授予成员或业务权限；`control.loom` 解析为 web 模式入口。 |
-| 设备授权与视图 | `DeviceAuthorization` 是签名事实的有效结果，`PolicyIDs` 保存设备获准选择的策略集合，每条 Policy 固定属于一个 Service，同服务可授权多条；客户端当前选择一条互联网 Policy，并由其唯一确定 Service；Service 不绑定全局 Policy，业务授权来自所分配的 allow Policy；普通职责由有效 control 单签，`control` 只由成员表投影。`DeviceView` 由有效 control 对设备相关配置、成员证明和事实前沿签名；设备原子保存信任绑定、完整 LKG、不可回退 latch 与单调的已见高水位。连续多数证书仅可对明确封存的键把新 View 验收前沿降至封存序列，原高水位与 latch 保留，旧 LKG 只在验收失败时保留，成功时原子替换唯一 LKG；留任 control 在证书验收前已持久接受且可验证的超限撤权自动重签，原始证据全失时可能复权，必须标记可见差异和剩余未知风险。其他键、成员链和既有全局认证 floor 不回退。 | 运行时、报告和 UI 仅从获授权的视图与真实观测生成；不能由视图、报告或颜色倒写权威。 |
+| 设备授权与视图 | `DeviceAuthorization` 是签名事实的有效结果，`PolicyIDs` 保存设备获准选择的策略集合，每条 Policy 固定属于一个 Service，同服务可授权多条；设备可以启用多个 Service，每项各选一条获授的 Policy；Service 不绑定全局 Policy，业务授权来自所分配的 allow Policy；普通职责由有效 control 单签，`control` 只由成员表投影。`DeviceView` 由有效 control 对设备相关配置、成员证明、普通事实前沿和范围证明签名；设备原子保存信任绑定、完整 LKG、不可回退 latch 与单调的已见高水位。连续多数证书仅可对明确封存的键把新 View 验收前沿降至封存序列，原高水位与 latch 保留，旧 LKG 只在验收失败时保留，成功时原子替换唯一 LKG；留任 control 在证书验收前已持久接受且可验证的超限撤权自动重签，原始证据全失时可能复权，必须标记可见差异和剩余未知风险。其他键、成员链和既有全局认证 floor 不回退。 | 运行时、报告和 UI 仅从获授权的视图与真实观测生成；不能由视图、报告或颜色倒写权威。 |
 | 发布记录 | 发布签名密钥签署的不可变 release catalog 与制品 manifest；规范签名负载包含 schema 3、单调发布 generation，以及每项的组件 ID、目标平台、制品摘要、长度、媒体类型、受众、版本和可选最低兼容版本，签名覆盖所有这些字段及规范排序。发布私钥引用来自 `LocalDeploymentConfig.signing_key`（部署 YAML 的 `signing_key`）；验签公钥由验证方受保护的安装信任输入固定，发布前须与签发密钥的公钥核对，不从待验 catalog 或 Web 响应取得。签名 release store 独立于控制事实；可变 `current` 指针只定位待验 catalog。 | `Projection` 只按摘要引用期望组件；Web 仅展示验签且逐文件核验通过的 catalog。公网 Nginx 只分发受众为通用公开的制品；设备与节点报告实际运行坐标，只有报告与期望摘要相符才能显示已应用。 |
 | 客户端本机值 | `DeviceIdentity` 私钥与信任绑定、已见 floor、完整 LKG、唯一 `Preference`，以及 Android/Windows 保存用户命名、稳定本机 ID 与恢复意图的 profile catalog；各自严格 schema、原子持久往返。 | 候选、Selection 与 UI 每次从这些值和宿主回读重建；这些值不作为网络权威上传。 |
 | 本机部署输入 | [配置模型](../operations/configuration-model.md)规定的 `.env` 文件引用与唯一部署 YAML；可选键缺席时不写该行，密钥和证书正文留在受保护本机输入。 | 只生成本次部署计划与脱敏结果，不保存 control 或 DNS overlay 的第二份事实。 |
@@ -573,60 +573,124 @@ wire = C(genesis)
 
 ### Service、Policy 与设备授权
 
-互联网 Service 的当前目标是保存预期访问服务的探测网址及“是否只能访问这些目标”开关，
-不再分别编辑访问范围、Destinations 和探测对象。客户端当前选择一条互联网 Policy，所属
-Service 从 Policy.ServiceID 唯一确定；多个已授权 Policy 是可选集合，不同时成为互联网当前策略。
-完整业务语义见[当前业务基线](control-model.md#服务与策略的当前业务基线)。
+Internet Service 的普通元数据为 `id,name,kind="internet",probe_urls?`。未配置探测网址时省略
+`probe_urls`；显式空可选数组、null、未知和非规范字段拒绝。普通元数据与已确认的范围值合成
+Service。Probe URLs 使用规范 HTTPS URL 并按字节排序去重；只改网址不改变范围、执行凭据或 ACL。
+显式范围模型的普通签发只允许已确认非空范围的 Internet Service 写 `probe_urls`。Default Internet 和 Shared LAN
+的新写入省略该字段。历史已签和已投票原件继续以其原义验签、重放或恢复。
+普通互联网访问始终受既有 LAN、overlay、本机和管理 underlay 边界约束。
+完整匹配、权限及迁移语义见[当前业务基线](control-model.md#服务与策略的当前业务基线)。
 
-限制关闭时允许普通互联网，不以探测网址构成白名单；限制开启时从这些目标派生访问边界。
-普通互联网不授予 LAN、overlay、本机或管理 underlay 访问，最终解析与实际拨号须检查边界。
-没有探测网址且未开启限制时，仍可依靠传输及真实业务观测联网；空目标不能产生受限访问许可。
-网址仍使用规范 HTTPS URL，排序、去重及未知/非规范输入拒绝规则保持。
+普通写入口可在新建 Service 时明确初始化规范空范围。单纯修改元数据时保持已确认的范围引用。
+新建有规则的 Service、扩大或收窄范围以及释放已有键，使用范围提交。
 
-当前 Service 字段为 `id,name,kind,restrict_to_probe_targets,probe_urls?,local_network?`。
-限制开关必须显式出现；未配置网址时省略 probe_urls，不能用 null 或空数组替代省略。
-限制开启时网址必须非空；权限按每个 URL 的规范 host 与有效端口生成并去重，默认 HTTPS 端口为
-443。路径、query 和探测响应不改变权限。互联网仍逐次拒绝非公网解析及拨号；LAN 仍与其完整
-LocalNetwork 映射取交集，不能借一个网址扩大范围。kind 与 local_network 的对应保持。
+#### 规范范围值与清单
 
-派生接收端 Matcher 可带 `port`（1～65535）；省略表示该原有范围内不限端口，仅用于普通互联网
-及完整 LAN 映射。限制网址生成的 Matcher 必须带精确端口，域名只生成 dns_exact，字面 IP 只生成
-精确 /32 或 /128。它们不是新的可编辑目标列表。只改 URL 的路径或 query 不改变执行凭据及 ACL；
-限制关闭时任何纯探测网址编辑都不改变授权。限制开启时改变 host/端口须重新应用相应授权。
+| 规范规则字符串 | 目标 |
+|---|---|
+| `api.example:443`、`192.0.2.1:443`、`[2001:db8::1]:443` | 精确域名或 IP 和端口 |
+| `api.example` | 全端口精确域名 |
+| `+.example` | DNS 标签边界的根域及子域 |
+| `192.0.2.0/24`、`2001:db8::/32` | 全端口、已掩码的地址前缀 |
+
+端口使用 1～65535 的无前导零十进制。域名使用 IDNA A-label、小写和无根点；字面地址用
+`net/netip` 的规范文本，无 zone。规范值不接受 IPv4-mapped IPv6 的独立键。
+管理表单规范化 HTTP/HTTPS URL，以有效端口及主机得到唯一键，忽略路径及 query；
+IPv4-mapped 地址归入 IPv4，裸 IP 归入单地址前缀。接受边界检查输入结构、等价和可逆性；
+规范清单的 decoder 相等比较原始键，拒绝需要规范化的输入。
+
+内容寻址清单的规范 JSON 为 `{"rules":[...],"schema":3}`。rules 是唯一、按规范字节升序的规则
+集合，空范围用 `[]`。其摘要为 `SHA256("loom-internet-range-v3\0" || CanonicalEncode(manifest))`，
+用既有 `sha256:` 小写十六进制表示。单个带端口精确键是唯一允许 Auto 的范围。规则顺序及规则
+身份不随 Service 名称、设备设置或观测变化。解析、校验、索引或传输失败使范围材料保持缺失；
+需要空范围时也须验证规范空清单。
+
+Service 范围定义包含 `preset?,additions,removals`。两个人工集合均显式、规范和互斥。预设
+`revision` 为完整的小写 40 位 MetaCubeX Git 提交，`sources` 按 path 排序且唯一，每项恰含
+`path,digest,mode`。path 为 `geosite/<group>.list` 或 `geoip/<group>.list`；digest 对下载的原始
+字节求 SHA-256，mode 为 `include` 或 `exclude`。有效范围取导入组的并集、扣除排除组和人工
+移除，再并入人工新增。只有经校验的选定源文件可参与计算，空文件或不支持的规则拒绝整批。
+人工移除在升级后仍按那个规范键生效，父规则可继续匹配；恢复删除该移除项。定义、原始源文件
+与规范清单可往返核对，归属和匹配索引从提交和这些值单向重建。
+
+#### 范围归属与配置证明
+
+跨 Service 键唯一由[范围提交](control-model.md#范围提交与成员交接)保证。确认记录绑定网络和
+当前成员表、位置、前一提案内容摘要、请求 ID、所审 Service 版本、其前后清单摘要及完整编辑
+的内容摘要。多数签名覆盖同一提案摘要、成员表、位置和轮次。投票承诺和已接受值须先保护性
+落盘。序号与提案摘要确定认证位置，签名者子集只影响证明字节。范围对象与证明继续使用 schema 3。
+
+范围位置 `position` 恰含 `network_id,control_config_id,sequence,previous_digest`。sequence 是
+非零 U64，从 1 连续递增；首位置的前一摘要是 `SHA256("loom-empty-internet-range-v3\0")`。
+提案为 `schema,position,request_id,changes_digest,services`。services 按 ServiceID 升序唯一，
+每项为 `service_id,reviewed_material_ids,before_digest?,after_digest?`，其中所审原件 ID
+集合显式、排序且唯一，新增 Service 可为空。创建或删除缺失的一侧省略摘要；空范围仍有
+显式清单摘要。提案摘要为 `SHA256("loom-internet-range-proposal-v3\0" || C(proposal))`。
+完整编辑为 `schema,services`，每项含 `service_id,delta,definition?,metadata?` 并按 ServiceID 排序。
+definition 是新范围定义，删除时省略。metadata 可同时写入 `name,probe_urls?`，和范围同次生效。
+新范围清空时必须带同时生效的 metadata，只含名称。新建空范围时同样省略 `probe_urls`。
+`changes_digest` 为 `SHA256("loom-internet-range-edits-v3\0" || C(edits))`。每项的差量须由
+该 Service 的所审范围得到，并与重新导入定义生成的清单一致。全批通过归属验证后才替换投影。
+新增或删除一侧没有 Service 时，以规范空清单参加差量计算；持有 Service 的一侧必须给出实际清单。
+
+投票的签名体为 `schema,position,round,proposal_digest,voter_control_id`，域为
+`loom-internet-range-vote-v3\0`。承诺的签名体为 `schema,position,round,responder_control_id,accepted?`，
+域为 `loom-internet-range-promise-v3\0`。accepted 是该成员同位置严格更早轮次的完整签名投票；
+无已接受值时省略。投票和承诺的规范外层都是 `body,signature`。轮次用已有
+`counter,proposer_control_id` 全序，证书为 `proposal,round,votes`，按 voter_control_id 升序
+附同轮且绑定同一提案的多数票。所有摘要使用已有 SHA-256 文本格式。新轮次在校验同位置
+多数承诺后选择最高已接受轮次的提案，同轮异值拒绝。证书验收取可比较的上一认证位置，
+验证连续序号及确切前一摘要。
+
+签名 envelope 在 `fact_frontier` 之外绑定范围位置、提案摘要和到该位置的验证证明。
+DeviceView 只给每个执行所需 Service 的范围摘要。沿私有配置入口按摘要领取缺失的清单原件，
+只有持有正确基线才应用变化列表，并验收得到同样的规范清单。新运行配置须在签名、范围前沿和
+所有引用材料通过验收后原子应用。取件失败时，已证实仍被当前许可的完整配置可以继续运行，例如
+仅新增一个尚未启用的 Service 且原执行权限相同。若已验签的新 View 改变现有权限或其范围摘要，
+先在原身份记录推进唯一的认证 View 与 floor，收口无法证实仍合法的运行。缺失内容阻止新运行启动，
+原规范清单可供差量复用，不能恢复旧授权。重启从当前签名 View 继续取件，核验通过后才恢复运行。
+拒绝回退、同序异值和缺失证明依赖。
+
+范围位置使用 `range_frontier:{sequence,digest}`，证明使用 `range_proof:[]InternetRangeCertificate`。
+配套的 `DeviceView.internet_ranges` 是按 ServiceID 显式排序的 `[{service_id,digest}]`。每个
+互联网 Service 恰有一项。完整证明必须连续，并且起始于固定空前沿。后继成员表的
+`range_seal` 固定前表的最终位置。对应旧表的全部证明必须恰好复原该位置，历史成员表未带封存时
+其范围前沿仍为空。当前引用须等于证明产生的最新摘要；普通新建的无键 Service 引用规范空清单，
+已由提交删除的 Service 不可重新投影。范围前沿和普通事实水位分别单调推进。
+
+新任 control 经认证设备入口 `GET /device/control/ranges/{sequence}` 领取该位置的原件。该入口只向满足
+当前成员身份和公钥的设备开放。响应 `submission,certificate` 携带 `value` 和所需的原始输入 `sources`。
+初始化前校验签名 View 与提案摘要、成员封存、所有输入摘要及依赖，重放产生当前范围和相关 Service 元数据。
+
+清单差量为 `schema,base_digest,result_digest,additions,removals`，增删均是显式、排序且互斥的键集合。
+验收时同时核对已验证基线的内容摘要、该差量的基线摘要，以及签名 View 所需的结果摘要。
+删除未在基线出现的键、重复新增、计算结果与所需摘要不符一律拒绝。相同摘要直接复用完整清单。
 
 固定出口时不按探测网址分别优选入口或中继，所有目标共用到该出口的传输路径选择；网址结果
-只作相应业务诊断。非固定出口时，多网址分别参与所选 Policy 内的目标相关优选，未测目标使用
-该 Policy 的默认优选；没有 Service 平均分或跨 Policy 回落。实际目标按原始域名/IP＋端口匹配，
+只作相应业务诊断。Auto 只用于单精确目标，并在所选 Policy 允许的出口间优选。
+实际目标按原始域名/IP＋端口匹配，
 不以 HTTPS 路径区分连接。一个连接或 UDP 会话的最终出口保持，复用该连接的请求不另选出口。
-
-用户已确认非固定出口的默认规则：未测目标先比较当前 Service 探测目标的已测可达覆盖，同等
-覆盖再比分段代价。按规范域名/IP＋有效端口去重；同一连接目标的多个 URL 分别保留测量，任一
-新鲜成功可证明该目标有成功证据，全部 URL 均有新鲜失败才记目标失败，其余为 unknown。
-成功目标数是已证明的覆盖，不把 unknown 记失败，不取 HTTPS 耗时平均分。覆盖较少或无样本
-不删除候选；未知入口及出口继续得到探索机会。该规则不改变固定出口的传输排序。
 
 每个 internet_egress 自行持续检测其适用 Service 的探测项；同出口、URL 与实际测量规格去重，
 结果进入既有签名报告、成员差量同步及相关观测批量交付。节点预算约束覆盖频率，不能因暂无
 消费者取消检测。access 消费共享出口原样本，保留本机到入口的测量及真实业务观测，不重复执行
 整套出口网址扫描。Policy 可见性随运行观测更新，是 UI 投影。
 
-原 matchers、access_scope、按服务 services Preference 是待迁移的已存在字节形状；保全原件
-不等于继续把它们作为目标写入口。新字段修订及前向迁移验证完成前，停止相关配置写入；不在
-同一认证前沿重解释旧 View，不增加协议版本、双读、双写或旧执行 fallback。
+`restrict_to_probe_targets`、`policy_id` 全局偏好及更早的 matcher 值只在显式迁移或历史验签入口
+按原义处理。新字段与显式前向替换验证完成前，相关生产写入保持关闭。
 
-当前 Preference 是同一个身份内的规范值：`schema:3,policy_id?:ID,lan_policy_ids?:{ServiceID:PolicyID}`。
-省略 policy_id 表示互联网策略待选；LAN 按 Service 独立保存当前选择，不能向该 map 写入互联网
-Service 或不属于该 Service 的 Policy。空 LAN map 必须省略，未知字段、非法 ID 和非规范编码拒绝。
-它保存在唯一 DeviceIdentity 记录中；不再单独保存 Android 的第二份路由偏好，也不在 runtime
-缓存中寻找偏好 fallback。PolicyID 唯一确定 Service；若选择 LAN Policy，其映射仍单独授权，
-不会合并其他 Service 的权限。首次接受 LKG 时，互联网可选 Policy 恰好一条才初始化该选择，
-LAN 分别在该 Service 恰好一条可选 Policy 时初始化；其他情况保存待选。此后撤权或引用失效
-只清空受影响的选择，新增／恢复授权不自动挑选另一 Policy，也不重新初始化已有身份。
+Preference 在唯一 DeviceIdentity 中使用 `schema:3,service_policy_ids:{ServiceID:PolicyID},enabled_internet_service_ids:[]ID`。
+两个集合均须显式出现。映射中的每条策略须获授并属于对应 Service，启用集合按 ID 升序唯一，
+每项须有对应合法选择。停用可保留已保存的策略，移除授权才清除失效的选择。最多启用一个空范围
+Service。范围清空成为兜底时须由设备明确启用兜底；LAN 选择继续按其已有授权独立生效。
+首次验证配置仍需设备明确启用互联网 Service。LAN 继续采用已有初始化语义。报告以同名
+`service_policy_ids`、`enabled_internet_service_ids` 字段回读本机选择，以 `selections` 回读实际应用，
+并以 `view_digest` 绑定包含范围引用的配置。历史报告保持原签名字段和字节。
 
-运行投影只有一个本机互联网 access selector，默认拒绝，共享传输由稳定授权和资源派生。
-选择快照只引用当前 Policy 的本机候选；非固定出口时可附带按网络类型、host/IP＋端口的目标优选，
-固定出口不生成该目标覆盖表。接收端仍独立校验同一权限。
-目标覆盖使用相同 Policy，未测目标使用该默认，不查询另一个 Service。普通性能优化保留已有
+运行时共享匹配索引返回当前启用范围及规则。每个 Service 的选择快照只引用该项已选 Policy 的
+候选，共享 transport 及接收端授权仍由稳定成员、来源、Service 和 Policy 派生。接收端独立
+校验连接携带的 Policy 以及对应 Service 的范围；本机启用意图不从报告推导成远端授权。
+普通性能优化保留已有
 合法连接；主动“重建该服务连接”只作用于本机该服务业务，无需重启 VPN 或共享传输。
 用户已明确：手动更换 Policy 后，新连接立即采用新选择；仍获当前授权的旧连接保留原 Policy
 和路径，至自然结束或用户明确重建该服务连接。切换不受性能冷却限制，也不自动关闭该服务旧流。
@@ -641,26 +705,21 @@ LAN 分别在该 Service 恰好一条可选 Policy 时初始化；其他情况�
 合法旧流，也不能从目标网站或当前选择猜测旧连接归属。此项随按需回收的原生修订接线，
 较早仅按 scope 关闭的制品不算已满足该边界。
 
-当前签名报告使用可选 `policy_id:ID` 采样唯一互联网选择，省略时不宣称已选择；独立 LAN
-意图使用可选 `lan_policy_ids:{ServiceID:PolicyID}`，空 map 必须省略。两者只采样本机意图，
-不授予权限；LAN 项仍须对应当前获授的局域网 Service／Policy。历史 policy_choices/preference
-仅按原字节验证，新报告不能携带它们。Selection 可带可选
-target（规范 `tcp://host:port` 或 `udp://host:port`）；省略表示默认优选，存在时表示该网络及连接目标
-的优选，按 ServiceID、
-target 排序且唯一。它们描述新连接选择，存量连接的实际路径须从数据面连接回读，不从偏好推断。
-新签发的每条 Selection 必须有非空 PolicyID，并匹配该 Service 的当前互联网选择或独立 LAN
-选择；未选择互联网 Policy 不阻止报告已确认的 LAN 结果。没有实际选择时仍可报告 unknown，
-不能借无关 LAN 意图签发未绑定 Policy 的选择。
+新报告按 Service 回读已保存选择、启用状态、实际应用的 Policy 及实测最终出口，绑定对应的
+配置摘要。选择项只采样本机意图，权限由认证配置决定。每条 Selection 绑定非空 PolicyID，
+归于其实际应用的 Service，按 ServiceID 和目标排序且唯一；待应用或失败保留其实际状态。
+可选 target 为规范 `tcp://host:port` 或 `udp://host:port`，省略表示 Service 默认路径。
+存量连接及实测最终出口从数据面回读。历史报告按原签名字节验证。
 
-国内/国外样本不产生 traffic_class、地域域名/IP 库或实际请求的地域 Service 归属。Policy 的
-固定出口限制只约束最终出口，不能因样本较快改选别的 Policy 或 Direct。探测没有独立 ID、
-事实目标、全局池或管理页；已签 probe_target 原件仅保全历史验签及因果关系，删除只用于显式退休。
+显式配置的预设及人工规则决定范围。固定出口限制约束最终出口，路径优选始终在所选 Policy 内。
+探测没有独立 ID 或全局池；已签 probe_target 原件仅保全历史验签及因果关系。
 
 运行投影中的 Matcher 继续用于接收端目标校验，不构成另一份可编辑 Destinations。精确域名
 按原 FQDN 比较，后缀不得匹配相似字符串，IP 按规范前缀比较；TLS SNI 不能替代实际目标扩权。
 每段都必须从同一 Service/Policy 派生权限，不以传输嵌套复用另一协议的授权。
 
-局域网 Service 恰为 `id,name,kind="local_network",local_network`；不能带 `matchers`。
+局域网 Service 以 `id,name,kind="local_network",local_network` 和现行规范的 `restrict_to_probe_targets=false`
+写入。带历史探测字段的签名原件保持原义。
 `local_network` 是同一 Service 的值，恰含 `gateway_node_id,local_prefix,virtual_prefix,allocation_attempt,enabled`。
 网关为非 `direct` 的 NodeID；两个前缀均为规范、已掩码的 IPv4 CIDR，长度相同且至少 /8，
 本地前缀须为单播网络，虚拟前缀完整位于 RFC 1918 空间；两者须不相交，或精确相等且位于 `10.0.0.0/8`。
@@ -672,7 +731,11 @@ target 排序且唯一。它们描述新连接选择，存量连接的实际路�
 Policy 字段为 `id,name,service_id,action,entry_scope,relay_scope`；互联网 Policy 还必含
 `exit_scope,allow_direct,local_egress_devices`。action 的历史 wire 值为 `allow/deny`，当前新写入只接受 `allow`；Scope 唯一形状为
 `{"mode":"any|only|none","node_ids":[]ID}`。any/none 必须为空，only 必须非空，ID 排序去重；
-LAN Policy 出现三个互联网字段即拒绝。历史 deny 完整保留原规则，运行投影不给业务权限；撤回引用后删除，禁止改写为 allow。
+LAN Policy 出现三个互联网字段即拒绝。互联网固定 Direct 是 allow_direct=true、exit_scope=none；
+固定受管出口是 allow_direct=false、exit_scope=only 且只有一个出口 ID。其他非空的允许出口组合
+为 Auto，未允许任何出口的互联网 Policy 拒绝。入口、中继及本机出口限制继续各自适用。
+Auto 只允许单精确端点范围。范围扩展前列出该 Service 的 Auto Policy 及引用供替换；认证投影
+只允许范围相容的 Policy。历史 deny 完整保留原规则，运行投影不给业务权限。
 id/service_id 为 ID、name 为 Text、allow_direct 为布尔值、local_egress_devices 为 ID 集合；
 每个节点引用须满足现有位置及职责规则。NodeID 不可为终点保留值 `direct`。
 这些资格检查用于新写入；已持久策略的节点后来失效时保留原 ID，相关候选退出，不能把 only 改为 any。
@@ -751,6 +814,11 @@ PublisherInput、部署计划与 UI 是单向投影，不新增节点属性 stor
 TransportResource 字段为 `id,kind,owner_node_id,listener_id,dial_host,dial_port,authentication`，
 Hy2 可另外保存 `link_only:true`，表示不开放普通公开首跳；forward 仍可用其建立后续 Hy2 段；false 的唯一编码是省略该字段。
 WG 以可选 `access_enabled:true` 明确开放普通首跳；省略表示不开放，规范输入拒绝显式 false。
+WG 与 Hy2 各自支持可选的 `wireguard_peer_ports`、`hysteria2_peer_ports`。列表只为配置了非主口的受管
+中继来源保存 `{source_node_id,port}`，按来源 ID 升序且唯一。拒绝空列表、其他资源类型的字段和主口项。
+对应资源运行回读的 `wireguard_udp_ports`、`hysteria2_udp_ports` 仅列当前已应用 View 里实际占用的备用
+公开端口，按端口升序且唯一；空时省略。原字段缺席的已签原字节保持。详见
+[WG 和 Hy2 对端端口恢复](control-model.md#wg-和-hy2-对端端口恢复)。
 承载者可为 forward 或 internet_egress，后者可直接作为最终出口。已签历史字段
 `access_hy2_resource_id` 仅在历史验签中识别，现行写入和运行 View 一律拒绝。
 listener_id 是稳定本机资源身份，不是私钥文件路径。dial_host 是规范 IP 或上述规范 DNS 名，
@@ -1189,8 +1257,8 @@ SOCKS 用户／静态路由，也不改变远端回显请求、测量规格或�
 
 WG 的公开 `dial_host/dial_port` 与本机监听端口分开。接收节点从受保护的现有
 `ResourceInputs.listeners` 读取 WG 项 `{resource_id,listen_port}`，按资源及 owner 资格投影
-原生 `listen_port`。端口须为显式非零值，不从公开拨号端口补默认值；NAT 可以将公网端口 P
-映射到本机端口 Q。既有映射的 `host_address` 定位落点，不成为 WG 绑定 IP 或地址族的限制。
+原生 `listen_port`。端口须为显式非零值。当前签名公网主口 P 在公开区间中的偏移加本机起始端口，
+得到唯一的本机主监听端口 Q。`host_address` 定位入站落点，不成为 WG 主监听的绑定 IP 或地址族的限制。
 WG 项省略 `listen` 和 TLS 引用；Hy2 项仍使用原 `listen` 与成对的证书、私钥文件引用，原字节
 不改写。未引用输入不启动接收资源，也不授予权限。
 
@@ -1385,8 +1453,8 @@ claim 的授权范围、平台、DeviceID 或密钥绑定；其私钥只留 cont
 `ingress,hysteria2_server_name?,control_server_name?,website`。ingress 使用既有
 `purpose,protocol,public_host,public_ports,host_address,host_ports`；按协议、公开主机、起始公开端口、
 用途排序，同协议/主机的公开区间不能重叠。purpose 仅 wireguard/hysteria2/control；后两者各至多一条
-单端口映射，分别匹配 UDP/TCP；WG 允许多段 UDP 区间。两端区间等长、端口为 1～65535，host_address
-为规范无 zone、非 mapped、非 multicast 的本机 IP，可明确使用 wildcard 作为监听地址。TLS 校验名
+单端口映射，分别匹配 UDP/TCP；WG 允许多段 UDP 区间。端口为 1～65535，公网和本机区间等长，按相同偏移逐口对应。
+同协议和本机地址的接收区间不能重叠，WG 的本机 UDP 区间还须互不重叠。`host_address` 为规范无 zone、非 mapped、非 multicast 的本机 IP，可明确使用 wildcard 作为监听地址。TLS 校验名
 当且仅当对应映射存在；website 仅可在 control 映射存在时为 true。字段、排序与拒绝规则由同一 schema 3
 codec 规范往返；不包含私钥、口令或文件引用。
 缺席字段的已认证 Invite 原字节、签名与内容 ID 保持。安装交付、CSR、公开证书和回读没有新的业务权威。
@@ -1503,7 +1571,7 @@ LKG，不因先握手成功取消尚可完成业务的入口。报告只预留�
 这些调度与诊断修订不改变任何已签帧、事实、View、Report 字段或现网原件。
 
 DeviceView envelope 字段为 `schema=3,network_id,genesis_digest,issuer_control_id,issuer_key_id,control_proof,`
-`fact_frontier,view,view_digest,signature`；以 `loom-device-view-v3\0` 对除自身签名外的全部字段签名。
+`fact_frontier,range_frontier,range_proof,view,view_digest,signature`；以 `loom-device-view-v3\0` 对除自身签名外的全部字段签名。
 fact_frontier 按验证键 ID 排序，每项为 `key_id,sequence,tip_material_id`；0 使用固定空链值，
 其他项须为签发者已经验证的连续前缀，不能以报告自称的进度生成。已见非零键不能从新前沿省略。
 
@@ -1527,7 +1595,7 @@ control_proof、Invite 和 View 均不得因此泄漏设备授权的 RuntimeKey 
 原义验签，不得在同一认证前沿改写成薄 View。职责包含普通设备授权与成员表的有效投影；
 control 只能来自已验证成员表。
 
-access 依据唯一当前互联网 Policy 与独立 LAN 选择派生候选。共享 transport 和稳定授权谓词
+access 依据各个启用 Service 的所选 Policy 与独立 LAN 选择派生候选。共享 transport 和稳定授权谓词
 在本机编译，实际选择由完整 CAS 快照提交：`policy_id,now,targets,choices,revision`；
 `choices` 的键为候选摘要，值为 `entry_node_id,first_resource_id,final_exit`。原生 selector 重新
 计算候选身份、校验当前 Policy、入口资源、出口资格及目标边界；性能更新只影响新连接。
@@ -1733,13 +1801,9 @@ DeviceReport 字段为 `schema=3,network_id,device_id,report_sequence:U64,view_d
 创建 LAN Service，且只能选择其中 lan=true 的项；access 的集合仅用于地址冲突检测。
 读回失败不能用空集合冒充成功，不能由接口名称或设备职责推断 lan=true。
 同一原件、序列和数据库持久化/同步规则适用，不新增 LAN 报告文件或冲突 store。
-实际选择与保存意图必须分别报告，不能从其中一个制造另一个。互联网当前意图只包含一条
-Policy，由其确定 Service，实际新连接仍须保持该 Policy 和最终出口约束。现存报告的
-`selections:[{service_id,policy_id,candidate_id}]` 及 `policy_choices:[{service_id,policy_id?}]`
-按原义验签和保全，不能用它们要求新的客户端按服务分别选择。当前意图使用上文规定的
-`policy_id` 与独立 `lan_policy_ids`，实际已确认选择仍由 selections 采样，不能从保存意图
-制造执行结果。历史 policy_choices／preference 不再用于新报告签发，不重解释或重签旧原件；
-报告不授予权限，不增加报告 store。
+按 Service 报告已保存的 Policy、启用状态、实际应用的选择、实测最终出口及对应配置摘要。
+实际新连接保持选用的 Policy 与最终出口约束。旧报告仅按原义验签与保全，报告从运行状态和
+保存意图单向投影，权限来自认证配置。
 
 runtime 为 `state,applied_view_digest,error_code`，另可有 `permission_view_digest`；state 仅 `running/error/stopped/unknown`，
 无故障时 error_code 为空字符串，不能承载含秘密的错误正文。运行摘要必须来自实际加载结果，失败时不能将
@@ -1971,10 +2035,37 @@ domain、签名 wire、persistent 仍是原 Report 与 Observation，规范 sche
 诊断历史过期不能删除最高已接受序列对应的签名报告；最新索引从这些原始值重建，不按接收时间排序。
 #### 报告原件的事务持久化
 
-目标是持续接受真实运行报告，保留原件、高水位及全部分叉，并让成员补齐与进程重启继续成立。
+目标是持续接受真实运行报告，在上述容量范围内保留原件并保持高水位及当前分叉，让成员补齐与进程重启继续成立。
 原实现把所有原件合为一个规范 JSON 文件；即使消除重复编码、验签和解析树，集合仍会触及
-单个输入的 64 MiB 上限而永久拒绝新报告。增大常数、删历史、缩短报告或降低采样频率都不解决
-这个存储与生命周期不一致的问题。最小变化只替换原件集合的物理容器，不改变业务对象或协议。
+单个输入的 64 MiB 上限而永久拒绝新报告。数据库替换该聚合集合容器，单个 DeviceReport 的
+规范字节及签名不变；集合另按下述用户明确要求限制容量。
+
+用户现已明确要求每个 control 的报告库最多 **5,000,000,000 字节**，溢出删除旧报告；这替换此前
+无限保留报告历史的目标，不能用保全旧历史阻止清理。上限覆盖原件、接收时间、全部派生索引及
+数据库空闲页的物理文件。身份、密钥、设备报告序列、认证 high_water/floor 与不可回退 latch 不变。
+
+`ReportStore` 在同一数据库的 `retention` bucket 保存每个网络/设备已清理的完整序列区间上界；
+键为原 owner 前缀，值为 8 字节大端 uint64，非零且为 16 的倍数，必须低于该设备最高报告叶的起点。
+这是本机容量删除进度，不是控制事实、授权、另一个原件 store 或可丢弃索引；重建派生索引不能删除它。
+清理只推进设备最早的完整 16 序列叶，保留每台设备最高叶的全部原字节与分叉。不同设备之间以叶中
+最早原接收时间排序，缺接收时间时使用原报告时间，再按网络/设备/叶起点稳定排序。没有全网报告排序。
+删除原件、接收标注、所有相关定位并推进本机删除边界在同一事务完成；重复测量的定位须转向仍保留的
+原件，没有剩余原件才删除。缺历史的图表留空，不拼接不连续的计数，不把删除历史当成健康或撤权。
+
+规范 schema 3 的成员 `report-ranges` 可带非空、按设备排序的 `pruned` 数组，元素为
+`{device_id,through}`；缺省表示尚未清理。它只说明该成员不再提供哪些旧序列。两端本次求差跳过双方
+删除边界以下的叶；对方的边界不能授权删除本机原件。迟到的成员历史仍验签，已被本机清理的前缀不再
+落盘；设备直接提交的低序列继续拒绝。当前最高报告及其分叉不因容量清理回退或重新选出赢家。
+
+运行时由数据库自身限制物理文件增长，在约四十亿字节有效页附近有界回收旧叶并复用空间；无法容纳
+必须保留的数据或合法新写入时失败，不越过硬上限、不确认未落盘的新报告。现有超限库通过正式
+`control prune-reports` 停服维护：持有原管理与报告锁，按原件键及同事务定位统计每个序列叶的原件、接收标注和索引字节，
+预留页与树开销后选择需删除的最早前缀。只读源库按物理页序读取，避免小内存节点反复读取碎片化树；
+保留的原字节和定位通过受保护、可删除的有界排序缓冲，按键序及有界事务复制到临时库。
+排序文件逐件核对摘要，筛选源与副本按相同桶路径及键序核对摘要，再推进删除边界、修复共享测量定位、
+清理无引用布局和重建序列树；排序文件没有权威或恢复职责，退出时删除。
+最高原件验签、结构检查及耐久回读通过后原子替换。不复制身份或重置认证进度，不生成新的旧库备份。
+中断不改变源库；未完成压紧不得启动超限库，同一维护入口可继续，不恢复旧运行 fallback。
 
 唯一权威值仍是规范 schema 3 DeviceReport。`observations.db` 的 `reports` bucket 保存原件。
 键为 `network_id || NUL || device_id || NUL || uint64_big_endian(report_sequence) || SHA256(C(DeviceReport))`，
@@ -2021,8 +2112,8 @@ SHA256 摘要，普通 ID 仍须满足原 128 字节边界且不能另编码同�
 短读事务同时复制采样行及所需布局，退出后完整重构原投影再运行原算法；事务内与当次查询内可有界复用
 相同不可变布局，不新增跨请求缓存。缺布局、摘要不符、非规范布局或行、重构字段非法均使当次查询失败。
 布局变化本身不能切断区间：仅 Link/spec 改变时设备总量仍按原规则连接，Link 范围则仍核对区间两端绑定。
-共享布局损坏可能影响多行，不能以当前配置或其他布局补齐。原件未被删除，布局随整体重建清理，
-不增加引用计数、后台清理或报告保留策略。
+共享布局损坏可能影响多行，不能以当前配置或其他布局补齐。布局仅在仍有保留的原件行引用时存在；容量清理同事务删除无引用布局，整体重建仍可重建。
+不增加引用计数或第二套报告保留策略。
 WG 子 bucket 的写入与重建使用固定 0.9 页填充率；不改变原件 bucket、时间索引、序列语义或统计算法。
 历史定位按选中序列的稳定顺序查找，避免无序集合引入随机寻址；仍保留最高位置及全部相关分叉。
 旧 JSON 或逐行重复静态字段的派生行不进入当前读取，不保留双解码路径。已有非空旧布局须明确拒绝启动，
@@ -2406,6 +2497,13 @@ domain、wire、persistent 与 UI 不变；只有 runtime 的可删除在途通�
 读取入口复用本 generation 的带秘密认证回环 API 和既有 namespace dialer。计数只从已启动的用户态 WG 对象读取，API 不导出 UAPI 配置或私钥。RX 是原生实现接受的 WG 报文计数，TX 是原生发送成功的 WG 报文计数；包含实现计入的握手、保活、加密封装，不包含外层 IP/UDP 头，不是应用独占字节。每端独立测量，TX 不等于对端已收到。读取失败、没有 WG、实例关闭或执行未应用时省略整个可选值；不伪造零。实际已读回的零保持零。两项原子计数是短时间顺序读取，不宣称全网同时快照。
 
 领域值、规范 wire 与持久原件均为原 DeviceReport 的同一个可选字段；unsigned 签名负载包含它，缺席仍保持既有 schema 3 原字节和签名。字段形式不变，允许已观测子集的消费者须先于该生产者激活；不改号、不改旧报告、不做双写。运行时从本 generation 当前已确认的权限映射真实统计公钥与 Link，计数不代替完整资源应用或路径可达证明；接收端逐项验证现行报告的绑定。历史只用原件签名与当前查询授权，不调用不相关的组件发布解析。UI 与聚合是单向派生，删除缓存后可重建。
+
+设备采样和控制端验收从已认证 View 复用共享 WG 端点的 peer 投影。发送端取当前可认证的 WG 接收资源，
+接收端取已有权限推导的入站 peer，合并后按公钥排序；涉及该设备的有向 WG Link 按原 LinkID 和规范摘要
+附到对应 peer。此计算与选择具体 Service 路径、下载范围清单正文及生成完整运行配置独立。
+链路历史从当前有向 WG Link 取得正反两端的设备签名公钥，分别以对端 WG 公钥和相同 Link 规范查询
+共享端点原报告。撤权或无对应 WG Link 时拒绝查询；仍获授权、尚无可比较样本时返回成功的空增量。
+重新取得有效样本后自然恢复，无需重写历史或重置报告序列。
 
 聚合输入是同一持久设备当前公钥下、无同序列分叉的有效原报告，按报告序列回读相邻样本，序列缺口切断区间。相同 interface、epoch、network_generation，时间严格增加且不超过三分钟时，只对两份报告共同出现的 peer 逐项计算非下降增量；Link 查询另要求其公钥和两端 spec_digest 绑定均匹配。新增、缺失或计数回退的 peer 不补零，也不抹掉其他可比项；无可比项保持未知，不能跨中间缺席强接旧样本。同一采样重投去重，矛盾同时间样本和时钟倒退切断区间。失败、重建、撤权、未知范围不续期。完整落入查询窗口/UTC 小时的区间才能计入，不假设跨界区间内均匀流量；页面明确显示已观测 WG 部分及可比时间覆盖，该时间不代表全部 peer 覆盖。最近五分钟用 8×有效 TX 增量/有效秒数得到已观测传输速率，当前速率只使用本库最高唯一序列所报告的同实例与网络代；该最新报告缺样、分叉、已停止或最后样本超过三分钟时当前速率未知，Link 当前速率还要求该最新报告仍含对应 peer 和现行 Link 绑定，历史仍保留。未来报告不入历史；当前计数还须满足原报告时间五秒的采样容差，时钟矛盾不制造当前速率。
 
@@ -2820,15 +2918,16 @@ DeviceView、客户端运行时和 Web 都是从已验证事实的单向投影�
 
 ### 设备服务授权修订的切换边界
 
-Service、当前 Policy 及网址限制遵循[当前业务基线](control-model.md#服务与策略的当前业务基线)。
-DeviceAuthorization/Invite 的 PolicyIDs 是可选集合，当前互联网只选择一条 Policy；Service 由它
-唯一确定。旧 `schema,services:[{service_id,policy_id?}]` 偏好不能再作为必须保留的目标结构。
+Service、逐 Service 选择及范围适用性遵循[当前业务基线](control-model.md#服务与策略的当前业务基线)。
+DeviceAuthorization 和 Invite 的 PolicyIDs 仍为可选集合。运行只消费认证的当前范围及该设备
+已启用的合法选择。
 
 仍在同一 schema 3 内修订规范字段；原签名策略、Service、View 和本机偏好按原义保全。
-显式一次性前向替换须保留身份密钥、high_water/floor、报告序列及 latch。不能按旧列表顺序
-擅自挑选新当前 Policy，也不能合并多条规则或扩大权限；无法证明等价时须让用户明确选择。
-原始执行段只作为受保护历史验签证据，不进入当前运行解码；新事实必须推进真实认证前沿，
-同前沿不同 View 摘要仍拒绝。字段和迁移路径未完成前停止相关写入，不以旧 decoder fallback 绕过。
+显式一次性前向替换须保留身份密钥、high_water/floor、报告序列及 latch。设备已选固定 Policy
+按等价映射保留在原 Service 和新兜底；另一范围留待设备启用。旧 Auto 要求设备明确选择或留空。
+可复用的固定策略须保全实际出口、入口、中继与本地设备条件；报告和最近出口仅供观测。
+历史原件供验签和因果验证使用。配置须推进真实认证前沿，同前沿不同摘要仍拒绝。
+新运行只接受当前范围形状。迁移路径未验收前保持生产范围写入关闭。
 
 Policy 的 action 签名字段保持历史原义，新写入只能为 allow；历史 deny 不重解释为允许，
 不进入可选运行集合。历史事实的验签和因果引用不能因业务设计更新而丢弃。

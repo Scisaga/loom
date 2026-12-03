@@ -9,14 +9,19 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,6 +30,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -34,6 +40,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -43,10 +50,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -54,7 +61,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -62,9 +68,13 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
@@ -74,6 +84,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.scisaga.loom.enrollment.EnrollmentManager
 import io.github.scisaga.loom.enrollment.EnrollmentPhase
 import io.github.scisaga.loom.enrollment.EnrollmentStatus
+import io.github.scisaga.loom.enrollment.readInvitationFile
 import io.github.scisaga.libbox.Libbox
 import io.github.scisaga.loom.profiles.ConnectionProfile
 import io.github.scisaga.loom.profiles.ProfileCatalog
@@ -91,19 +102,18 @@ import io.github.scisaga.loom.vpn.VpnStatus
 import org.json.JSONObject
 import io.github.scisaga.loomcore.Loomcore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.Duration
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 
-internal val LoomGreen = Color(0xFF239B68)
-internal val Ink = Color(0xFF17211B)
-internal val Muted = Color(0xFF647269)
-internal val Paper = Color(0xFFF0F4F1)
-internal val CardTint = Color(0xFFF7FBF8)
+internal val LoomButtonShape = RoundedCornerShape(12.dp)
 
 internal enum class HomeTab(val label: String) {
     CONNECTION("连接"),
@@ -116,22 +126,27 @@ class MainActivity : ComponentActivity() {
     private val enrollment by lazy { EnrollmentManager.get(this) }
     private var notificationsAllowed by mutableStateOf(true)
     private var pendingConnectProfileId = ""
-    private var pendingImportProfileId = ""
+    private var pendingImportProfileId: String? = null
     private var profileError by mutableStateOf<String?>(null)
+    private var selectedTab by mutableStateOf(HomeTab.CONNECTION)
 
     private val vpnPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         val profileId = pendingConnectProfileId
         pendingConnectProfileId = ""
+        if (profileId.isEmpty()) return@registerForActivityResult
         if (it.resultCode == RESULT_OK) {
             if (catalog.contains(profileId)) connect(profileId) else profileError = "原连接配置已不存在"
         } else {
-            VpnRuntime.update(
-                VpnStatus(
+            val detail = "未获得 Android VPN 权限，请在系统确认页允许 Loom 建立 VPN"
+            if (VpnRuntime.status.value.activeProfileId.isNotEmpty()) {
+                profileError = detail
+            } else {
+                VpnRuntime.transform { current -> current.copy(
                     phase = ConnectionPhase.ERROR,
-                    detail = "未获得 Android VPN 权限；请在系统确认页允许 Loom 建立 VPN",
+                    detail = detail,
                     requestedProfileId = profileId,
-                ),
-            )
+                ) }
+            }
         }
     }
 
@@ -140,28 +155,48 @@ class MainActivity : ComponentActivity() {
     }
 
     private val inviteFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        val profileId = pendingImportProfileId
-        pendingImportProfileId = ""
+        val profileId = pendingImportProfileId ?: return@registerForActivityResult
+        pendingImportProfileId = null
         if (uri == null) return@registerForActivityResult
-        if (!catalog.contains(profileId)) {
+        if (profileId.isNotEmpty() && !catalog.contains(profileId)) {
             profileError = "原导入配置已不存在"
             return@registerForActivityResult
         }
-        lifecycleScope.launch(Dispatchers.IO) {
-            runCatching {
-                val body = contentResolver.openInputStream(uri)?.use { stream ->
-                    readBounded(stream, 8 * 1024 * 1024)
-                } ?: error("无法读取加入文件")
-                require(body.isNotEmpty() && body.size <= 8 * 1024 * 1024) { "配置文件大小无效" }
-                enrollment.importFile(profileId, body)
-            }.onFailure { enrollment.reportImportError(profileId, it) }
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val limit = if (profileId.isEmpty()) MAX_INVITE_BYTES else MAX_IMPORT_BYTES
+                    val body = contentResolver.openInputStream(uri)?.use { readBounded(it, limit) }
+                        ?: error("无法读取加入文件")
+                    require(body.isNotEmpty()) { "配置文件大小无效" }
+                    if (profileId.isEmpty()) {
+                        try {
+                            enrollment.addInvite(readInvitationFile(body))
+                        } finally {
+                            body.fill(0)
+                        }
+                    } else {
+                        enrollment.importFile(profileId, body)
+                    }
+                }
+                if (profileId.isEmpty()) selectedTab = HomeTab.CONFIGURATION
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (profileId.isEmpty()) {
+                    profileError = error.message ?: "无法添加配置"
+                } else {
+                    withContext(Dispatchers.IO) { enrollment.reportImportError(profileId, error) }
+                }
+            }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingConnectProfileId = savedInstanceState?.getString(STATE_PENDING_CONNECT).orEmpty()
-        pendingImportProfileId = savedInstanceState?.getString(STATE_PENDING_IMPORT).orEmpty()
+        pendingImportProfileId = savedInstanceState?.getString(STATE_PENDING_IMPORT)
+        selectedTab = HomeTab.entries.firstOrNull { it.name == savedInstanceState?.getString(STATE_TAB) } ?: HomeTab.CONNECTION
         notificationsAllowed = notificationPermissionGranted()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !notificationsAllowed
@@ -170,27 +205,36 @@ class MainActivity : ComponentActivity() {
         }
         catalog.state.value.viewedProfileId.takeIf(String::isNotEmpty)?.let(enrollment::initialize)
         setContent {
-            LoomHomeRoute(
-                catalog = catalog,
-                enrollment = enrollment,
-                onConnect = ::requestConnection,
-                onDisconnect = ::disconnect,
-                onImportFile = {
-                    pendingImportProfileId = it
-                    inviteFile.launch(arrayOf("*/*"))
-                },
-                onDeleteProfile = ::deleteProfile,
-                notificationsAllowed = notificationsAllowed,
-                onOpenNotificationSettings = ::openNotificationSettings,
-                profileError = profileError,
-                onDismissProfileError = { profileError = null },
-            )
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                LoomHomeRoute(
+                    catalog = catalog,
+                    enrollment = enrollment,
+                    wideWindow = maxWidth >= 1044.dp,
+                    selectedTab = selectedTab,
+                    onTabSelected = { selectedTab = it },
+                    onConnect = ::requestConnection,
+                    onDisconnect = ::disconnect,
+                    onAddInvite = ::addScannedProfile,
+                    onImportFile = {
+                        if (pendingImportProfileId == null) {
+                            pendingImportProfileId = it
+                            inviteFile.launch(arrayOf("*/*"))
+                        }
+                    },
+                    onDeleteProfile = ::deleteProfile,
+                    notificationsAllowed = notificationsAllowed,
+                    onOpenNotificationSettings = ::openNotificationSettings,
+                    profileError = profileError,
+                    onDismissProfileError = { profileError = null },
+                )
+            }
         }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString(STATE_PENDING_CONNECT, pendingConnectProfileId)
         outState.putString(STATE_PENDING_IMPORT, pendingImportProfileId)
+        outState.putString(STATE_TAB, selectedTab.name)
         super.onSaveInstanceState(outState)
     }
 
@@ -206,10 +250,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestConnection(profileId: String) {
-        check(catalog.contains(profileId)) { "连接配置不存在" }
-        pendingConnectProfileId = profileId
+        if (!catalog.contains(profileId)) return
         val permission = VpnService.prepare(this)
-        if (permission != null) vpnPermission.launch(permission) else connect(profileId)
+        if (permission != null) {
+            if (pendingConnectProfileId.isNotEmpty()) return
+            pendingConnectProfileId = profileId
+            vpnPermission.launch(permission)
+        } else {
+            connect(profileId)
+        }
     }
 
     private fun connect(profileId: String) {
@@ -221,11 +270,29 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun disconnect() {
+    private fun disconnect(profileId: String) {
+        val status = VpnRuntime.status.value
+        if (profileId != status.requestedProfileId.ifBlank { status.activeProfileId } ||
+            status.phase !in setOf(ConnectionPhase.STARTING, ConnectionPhase.CONNECTED)) return
         ContextCompat.startForegroundService(
             this,
-            Intent(this, LoomVpnService::class.java).setAction(LoomVpnService.ACTION_DISCONNECT),
+            Intent(this, LoomVpnService::class.java)
+                .setAction(LoomVpnService.ACTION_DISCONNECT)
+                .putExtra(LoomVpnService.EXTRA_PROFILE_ID, profileId),
         )
+    }
+
+    private fun addScannedProfile(raw: String) {
+        lifecycleScope.launch {
+            try {
+                enrollment.addInvite(raw)
+                selectedTab = HomeTab.CONFIGURATION
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                profileError = error.message ?: "无法添加配置"
+            }
+        }
     }
 
     private fun deleteProfile(profileId: String) {
@@ -279,8 +346,10 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val MAX_INVITE_BYTES = 16 * 1024
+        private const val MAX_IMPORT_BYTES = 32 * 1024 * 1024
         private const val STATE_PENDING_CONNECT = "pending-connect-profile-id"
         private const val STATE_PENDING_IMPORT = "pending-import-profile-id"
+        private const val STATE_TAB = "home-tab"
     }
 }
 
@@ -288,8 +357,12 @@ class MainActivity : ComponentActivity() {
 private fun LoomHomeRoute(
     catalog: ProfileCatalog,
     enrollment: EnrollmentManager,
+    wideWindow: Boolean,
+    selectedTab: HomeTab,
+    onTabSelected: (HomeTab) -> Unit,
     onConnect: (String) -> Unit,
-    onDisconnect: () -> Unit,
+    onDisconnect: (String) -> Unit,
+    onAddInvite: (String) -> Unit,
     onImportFile: (String) -> Unit,
     onDeleteProfile: (String) -> Unit,
     notificationsAllowed: Boolean,
@@ -311,25 +384,37 @@ private fun LoomHomeRoute(
     val viewedRouteStatus = remember(viewedProfileId) {
         viewedProfileId.takeIf(String::isNotEmpty)?.let(routeManager::status)
     }
-    val route = viewedRouteStatus?.collectAsStateWithLifecycle()?.value ?: RouteStatus()
+    val route = viewedRouteStatus?.let {
+        it.updates.collectAsStateWithLifecycle(initialValue = remember(it) { it.value }).value
+    } ?: RouteStatus()
     val activeRouteId = status.activeProfileId.takeIf(catalog::contains).orEmpty().ifBlank { viewedProfileId }
     val activeRouteStatus = remember(activeRouteId) {
         activeRouteId.takeIf(String::isNotEmpty)?.let(routeManager::status)
     }
-    val activeRoute = activeRouteStatus?.collectAsStateWithLifecycle()?.value ?: RouteStatus()
+    val activeRoute = if (activeRouteId == viewedProfileId) route else activeRouteStatus?.let {
+        it.updates.collectAsStateWithLifecycle(initialValue = remember(it) { it.value }).value
+    } ?: RouteStatus()
     val activeEnrollmentStatus = remember(activeRouteId) {
         activeRouteId.takeIf(String::isNotEmpty)?.let(enrollment::status)
     }
     val activeJoin = activeEnrollmentStatus?.collectAsStateWithLifecycle()?.value ?: EnrollmentStatus()
-    var diagnostics by remember { mutableStateOf("正在检查…") }
-    var scanning by remember { mutableStateOf(false) }
+    val diagnosticsOwner = status.activeProfileId.takeIf {
+        status.phase == ConnectionPhase.CONNECTED && it == activeRouteId
+    }.orEmpty()
+    var diagnostics by remember(selectedTab, diagnosticsOwner, status.viewDigest) { mutableStateOf(DiagnosticsUiState()) }
+    var scanProfileId by remember { mutableStateOf<String?>(null) }
     var profileSheet by remember { mutableStateOf(false) }
-    var addingProfile by remember { mutableStateOf(false) }
-    var addName by remember { mutableStateOf(suggestedProfileName(profiles.profiles)) }
     var renaming by remember { mutableStateOf<ConnectionProfile?>(null) }
     var renameText by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf<ConnectionProfile?>(null) }
-    var selectedTab by rememberSaveable { mutableStateOf(HomeTab.CONNECTION) }
+    var connectableProfiles by remember { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(wideWindow, selectedTab, profiles, join.viewDigest, activeJoin.viewDigest, status.activeProfileId) {
+        if (wideWindow && selectedTab == HomeTab.CONNECTION) {
+            connectableProfiles = withContext(Dispatchers.IO) {
+                profiles.profiles.map(ConnectionProfile::id).filter(enrollment::hasCertifiedConfiguration).toSet()
+            }
+        }
+    }
     var evidenceTime by remember { mutableStateOf(Instant.now()) }
     LaunchedEffect(activeRoute.businessEvidence, route.businessEvidence, selectedTab) {
         val rows = activeRoute.businessEvidence + route.businessEvidence
@@ -342,27 +427,24 @@ private fun LoomHomeRoute(
         }
     }
     LaunchedEffect(viewedProfileId) {
-        scanning = false
         if (viewedProfileId.isNotEmpty()) enrollment.initialize(viewedProfileId) else profileSheet = false
     }
-    LaunchedEffect(selectedTab, viewedProfileId) {
+    LaunchedEffect(wideWindow, profiles.profiles.size) {
+        if (wideWindow || profiles.profiles.size < 2) profileSheet = false
+    }
+    LaunchedEffect(selectedTab, diagnosticsOwner, status.viewDigest) {
+        if (selectedTab != HomeTab.DIAGNOSTICS) return@LaunchedEffect
         diagnostics = withContext(Dispatchers.IO) {
-            runCatching {
-                val versions = "libbox ${Libbox.version()} · core ${Loomcore.version()}"
-                if (selectedTab != HomeTab.DIAGNOSTICS) versions else {
-                    val usage = JSONObject(RouteManager.get(context).measurementUsage(viewedProfileId).decodeToString())
-                    val flights = usage.getJSONObject("host").getJSONObject("flights")
-                    val native = usage.optJSONObject("native")?.getJSONObject("dials")
-                    val host = usage.getJSONObject("host")
-                    val nativeText = native?.keys()?.asSequence()?.toList()?.sorted()?.joinToString("；") { kind ->
-                        val counts = native.getJSONObject(kind)
-                        "$kind：开始 ${counts.getLong("started")}，成功 ${counts.getLong("succeeded")}，失败 ${counts.getLong("failed")}，取消 ${counts.getLong("canceled")}，超时 ${counts.getLong("deadline")}，在途 ${counts.getLong("in_flight")}"
-                    } ?: "未知"
-                    versions + "\n本进程测量：开始 ${flights.getLong("started")}，成功 ${flights.getLong("succeeded")}，失败 ${flights.getLong("failed")}，取消 ${flights.getLong("canceled")}，超时 ${flights.getLong("deadline")}，执行推迟 ${flights.getLong("deferred")}，在途 ${flights.getLong("in_flight")}" +
-                        "\n共享 ${host.getLong("shared")}，预算推迟 ${host.getLong("admission_deferred")}，消费者取消 ${host.getLong("consumer_canceled")}，缓存复用检查 ${host.getLong("cache_reused")}" +
-                        "\n原生拨号（与测量不相加）：$nativeText"
-                }
-            }.getOrElse { "自检失败：${it.message}" }
+            val versions = runCatching { "libbox ${Libbox.version()} · core ${Loomcore.version()}" }
+                .getOrDefault("组件版本未知")
+            try {
+                val usage = JSONObject(routeManager.measurementUsage(diagnosticsOwner).decodeToString())
+                DiagnosticsUiState(versions, projectDiagnosticMeasurements(usage))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                DiagnosticsUiState(components = versions, measurementError = "无法读取测量统计")
+            }
         }
     }
     LoomTheme {
@@ -377,33 +459,34 @@ private fun LoomHomeRoute(
                 diagnostics = diagnostics,
                 selectedTab = selectedTab,
                 evidenceTime = evidenceTime,
-                scanning = scanning,
+                scanning = scanProfileId != null,
+                wideWindow = wideWindow,
+                connectableProfiles = connectableProfiles,
                 activePermissionRestorationWarning = status.activeProfileId.isNotBlank() && activeJoin.possiblePermissionRestoration,
             ),
             actions = HomeUiActions(
                 onTabSelected = {
-                    scanning = false
-                    selectedTab = it
+                    scanProfileId = null
+                    onTabSelected(it)
                 },
                 onChooseProfile = { profileSheet = true },
                 onConnect = onConnect,
                 onDisconnect = onDisconnect,
                 onViewProfile = catalog::view,
-                onAddProfile = {
-                    addName = suggestedProfileName(profiles.profiles)
-                    addingProfile = true
-                },
+                onAddProfile = { scanProfileId = "" },
                 onRenameProfile = {
                     renameText = it.name
                     renaming = it
                 },
                 onDeleteProfile = { deleting = it },
                 onScanned = {
-                    scanning = false
-                    if (catalog.contains(viewedProfileId)) enrollment.importInvite(viewedProfileId, it)
+                    val target = scanProfileId
+                    scanProfileId = null
+                    if (target == "") onAddInvite(it)
+                    else if (target != null && catalog.contains(target)) enrollment.importInvite(target, it)
                 },
-                onCancelScan = { scanning = false },
-                onStartScan = { if (viewedProfile != null) scanning = true },
+                onCancelScan = { scanProfileId = null },
+                onStartScan = { scanProfileId = viewedProfile?.id },
                 onImportFile = onImportFile,
                 onRetryEnrollment = enrollment::retry,
                 onRefreshEnrollment = enrollment::refreshConfiguration,
@@ -420,20 +503,6 @@ private fun LoomHomeRoute(
                 activeProfileId = status.activeProfileId,
                 onSelect = catalog::view,
                 onDismiss = { profileSheet = false },
-            )
-        }
-        if (addingProfile) {
-            ProfileNameDialog(
-                title = "添加配置",
-                value = addName,
-                valid = profileNameAvailable(addName, profiles.profiles),
-                onValueChange = { addName = it.take(64) },
-                onDismiss = { addingProfile = false },
-                onConfirm = {
-                    val created = catalog.create(addName)
-                    enrollment.initialize(created.id)
-                    addingProfile = false
-                },
             )
         }
         renaming?.let { profile ->
@@ -462,12 +531,12 @@ private fun LoomHomeRoute(
                 title = { Text("删除“${profile.name}”？") },
                 text = { Text("这会删除该配置在本机保存的身份、认证配置和连接偏好，不影响其他配置。") },
                 confirmButton = {
-                    TextButton(onClick = {
+                    TextButton(shape = LoomButtonShape, onClick = {
                         deleting = null
                         onDeleteProfile(profile.id)
                     }) { Text("删除") }
                 },
-                dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
+                dismissButton = { TextButton(onClick = { deleting = null }, shape = LoomButtonShape) { Text("取消") } },
             )
         }
         profileError?.let { error ->
@@ -475,41 +544,10 @@ private fun LoomHomeRoute(
                 onDismissRequest = onDismissProfileError,
                 title = { Text("配置操作失败") },
                 text = { Text(error) },
-                confirmButton = { TextButton(onClick = onDismissProfileError) { Text("确定") } },
+                confirmButton = { TextButton(onClick = onDismissProfileError, shape = LoomButtonShape) { Text("确定") } },
             )
         }
     }
-}
-
-@Composable
-internal fun LoomTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = LoomGreen,
-            onPrimary = Color.White,
-            background = Paper,
-            surface = Color.White,
-            surfaceTint = Color.Transparent,
-            surfaceVariant = CardTint,
-            surfaceContainerLowest = Color.White,
-            surfaceContainerLow = CardTint,
-            surfaceContainer = Color.White,
-            surfaceContainerHigh = Color.White,
-            surfaceContainerHighest = Paper,
-            primaryContainer = Color(0xFFEAF6F0),
-            onPrimaryContainer = Ink,
-            secondary = LoomGreen,
-            onSecondary = Color.White,
-            secondaryContainer = Color(0xFFEAF6F0),
-            onSecondaryContainer = Ink,
-            onBackground = Ink,
-            outline = Color(0xFFADBDB2),
-            outlineVariant = Color(0xFFDDE7E0),
-            onSurface = Ink,
-            onSurfaceVariant = Muted,
-        ),
-        content = content,
-    )
 }
 
 @Composable
@@ -533,8 +571,8 @@ private fun ProfileNameDialog(
                 modifier = Modifier.testTag("profile-name-input"),
             )
         },
-        confirmButton = { TextButton(enabled = valid, onClick = onConfirm) { Text("保存") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = { TextButton(enabled = valid, onClick = onConfirm, shape = LoomButtonShape) { Text("保存") } },
+        dismissButton = { TextButton(onClick = onDismiss, shape = LoomButtonShape) { Text("取消") } },
     )
 }
 
@@ -556,13 +594,13 @@ internal fun LoomHeader(profileName: String, status: VpnStatus) {
         Image(
             painter = painterResource(R.drawable.ic_loom),
             contentDescription = "Loom",
-            colorFilter = ColorFilter.tint(Ink),
+            colorFilter = ColorFilter.tint(colorResource(R.color.loom_brand_mark)),
             modifier = Modifier.size(32.dp).testTag("loom-mark"),
         )
         Column(Modifier.padding(start = 9.dp).offset(y = (-4).dp).weight(1f)) {
             Text(
                 if (profileName.isEmpty()) "LOOM" else "LOOM · $profileName",
-                color = Ink,
+                color = MaterialTheme.colorScheme.onSurface,
                 fontSize = 18.sp,
                 lineHeight = 20.sp,
                 fontWeight = FontWeight.Medium,
@@ -577,7 +615,7 @@ internal fun LoomHeader(profileName: String, status: VpnStatus) {
                     append(phaseText(status.phase))
                     if (status.deviceName.isNotBlank()) append(" · ${status.deviceName}")
                 },
-                color = Muted,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 9.sp,
                 lineHeight = 12.sp,
                 letterSpacing = 1.sp,
@@ -592,26 +630,28 @@ internal fun HomePage(
     subtitle: String,
     scrollState: ScrollState,
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 22.dp,
+    verticalSpacing: Dp = 16.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
         modifier = modifier
             .verticalScroll(scrollState)
-            .padding(horizontal = 22.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(horizontal = horizontalPadding, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(verticalSpacing),
     ) {
-        Text(title, color = Ink, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Text(subtitle, color = Muted, fontSize = 13.sp)
+        Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
         content()
     }
 }
 
 @Composable
-internal fun HomeTabBar(selected: HomeTab, onSelect: (HomeTab) -> Unit) {
+internal fun HomeTabBar(selected: HomeTab, onSelect: (HomeTab) -> Unit, modifier: Modifier = Modifier) {
     NavigationBar(
-        containerColor = Color.White,
+        containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
-        modifier = Modifier.testTag("home-tabs"),
+        modifier = modifier.testTag("home-tabs"),
     ) {
         HomeTab.entries.forEach { tab ->
             NavigationBarItem(
@@ -621,11 +661,11 @@ internal fun HomeTabBar(selected: HomeTab, onSelect: (HomeTab) -> Unit) {
                 label = { Text(tab.label) },
                 modifier = Modifier.testTag("tab-${tab.name.lowercase()}"),
                 colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = LoomGreen,
-                    selectedTextColor = LoomGreen,
-                    indicatorColor = Color(0xFFEAF6F0),
-                    unselectedIconColor = Muted,
-                    unselectedTextColor = Muted,
+                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedTextColor = MaterialTheme.colorScheme.secondary,
+                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 ),
             )
         }
@@ -634,7 +674,7 @@ internal fun HomeTabBar(selected: HomeTab, onSelect: (HomeTab) -> Unit) {
 
 @Composable
 private fun HomeTabIcon(tab: HomeTab, selected: Boolean) {
-    val color = if (selected) LoomGreen else Muted
+    val color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
     Canvas(Modifier.size(22.dp)) {
         val width = 1.8.dp.toPx()
         val line = Stroke(width = width, cap = StrokeCap.Round, join = StrokeJoin.Round)
@@ -697,91 +737,125 @@ internal fun ConnectionCard(
     activeProfile: ConnectionProfile?,
     requestedProfile: ConnectionProfile?,
     hasManagedProfile: Boolean,
+    canChoose: Boolean,
     onChoose: () -> Unit,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
-    val running = status.phase in setOf(ConnectionPhase.STARTING, ConnectionPhase.CONNECTED)
-    val viewedIsRuntime = status.activeProfileId == viewedProfile.id ||
-        (status.phase == ConnectionPhase.STARTING && status.requestedProfileId == viewedProfile.id)
+    val connected = status.phase == ConnectionPhase.CONNECTED && activeProfile != null
+    val pending = requestedProfile != null &&
+        (status.phase == ConnectionPhase.STARTING || connected && requestedProfile != activeProfile)
+    val cancelling = pending && requestedProfile == viewedProfile
+    val disconnecting = connected && !pending && activeProfile == viewedProfile
+    val colors = MaterialTheme.colorScheme
+    val runtimeName = when (status.phase) {
+        ConnectionPhase.CONNECTED -> activeProfile?.name
+        ConnectionPhase.STARTING, ConnectionPhase.STOPPING, ConnectionPhase.ERROR -> requestedProfile?.name ?: activeProfile?.name
+        else -> null
+    }
     Card(
-        colors = CardDefaults.cardColors(containerColor = CardTint),
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
         shape = RoundedCornerShape(20.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (canChoose) {
+                OutlinedButton(
+                    onClick = onChoose,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp).testTag("choose-profile"),
+                    shape = LoomButtonShape,
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (connected && activeProfile != viewedProfile) colors.primaryContainer else colors.surface,
+                    ),
+                    border = BorderStroke(1.dp, colors.outline),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("连接配置", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                            Text(viewedProfile.name, color = colors.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.testTag("connection-profile-name"))
+                        }
+                        Text("选择", color = colors.secondary, fontSize = 14.sp, modifier = Modifier.padding(start = 8.dp, end = 8.dp))
+                        Canvas(Modifier.size(12.dp)) {
+                            val stroke = 1.8.dp.toPx()
+                            drawLine(colors.secondary, Offset(0f, size.height * .35f), Offset(size.width / 2, size.height * .7f), stroke, StrokeCap.Round)
+                            drawLine(colors.secondary, Offset(size.width / 2, size.height * .7f), Offset(size.width, size.height * .35f), stroke, StrokeCap.Round)
+                        }
+                    }
+                }
+            }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(11.dp).background(phaseColor(status.phase), CircleShape))
+                if (connected) {
+                    LoomCheckMark(colors.onSurface, Modifier.size(10.dp))
+                } else {
+                    val indicator = when (status.phase) {
+                        ConnectionPhase.ERROR -> colors.error
+                        ConnectionPhase.STARTING, ConnectionPhase.STOPPING -> colors.tertiary
+                        else -> colors.onSurfaceVariant
+                    }
+                    Box(Modifier.size(10.dp).background(indicator, CircleShape))
+                }
+                val label = if (status.phase == ConnectionPhase.DISCONNECTED && !hasManagedProfile) "尚未加入网络" else phaseText(status.phase)
                 Text(
-                    phaseText(status.phase),
-                    modifier = Modifier.padding(start = 9.dp).weight(1f).testTag("connection-status"),
-                    color = Ink,
+                    listOfNotNull(label, runtimeName ?: viewedProfile.name.takeIf { !canChoose }).joinToString(" · "),
+                    modifier = Modifier.padding(start = 6.dp).weight(1f).testTag("connection-status"),
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Bold,
                     fontSize = 20.sp,
                 )
             }
-            Text(
-                when {
-                    status.phase == ConnectionPhase.CONNECTED && activeProfile != null ->
-                        "当前连接 · ${activeProfile.name}"
-                    status.phase == ConnectionPhase.STARTING && requestedProfile != null ->
-                        "正在连接 · ${requestedProfile.name}"
-                    status.phase == ConnectionPhase.ERROR && requestedProfile != null ->
-                        "连接失败 · ${requestedProfile.name}"
-                    hasManagedProfile -> "待连接 · ${viewedProfile.name}"
-                    else -> "${viewedProfile.name} · 尚未加入网络"
-                },
-                color = Muted,
-                fontSize = 13.sp,
-                modifier = Modifier.testTag("connection-profile-name"),
-            )
-            TextButton(onClick = onChoose, modifier = Modifier.testTag("choose-profile")) {
-                Text(if (running && !viewedIsRuntime) "已选择 ${viewedProfile.name}" else "选择配置")
-            }
-            if (status.detail.isNotBlank()) {
+            if (pending && connected) {
+                Text("正在切换到 ${requestedProfile?.name.orEmpty()}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+            } else if (status.detail.isNotBlank() && status.detail != phaseText(status.phase) &&
+                status.phase != ConnectionPhase.DISCONNECTED) {
                 Text(
                     status.detail,
-                    color = if (status.phase == ConnectionPhase.ERROR) Color(0xFFB33A3A) else Muted,
+                    color = if (status.phase == ConnectionPhase.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.sp,
                 )
             }
             if (status.alwaysOn) {
                 Text(
                     "Android 已开启“始终开启 VPN”，断开请在系统 VPN 设置中管理。",
-                    color = Muted,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.sp,
                     modifier = Modifier.testTag("always-on-guidance"),
                 )
             }
-            Button(
-                onClick = { if (running && viewedIsRuntime) onDisconnect() else onConnect() },
-                enabled = status.phase != ConnectionPhase.STOPPING &&
-                    !(status.alwaysOn && running && viewedIsRuntime) &&
-                    (hasManagedProfile || (running && viewedIsRuntime)),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("connection-toggle"),
-                colors = ButtonDefaults.buttonColors(containerColor = LoomGreen),
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Text(
-                    when {
-                        status.alwaysOn && running && viewedIsRuntime -> "由系统保持连接"
-                        running && viewedIsRuntime -> "断开"
-                        running -> "切换到 ${viewedProfile.name}"
+            val actionModifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("connection-toggle")
+            if (cancelling || disconnecting) {
+                OutlinedButton(
+                    onClick = onDisconnect,
+                    enabled = !status.alwaysOn,
+                    modifier = actionModifier,
+                    shape = LoomButtonShape,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.onSurface),
+                    border = BorderStroke(1.dp, if (status.alwaysOn) colors.outlineVariant else colors.outline),
+                ) {
+                    Text(when {
+                        status.alwaysOn -> "由系统保持连接"
+                        cancelling -> "取消连接"
+                        else -> "断开"
+                    })
+                }
+            } else {
+                Button(
+                    onClick = onConnect,
+                    enabled = status.phase != ConnectionPhase.STOPPING && !pending && hasManagedProfile,
+                    modifier = actionModifier,
+                    shape = LoomButtonShape,
+                ) {
+                    Text(when {
+                        pending -> "正在连接"
+                        connected && hasManagedProfile -> "切换到 ${viewedProfile.name}"
                         hasManagedProfile -> "连接 ${viewedProfile.name}"
                         else -> "请先加入网络"
-                    },
-                )
+                    })
+                }
             }
         }
     }
-}
-
-private fun suggestedProfileName(profiles: List<ConnectionProfile>): String {
-    val names = profiles.map(ConnectionProfile::name).toSet()
-    ('A'..'Z').firstOrNull { "Loom $it" !in names }?.let { return "Loom $it" }
-    var number = profiles.size + 1
-    while ("Loom $number" in names) number++
-    return "Loom $number"
 }
 
 @Composable
@@ -792,7 +866,7 @@ internal fun JoinedDeviceCard(
     onImportFile: () -> Unit,
 ) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth().testTag("enrollment-card"),
     ) {
@@ -803,10 +877,10 @@ internal fun JoinedDeviceCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("连接配置", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("连接配置", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Text(
                         profile.name,
-                        color = Ink,
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.testTag("profile-name"),
@@ -816,17 +890,18 @@ internal fun JoinedDeviceCard(
                             if (status.deviceName.isNotBlank()) append("设备 ${status.deviceName} · ")
                             append("认证配置已保存")
                         },
-                        color = Muted,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 12.sp,
                     )
                 }
-                TextButton(onClick = onRefresh, modifier = Modifier.testTag("refresh-config")) {
+                TextButton(onClick = onRefresh, modifier = Modifier.testTag("refresh-config"), shape = LoomButtonShape) {
                     Text("检查更新")
                 }
             }
             OutlinedButton(
                 onClick = onImportFile,
                 modifier = Modifier.fillMaxWidth().testTag("import-certified-config"),
+                shape = LoomButtonShape,
             ) {
                 Text("导入签名配置")
             }
@@ -835,104 +910,185 @@ internal fun JoinedDeviceCard(
 }
 
 @Composable
-internal fun CurrentPathCard(paths: List<RoutePathStatus>, running: Boolean, profileName: String, businessEvidence: List<RouteBusinessStatus> = emptyList(), evidenceTime: Instant = Instant.EPOCH) {
-    var showingDetails by rememberSaveable(profileName, running) { mutableStateOf(true) }
-    var selectedDetail by rememberSaveable(profileName, running) { mutableStateOf(0) }
-    LaunchedEffect(paths.size) {
-        if (selectedDetail > paths.lastIndex) selectedDetail = 0
+internal fun CurrentPathCard(
+    route: RouteStatus,
+    running: Boolean,
+    profileId: String,
+    profileName: String,
+    evidenceTime: Instant = Instant.EPOCH,
+    modifier: Modifier = Modifier,
+) {
+    var showingDetails by rememberSaveable(profileId) { mutableStateOf(true) }
+    val paths = if (running) route.currentPaths.associateBy(RoutePathStatus::service) else emptyMap()
+    val serviceScopes = if (running) {
+        (paths.keys + route.scopesWithoutPath).sortedWith(compareBy<String>({ it.substringAfter(':') }, { it }))
+    } else {
+        emptyList()
     }
-    val summaries = remember(paths, running) { if (running) summarizeRoutePaths(paths) else emptyList() }
+    val showEvidence = running || route.businessEvidence.isNotEmpty()
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth().testTag("route-summary-card"),
+        modifier = modifier.fillMaxWidth().testTag("route-summary-card"),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("当前路径", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Surface(
-                    color = if (running) Color(0xFFEAF6F0) else Color(0xFFF0F2F1),
-                    shape = RoundedCornerShape(20.dp),
-                ) {
-                    Text(
-                        if (running) "当前连接" else "未连接",
-                        color = if (running) LoomGreen else Muted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
-                }
-            }
-            if (running && profileName.isNotBlank()) {
-                Text(profileName, color = Muted, fontSize = 12.sp, modifier = Modifier.testTag("path-profile-name"))
-            }
-            if (businessEvidence.isNotEmpty() || running) BusinessEvidenceRows(businessEvidence, running, evidenceTime)
-            if (summaries.isEmpty()) {
-                Text(
-                    if (running) "当前没有已选业务路径" else "连接后显示各服务的实际路径",
-                    color = Muted,
-                    fontSize = 13.sp,
-                )
-            } else {
-                if (!showingDetails) {
-                    summaries.take(2).forEachIndexed { index, summary ->
-                        if (index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE3E8E5)))
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(summary.servicesLabel, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                            Text(summary.chainLabel, color = Ink, fontSize = 13.sp)
-                            Text(summary.stateLabel, color = Muted, fontSize = 12.sp)
+        BoxWithConstraints {
+            val wide = maxWidth >= 720.dp
+            val inset = Modifier.padding(horizontal = if (wide) 24.dp else 16.dp)
+            val divider = if (wide) Modifier else inset
+            Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth().then(inset), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("当前路径", color = MaterialTheme.colorScheme.onSurface, fontSize = if (wide) 20.sp else 17.sp, fontWeight = FontWeight.Bold)
+                        if (wide && running && profileName.isNotBlank()) {
+                            Text(profileName, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.testTag("path-profile-name"))
                         }
                     }
-                    if (summaries.size > 2) {
-                        Text("另有 ${summaries.size - 2} 组实际路径", color = Muted, fontSize = 12.sp)
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, shape = RoundedCornerShape(20.dp)) {
+                        Text(if (running) "当前连接" else "未连接", color = if (running) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
                     }
                 }
-                if (showingDetails) {
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE3E8E5)))
-                    Column(
-                        modifier = Modifier.testTag("route-details-inline"),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            "逐项详情 · ${selectedDetail + 1}/${paths.size}",
-                            color = Muted,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        RouteDetail(paths[selectedDetail.coerceIn(0, paths.lastIndex)])
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
+                if (!wide && running && profileName.isNotBlank()) {
+                    Text(profileName, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = inset.testTag("path-profile-name"))
+                }
+                if (wide) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                } else if (showEvidence) {
+                    BusinessEvidenceRows(route.businessEvidence, running, evidenceTime, modifier = inset)
+                }
+                when {
+                    serviceScopes.isEmpty() -> Text(
+                        if (running) "当前没有已选业务路径" else "连接后显示各服务的实际路径",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = inset,
+                    )
+                    showingDetails -> {
+                        if (!wide) HorizontalDivider(divider, color = MaterialTheme.colorScheme.outlineVariant)
+                        Column(Modifier.fillMaxWidth().testTag("route-details-inline"),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("路径详情", color = MaterialTheme.colorScheme.onSurface, fontSize = if (wide) 16.sp else 14.sp,
+                                fontWeight = FontWeight.Bold, modifier = inset)
+                            serviceScopes.forEachIndexed { index, scope ->
+                                key(scope) {
+                                    if (index > 0) HorizontalDivider(divider, color = MaterialTheme.colorScheme.outlineVariant)
+                                    Column(Modifier.fillMaxWidth().then(inset).testTag("route-detail-$scope"),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(displayRouteService(scope), color = MaterialTheme.colorScheme.onSurface, fontSize = if (wide) 14.sp else 15.sp,
+                                            fontWeight = FontWeight.Bold)
+                                        val path = paths[scope]
+                                        if (path == null) {
+                                            Text("该服务当前没有已选路径", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                                        } else {
+                                            RouteDetail(path, wide)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val summaries = summarizeRoutePaths(serviceScopes.mapNotNull(paths::get))
+                        if (summaries.isEmpty()) Text("当前没有已选业务路径", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = inset)
+                        summaries.take(2).forEachIndexed { index, summary ->
+                            if (index > 0) HorizontalDivider(divider, color = MaterialTheme.colorScheme.outlineVariant)
+                            Column(inset, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(summary.servicesLabel, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
+                                Text(summary.chainLabel, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp)
+                                Text(summary.stateLabel, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                            }
+                        }
+                        if (summaries.size > 2) {
+                            Text("另有 ${summaries.size - 2} 组实际路径", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = inset)
+                        }
+                        OutlinedButton(
+                            onClick = { showingDetails = true },
+                            modifier = inset.fillMaxWidth().testTag("route-details-open"),
+                            shape = LoomButtonShape,
+                        ) { Text("查看 ${serviceScopes.size} 项详情") }
+                    }
+                }
+                if (wide && showEvidence) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    BusinessEvidenceRows(route.businessEvidence, running, evidenceTime, wide = true, modifier = inset)
+                }
+                if (showingDetails && serviceScopes.isNotEmpty()) {
+                    if (wide) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(Modifier.fillMaxWidth().then(inset), horizontalArrangement = if (wide) Arrangement.End else Arrangement.Center) {
+                        if (wide) {
                             OutlinedButton(
-                                onClick = { selectedDetail -= 1 },
-                                enabled = selectedDetail > 0,
-                                modifier = Modifier.weight(1f).testTag("route-details-previous"),
-                            ) { Text("上一项") }
+                                onClick = { showingDetails = false },
+                                modifier = Modifier.widthIn(min = 112.dp).testTag("route-details-close"),
+                                shape = LoomButtonShape,
+                            ) { Text("收起") }
+                        } else {
                             TextButton(
                                 onClick = { showingDetails = false },
-                                modifier = Modifier.weight(1f).testTag("route-details-close"),
+                                modifier = Modifier.testTag("route-details-close"),
+                                shape = LoomButtonShape,
                             ) { Text("收起") }
-                            OutlinedButton(
-                                onClick = { selectedDetail += 1 },
-                                enabled = selectedDetail < paths.lastIndex,
-                                modifier = Modifier.weight(1f).testTag("route-details-next"),
-                            ) { Text("下一项") }
                         }
                     }
-                } else {
-                    OutlinedButton(
-                        onClick = {
-                            selectedDetail = 0
-                            showingDetails = true
-                        },
-                        modifier = Modifier.fillMaxWidth().testTag("route-details-open"),
-                    ) {
-                        Text("查看 ${paths.size} 项详情")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RouteDetail(path: RoutePathStatus, wide: Boolean) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        RouteChainDiagram(path, allowHorizontal = wide)
+        val result = displayRouteState(path.state)
+        val candidate = "实际候选：${displayRouteCandidate(path.candidate)}"
+        val readback = path.updatedAt.takeIf(String::isNotBlank)?.let { "路径确认：$it" }
+        if (wide) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1.35f), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("候选结果", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                    if (path.state == "available") AvailableBadge(result) else Text(result, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp)
+                }
+                Text(candidate, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.weight(2f))
+                if (readback != null) Text(readback, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.weight(2f))
+            }
+        } else {
+            Text("候选结果：$result", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            Text(candidate, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            if (readback != null) Text(readback, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+internal fun BusinessEvidenceRows(
+    values: List<RouteBusinessStatus>,
+    running: Boolean,
+    now: Instant,
+    wide: Boolean = false,
+    diagnostics: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val grouped = wide || diagnostics
+    Column(modifier.fillMaxWidth().testTag("business-evidence"), verticalArrangement = Arrangement.spacedBy(if (grouped) 8.dp else 10.dp)) {
+        Text("业务观测", color = MaterialTheme.colorScheme.onSurface, fontSize = if (grouped) 16.sp else 14.sp,
+            lineHeight = if (diagnostics) 20.sp else TextUnit.Unspecified, fontWeight = FontWeight.Bold)
+        when {
+            values.isEmpty() -> Text("未知 · 没有当前授权目标的对应样本", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            wide -> BusinessEvidenceTable(values, running, now, diagnostics)
+            diagnostics -> values.forEach { value -> DiagnosticBusinessObservation(value, running, now) }
+            else -> values.forEach { value ->
+                Column(Modifier.fillMaxWidth().testTag("business-target-${value.scope}-${value.target}"),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(displayRouteService(value.scope), color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(value.target, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp)
+                    Text(businessObservationText(value, running, now), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                    if (value.candidate.isNotBlank()) Text("来源候选：${displayRouteCandidate(value.candidate)}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                    if (value.observedAt.isNotBlank()) {
+                        Text("采样：${value.observedAt}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                        Text("有效至：${value.validUntil}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                        value.metricMillis?.let { Text("业务探测耗时：$it ms", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp) }
                     }
                 }
             }
@@ -940,101 +1096,137 @@ internal fun CurrentPathCard(paths: List<RoutePathStatus>, running: Boolean, pro
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RouteDetail(path: RoutePathStatus) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(displayRouteService(path.service), color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-        RouteChainDiagram(path)
-        Text("候选结果：${displayRouteState(path.state)}", color = Muted, fontSize = 12.sp)
-        Text("实际候选：${displayRouteCandidate(path.candidate)}", color = Muted, fontSize = 12.sp)
-        if (path.updatedAt.isNotBlank()) Text("选择回读：${path.updatedAt}", color = Muted, fontSize = 11.sp)
+private fun DiagnosticBusinessObservation(value: RouteBusinessStatus, running: Boolean, now: Instant) {
+    val label = businessObservationText(value, running, now, compact = true)
+    val missing = value.observedAt.isBlank()
+    Column(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp)
+            .testTag("business-target-${value.scope}-${value.target}"),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(displayRouteService(value.scope), color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, lineHeight = 18.sp,
+                fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            if (running && value.currentAt(now) && value.result == "available") {
+                AvailableBadge(label)
+            } else {
+                Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, lineHeight = 16.sp, textAlign = TextAlign.End,
+                    modifier = Modifier.weight(1f))
+            }
+        }
+        Text(value.target, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, lineHeight = 16.sp)
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (value.candidate.isNotBlank()) {
+                DiagnosticDetail("来源候选", displayRouteCandidate(value.candidate), Modifier.padding(end = 8.dp), fontSize = 12.sp)
+            }
+            if (missing) {
+                Text("尚无对应观测", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, lineHeight = 16.sp)
+            } else {
+                value.metricMillis?.let { DiagnosticDetail("探测耗时", "$it ms", fontSize = 12.sp) }
+            }
+        }
+        if (!missing) {
+            Text(formatObservationTimes(value), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, lineHeight = 18.sp)
+        }
+    }
+}
+
+private fun businessObservationText(value: RouteBusinessStatus, running: Boolean, now: Instant, compact: Boolean = false): String {
+    val result = displayRouteState(value.result)
+    return when {
+        value.observedAt.isBlank() -> if (compact) "未知" else "未知 · 尚无对应观测"
+        running && value.currentAt(now) -> if (compact) "当前$result" else "当前目标观测：$result"
+        else -> if (compact) "历史$result · 当前未知" else "历史目标观测：$result · 当前结果未知"
     }
 }
 
 @Composable
-internal fun BusinessEvidenceRows(values: List<RouteBusinessStatus>, running: Boolean, now: Instant) {
-    Column(Modifier.fillMaxWidth().testTag("business-evidence"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("业务观测", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-        if (values.isEmpty()) {
-            Text("未知 · 没有当前授权目标的对应样本", color = Muted, fontSize = 12.sp)
+private fun BusinessEvidenceTable(values: List<RouteBusinessStatus>, running: Boolean, now: Instant, diagnostics: Boolean) {
+    val weights = if (diagnostics) listOf(1.85f, 1.3f, 1.2f, 0.9f, 1.85f) else listOf(2.2f, 1.45f, 1.45f, 1f, 2.9f)
+    val horizontalPadding = if (diagnostics) 16.dp else 12.dp
+    Row(Modifier.fillMaxWidth().padding(horizontal = horizontalPadding), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        listOf("服务与目标", "观测结果", "来源候选", "探测耗时", "采样与有效期").forEachIndexed { index, label ->
+            Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.weight(weights[index]))
         }
-        values.forEach { value ->
-            Column(Modifier.fillMaxWidth().testTag("business-target-${value.scope}-${value.target}"), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(displayRouteService(value.scope), color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Text(value.target, color = Ink, fontSize = 12.sp)
-                val result = displayRouteState(value.result)
-                Text(
-                    when {
-                        value.observedAt.isBlank() -> "未知 · 尚无对应观测"
-                        value.currentAt(now) && running -> "当前目标观测：$result"
-                        else -> "历史目标观测：$result · 当前结果未知"
-                    },
-                    color = Muted, fontSize = 12.sp,
-                )
-                if (value.candidate.isNotBlank()) Text("来源候选：${displayRouteCandidate(value.candidate)}", color = Muted, fontSize = 11.sp)
-                if (value.observedAt.isNotBlank()) {
-                    Text("采样：${value.observedAt}", color = Muted, fontSize = 11.sp)
-                    Text("有效至：${value.validUntil}", color = Muted, fontSize = 11.sp)
-                    value.metricMillis?.let { Text("业务探测耗时：$it ms", color = Muted, fontSize = 11.sp) }
+    }
+    values.forEach { value ->
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = if (diagnostics) 64.dp else 0.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)).padding(horizontal = horizontalPadding, vertical = if (diagnostics) 12.dp else 8.dp)
+                .testTag("business-target-${value.scope}-${value.target}"),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(Modifier.weight(weights[0])) {
+                Text(displayRouteService(value.scope), color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+                Text(value.target, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, lineHeight = 16.sp)
+            }
+            val current = running && value.currentAt(now)
+            Column(Modifier.weight(weights[1])) {
+                val label = businessObservationText(value, running, now, compact = true)
+                if (current && value.result == "available") AvailableBadge(label)
+                else Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, lineHeight = 16.sp)
+                if (diagnostics && value.observedAt.isBlank()) {
+                    Text("尚无对应观测", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, lineHeight = 16.sp)
                 }
             }
+            Text(value.candidate.takeIf(String::isNotBlank)?.let(::displayRouteCandidate) ?: "—",
+                color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.weight(weights[2]))
+            Text(value.metricMillis?.let { "$it ms" } ?: "—", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, lineHeight = 16.sp,
+                modifier = Modifier.weight(weights[3]))
+            Text(formatObservationTimes(value), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, lineHeight = 16.sp,
+                modifier = Modifier.weight(weights[4]))
         }
     }
 }
 
 @Composable
-internal fun NetworkEvidenceCard(
-    status: VpnStatus,
-    route: RouteStatus,
-    profileName: String,
-    deviceName: String,
-    diagnostics: String,
-    evidenceTime: Instant,
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        shape = RoundedCornerShape(20.dp),
-        modifier = Modifier.fillMaxWidth().testTag("network-evidence-card"),
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text("网络诊断", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            Text("配置：$profileName", color = Muted, fontSize = 13.sp)
-            if (deviceName.isNotBlank()) Text("设备：$deviceName", color = Muted, fontSize = 13.sp)
-            Text("可信上报：${status.trustedReport}", color = Ink, fontSize = 13.sp)
-            BusinessEvidenceRows(route.businessEvidence, route.running && status.phase == ConnectionPhase.CONNECTED, evidenceTime)
-            if (route.running && status.phase == ConnectionPhase.CONNECTED) {
-                Text(route.observationDetail, color = Ink, fontSize = 13.sp, modifier = Modifier.testTag("native-tcp-observation"))
-            }
-            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE3E8E5)))
-            Text("信任边界", color = Muted, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-            Text(diagnostics, color = Ink, fontSize = 13.sp, modifier = Modifier.testTag("device-info-card"))
-            Text(
-                "HTTPS 结果按配置网址记录；本机 TCP 建连观测只证明建连，不代表 HTTPS 请求或整个网站可用。",
-                color = Muted,
-                fontSize = 12.sp,
-            )
-            Text("Loom ${BuildConfig.VERSION_NAME}", color = Muted, fontSize = 11.sp)
-        }
+private fun AvailableBadge(label: String) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, shape = RoundedCornerShape(20.dp)) {
+        Text(label, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+    }
+}
+
+private fun formatObservationTimes(value: RouteBusinessStatus): String {
+    if (value.observedAt.isBlank()) return "—"
+    val sampled = runCatching { Instant.parse(value.observedAt).atOffset(ZoneOffset.UTC) }.getOrNull()
+    val expiry = runCatching { Instant.parse(value.validUntil).atOffset(ZoneOffset.UTC) }.getOrNull()
+    return if (sampled != null && expiry != null && sampled.toLocalDate() == expiry.toLocalDate()) {
+        val time = DateTimeFormatter.ISO_LOCAL_TIME
+        "${sampled.toLocalDate()} UTC\n采样 ${time.format(sampled)}  有效至 ${time.format(expiry)}"
+    } else {
+        "采样 ${value.observedAt}\n有效至 ${value.validUntil}"
     }
 }
 
 @Composable
 internal fun NotificationPermissionCard(onOpenSettings: () -> Unit) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF7E8)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth().testTag("notification-permission-card"),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("连接通知已关闭", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text("连接通知已关闭", color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Text(
                 "VPN 可以继续运行，但连接状态和故障提醒可能不可见。请在系统设置中允许 Loom 通知。",
-                color = Muted,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 13.sp,
             )
             OutlinedButton(
                 onClick = onOpenSettings,
                 modifier = Modifier.fillMaxWidth().testTag("open-notification-settings"),
+                shape = LoomButtonShape,
             ) {
                 Text("打开通知设置")
             }
@@ -1066,34 +1258,35 @@ internal fun EnrollmentCard(
                         confirmAbandon = false
                         onAbandonPending()
                     },
+                    shape = LoomButtonShape,
                 ) { Text("确认放弃") }
             },
             dismissButton = {
-                TextButton(onClick = { confirmAbandon = false }) { Text("继续保留") }
+                TextButton(onClick = { confirmAbandon = false }, shape = LoomButtonShape) { Text("继续保留") }
             },
         )
     }
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth().testTag("enrollment-card"),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("加入网络", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text("加入网络", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Text(
                 "${profile.name} · ${if (status.phase == EnrollmentPhase.ERROR && status.viewDigest.isNotEmpty()) "已加入，需要处理" else enrollmentTitle(status.phase)}",
-                color = Ink,
+                color = MaterialTheme.colorScheme.onSurface,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
             )
-            Text(status.detail, color = Muted, fontSize = 13.sp, modifier = Modifier.testTag("enrollment-status"))
+            Text(status.detail, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.testTag("enrollment-status"))
             if (status.deviceName.isNotEmpty()) {
                 Text(
                     buildString {
                         append(profile.name)
                         append(" · 设备 ${status.deviceName}")
                     },
-                    color = Ink,
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontSize = 12.sp,
                     modifier = Modifier.testTag("profile-name"),
                 )
@@ -1103,28 +1296,33 @@ internal fun EnrollmentCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Button(onClick = onScan, modifier = Modifier.weight(1f).testTag("scan-invite")) { Text("扫码加入") }
-                    OutlinedButton(onClick = onImportFile, modifier = Modifier.weight(1f).testTag("import-invite")) { Text("导入文件") }
+                    Button(onClick = onScan, shape = LoomButtonShape, modifier = Modifier.weight(1f).testTag("scan-invite")) { Text("扫码加入") }
+                    OutlinedButton(onClick = onImportFile, shape = LoomButtonShape, modifier = Modifier.weight(1f).testTag("import-invite")) { Text("导入文件") }
                 }
                 EnrollmentPhase.ERROR -> if (status.canAbandonPending) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Button(onClick = onRetry, modifier = Modifier.weight(1f)) { Text("安全重试") }
+                        Button(onClick = onRetry, shape = LoomButtonShape, modifier = Modifier.weight(1f)) { Text("安全重试") }
                         OutlinedButton(
                             onClick = { confirmAbandon = true },
                             modifier = Modifier.weight(1f).testTag("abandon-pending"),
+                            shape = LoomButtonShape,
                         ) { Text("放弃事务") }
                     }
                 } else {
-                    Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) { Text("重新检查") }
+                    Button(
+                        onClick = if (status.viewDigest.isNotEmpty()) onRefresh else onRetry,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = LoomButtonShape,
+                    ) { Text("重新检查") }
                 }
-                EnrollmentPhase.READY -> OutlinedButton(onClick = onRefresh, modifier = Modifier.fillMaxWidth()) { Text("检查签名配置更新") }
+                EnrollmentPhase.READY -> OutlinedButton(onClick = onRefresh, shape = LoomButtonShape, modifier = Modifier.fillMaxWidth()) { Text("检查签名配置更新") }
                 else -> Unit
             }
-            if (status.phase == EnrollmentPhase.READY || (status.phase == EnrollmentPhase.ERROR && !status.canAbandonPending)) {
-                OutlinedButton(onClick = onImportFile, modifier = Modifier.fillMaxWidth().testTag("import-certified-config")) {
+            if (status.phase == EnrollmentPhase.READY || status.phase == EnrollmentPhase.ERROR && status.viewDigest.isNotEmpty()) {
+                OutlinedButton(onClick = onImportFile, shape = LoomButtonShape, modifier = Modifier.fillMaxWidth().testTag("import-certified-config")) {
                     Text("导入签名配置")
                 }
             }
@@ -1162,70 +1360,10 @@ private fun enrollmentTitle(phase: EnrollmentPhase): String = when (phase) {
     EnrollmentPhase.ERROR -> "加入需要处理"
 }
 
-@Composable
-internal fun ServicePolicyCard(status: RouteStatus, onRebuild: (String) -> Unit, onSelect: (String, String) -> Unit) {
-    Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().testTag("service-policy-card")) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("服务策略", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            if (status.services.isEmpty()) Text("等待认证配置中的服务与策略", color = Muted, fontSize = 12.sp)
-            status.services.forEach { service ->
-                Text(service.name, fontWeight = FontWeight.Bold)
-                if (service.policyID.isEmpty()) Text("请选择策略后使用此服务", color = Muted, fontSize = 12.sp)
-                service.options.forEach { policy ->
-                    ServicePolicyButton(label = policy.name, selected = service.policyID == policy.id,
-                        onClick = { onSelect(service.serviceID, policy.id) }, enabled = status.available,
-                        modifier = Modifier.fillMaxWidth().testTag("service-policy-${service.serviceID}-${policy.id}"))
-                }
-                if (status.running && service.policyID.isNotEmpty()) {
-                    TextButton(onClick = { onRebuild(service.serviceID) }, enabled = status.available && !status.busy,
-                        modifier = Modifier.testTag("service-rebuild-${service.serviceID}")) {
-                        Text("重建该服务连接")
-                    }
-                    Text("新连接使用当前优选路径；已有连接保持原路径。此操作会关闭该服务的现有连接。", color = Muted, fontSize = 11.sp)
-                }
-            }
-            Text(status.detail, color = if (status.blocked) Color(0xFFB33A3A) else Muted, fontSize = 12.sp)
-        }
-    }
-}
-
-@Composable
-private fun ServicePolicyButton(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    enabled: Boolean,
-    modifier: Modifier,
-) {
-    if (selected) {
-        Button(
-            onClick = onClick,
-            enabled = enabled,
-            modifier = modifier,
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = LoomGreen),
-        ) { Text(label) }
-    } else {
-        OutlinedButton(
-            onClick = onClick,
-            enabled = enabled,
-            modifier = modifier,
-            shape = RoundedCornerShape(12.dp),
-        ) { Text(label) }
-    }
-}
-
 private fun phaseText(phase: ConnectionPhase): String = when (phase) {
     ConnectionPhase.DISCONNECTED -> "未连接"
     ConnectionPhase.STARTING -> "正在连接"
     ConnectionPhase.CONNECTED -> "已连接"
     ConnectionPhase.STOPPING -> "正在断开"
     ConnectionPhase.ERROR -> "连接失败"
-}
-
-private fun phaseColor(phase: ConnectionPhase): Color = when (phase) {
-    ConnectionPhase.CONNECTED -> LoomGreen
-    ConnectionPhase.ERROR -> Color(0xFFB33A3A)
-    ConnectionPhase.STARTING, ConnectionPhase.STOPPING -> Color(0xFFE7A33E)
-    ConnectionPhase.DISCONNECTED -> Color(0xFF98A29B)
 }

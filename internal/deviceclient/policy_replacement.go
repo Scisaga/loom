@@ -20,6 +20,12 @@ func ReplacePolicySelectionLKG(original []byte, replacement control.DeviceViewEn
 	if len(original) > maxStateBytes || replacement.Validate() != nil {
 		return State{}, clientmodel.Preference{}, errors.New("policy replacement input is invalid")
 	}
+	if replacement.View.InternetRanges != nil {
+		if len(externalPreference) != 0 {
+			return State{}, clientmodel.Preference{}, errors.New("scoped policy migration uses the accepted identity preference")
+		}
+		return replaceInternetRangeChoices(original, replacement)
+	}
 	decoder := json.NewDecoder(bytes.NewReader(original))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
 		return State{}, clientmodel.Preference{}, errors.New("historical identity is not an object")
@@ -277,6 +283,9 @@ func policyMatchesHistoricalPreference(deviceID, kind string, policy control.Net
 // same completed cutover checks its protected original and monotonic progress.
 func MigratePolicySelectionFile(path, evidence string, replacement control.DeviceViewEnvelope, legacyPreference []byte, protector clientsecret.Protector) (clientmodel.Preference, error) {
 	var preference clientmodel.Preference
+	if _, err := InternetRangeFiles(path + ".ranges").Content(replacement.View); err != nil {
+		return preference, err
+	}
 	err := migrateForwardState(path, evidence, replacement, protector, func(original []byte, next control.DeviceViewEnvelope) (State, error) {
 		state, choices, err := ReplacePolicySelectionLKG(original, next, legacyPreference)
 		preference = choices

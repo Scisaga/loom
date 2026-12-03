@@ -14,6 +14,16 @@ export function currentDevices(snapshot){
 
 export const reportIsCurrent=(value,now)=>value?.freshness==='current'&&value.current_until>now;
 
+export function reportedServicePolicy(report,service){
+  if(!report||!service)return '';
+  if(report.service_policy_ids)return report.service_policy_ids[service.id]||'';
+  return service.kind==='local_network'?report.lan_policy_ids?.[service.id]||'':report.policy_id||'';
+}
+
+export function reportedServiceDisabled(report,service){
+  return service?.kind==='internet'&&!!report?.service_policy_ids?.[service.id]&&!list(report.enabled_internet_service_ids).includes(service.id);
+}
+
 export function nodeRuntimeState(device,now){
   if(!device?.authorized||device.conflicted||!reportIsCurrent(device.evidence,now))return 'unknown';
   return ['running','error','stopped','unknown'].includes(device.runtime_state)?device.runtime_state:'unknown';
@@ -48,7 +58,7 @@ export function expireEvidence(snapshot,now){
   const byID=new Map(devices.map(device=>[device.id,device]));
   const bounded=(value,owner,qualifies)=>reportIsCurrent(byID.get(owner)?.evidence,now)&&value.current_until>now&&qualifies(list(byID.get(owner)?.evidence?.measurements))?value:{...value,availability:'unknown',current_until:0};
   const valid=sample=>sample.current_until>now;
-  return {...snapshot,endpoint_certificates:list(snapshot.endpoint_certificates).map(value=>endpointCertificateAt(value,now)),devices,paths:list(snapshot.paths).map(value=>bounded(value,value.device,samples=>list(value.targets).every(target=>samples.some(sample=>valid(sample)&&sample.level==='service'&&sample.service_id===value.service_id&&sample.candidate_id===value.candidate_id&&sample.spec_digest===value.spec_digest&&sample.target===target&&sample.result===value.availability)))),links:list(snapshot.links).map(value=>bounded(value,value.from,samples=>samples.some(sample=>valid(sample)&&sample.level==='link'&&sample.link_id===value.id&&sample.result===value.availability)))};
+  return {...snapshot,endpoint_certificates:list(snapshot.endpoint_certificates).map(value=>endpointCertificateAt(value,now)),devices,paths:list(snapshot.paths).map(value=>bounded(value,value.device,samples=>list(value.targets).every(target=>samples.some(sample=>valid(sample)&&sample.level==='service'&&sample.service_id===value.service_id&&sample.candidate_id===value.candidate_id&&sample.spec_digest===value.spec_digest&&sample.target===target&&sample.result===value.availability)))),links:list(snapshot.links).map(value=>bounded(value,value.from,samples=>samples.some(sample=>valid(sample)&&sample.level==='link'&&sample.link_id===value.id&&sample.resource_id===value.resource_id&&sample.spec_digest===value.spec_digest&&sample.result===value.availability)))};
 }
 
 export function nextEvidenceExpiry(snapshot,now){

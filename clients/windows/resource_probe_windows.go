@@ -62,7 +62,7 @@ func observeWindowsFirstHops(ctx context.Context, root string, lkg control.Devic
 	previous := activation.State.ResourceObservations
 	if previous == nil {
 		var err error
-		previous, err = readWindowsResourceCache(root, lkg, activation.State.NetworkGeneration, clientmodel.MeasurementPolicies(activation.State.Preference))
+		previous, err = readWindowsResourceCache(root, lkg, activation.State.NetworkGeneration, clientmodel.MeasurementPolicies(activation.State.Preference, lkg.View))
 		if err != nil {
 			log.Printf("first-hop observation cache unavailable; resource samples remain unknown: %v", err)
 			return nil
@@ -70,7 +70,7 @@ func observeWindowsFirstHops(ctx context.Context, root string, lkg control.Devic
 	}
 	selected := append(append([]string{}, initiallySelected...), windowsSelectedCandidates(*activation)...)
 	activation.State.ResourceObservations = previous
-	execution, err := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(activation.State.Preference))
+	execution, err := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(activation.State.Preference, lkg.View))
 	if err != nil {
 		activation.State.ResourceObservations = nil
 		return err
@@ -83,7 +83,7 @@ func observeWindowsFirstHops(ctx context.Context, root string, lkg control.Devic
 		return err
 	}
 	activation.State.ResourceObservations = append([]control.Observation{}, values...)
-	body, err := clientadapter.EncodeResourceObservations(lkg, values, clientmodel.MeasurementPolicies(activation.State.Preference))
+	body, err := clientadapter.EncodeResourceObservations(lkg, values, clientmodel.MeasurementPolicies(activation.State.Preference, lkg.View))
 	if err == nil {
 		err = writeWindowsJoinFile(windowsResourceCachePath(root), body)
 	}

@@ -37,6 +37,10 @@ func LinkSpecifications(view DeviceView) (map[string]string, error) {
 }
 
 func directedLinkSpec(network string, link NetworkLink, source ViewNode, to TransportResource) (string, error) {
+	// Peer lists are scoped to each View. The Hy2 link target already carries
+	// the exact public port for its source. WG confirms the change separately
+	// using a fresh echo over the selected peer in the currently applied View.
+	to.setPeerPorts(nil)
 	return digestContractValue("loom-directed-link-spec-v3\x00", map[string]any{"network_id": network, "link": link, "receiver_resource": to, "source_node_id": source.ID, "source_wireguard_public_key": source.WireGuardPublicKey, "dns_servers": append([]string{}, source.DNSServers...)})
 }
 

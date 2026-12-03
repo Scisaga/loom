@@ -57,7 +57,7 @@ func TestWebStaticGzipPreservesBytesAndHTTPBehavior(t *testing.T) {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || name == "index.html" {
+		if entry.IsDir() || strings.HasSuffix(name, ".html") {
 			continue
 		}
 		t.Run(name, func(t *testing.T) {

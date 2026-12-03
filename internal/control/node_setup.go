@@ -50,22 +50,13 @@ func (setup NodeSetup) Validate() error {
 		if err != nil || address.Zone() != "" || address.Is4In6() || address.String() != v.HostAddress || address.IsMulticast() {
 			return errors.New("node ingress requires a canonical local IP")
 		}
-		if v.PublicPorts.First < 1 || v.PublicPorts.Last < v.PublicPorts.First || v.PublicPorts.Last > 65535 ||
-			v.HostPorts.First < 1 || v.HostPorts.Last > 65535 || v.HostPorts.Last-v.HostPorts.First != v.PublicPorts.Last-v.PublicPorts.First {
-			return errors.New("node ingress requires equally sized valid port ranges")
+		if !v.ValidPorts() {
+			return errors.New("node ingress requires valid public and local ranges of equal size")
 		}
 		switch v.Purpose {
 		case "wireguard":
 			if v.Protocol != "udp" {
 				return errors.New("WireGuard requires UDP mappings")
-			}
-			for _, previous := range setup.Ingress[:i] {
-				if previous.Purpose == "wireguard" && previous.PublicHost != v.PublicHost {
-					return errors.New("shared WG ranges must have one declared reachable host")
-				}
-				if previous.Purpose == "wireguard" && v.HostPorts.First <= previous.HostPorts.Last && previous.HostPorts.First <= v.HostPorts.Last {
-					return errors.New("shared WG local ranges must have an unambiguous reverse mapping")
-				}
 			}
 		case "hysteria2", "control":
 			want := "udp"
@@ -80,8 +71,14 @@ func (setup NodeSetup) Validate() error {
 		}
 		counts[v.Purpose]++
 		for _, previous := range setup.Ingress[:i] {
+			if v.Purpose == "wireguard" && previous.Purpose == "wireguard" && previous.PublicHost != v.PublicHost {
+				return errors.New("shared WG ranges must have one declared reachable host")
+			}
 			if previous.Protocol == v.Protocol && previous.PublicHost == v.PublicHost && v.PublicPorts.First <= previous.PublicPorts.Last && previous.PublicPorts.First <= v.PublicPorts.Last {
 				return errors.New("node public ingress mappings overlap")
+			}
+			if v.OverlapsLocal(previous) {
+				return errors.New("node local ingress mappings overlap")
 			}
 		}
 	}
@@ -134,7 +131,8 @@ func SelectSetupWireGuardPort(setup NodeSetup, occupied []int) (localconfig.Ingr
 	sort.Slice(mappings, func(i, j int) bool { return mappings[i].PublicPorts.First < mappings[j].PublicPorts.First })
 	for _, v := range mappings {
 		for port := v.PublicPorts.First; port <= v.PublicPorts.Last; port++ {
-			if !blocked[v.HostPorts.First+port-v.PublicPorts.First] {
+			localPort, _ := v.LocalPort(port)
+			if !blocked[localPort] {
 				return v, port, nil
 			}
 		}
@@ -143,8 +141,9 @@ func SelectSetupWireGuardPort(setup NodeSetup, occupied []int) (localconfig.Ingr
 }
 
 type NodeSetupCheck struct {
-	WireGuardPort int      `json:"wireguard_port"`
-	Conflicts     []string `json:"conflicts"`
+	WireGuardPort       int      `json:"wireguard_port"`
+	WireGuardListenPort int      `json:"wireguard_listen_port,omitempty"`
+	Conflicts           []string `json:"conflicts"`
 }
 
 type NodeSetupLocalInputs struct {
@@ -194,11 +193,12 @@ func CheckNodeSetupPorts(setup NodeSetup, udp, tcp []int) NodeSetupCheck {
 		}
 	}
 	if len(setup.Mappings("wireguard")) != 0 {
-		_, port, err := SelectSetupWireGuardPort(setup, udp)
+		mapping, port, err := SelectSetupWireGuardPort(setup, udp)
 		if err != nil {
 			result.Conflicts = append(result.Conflicts, "wireguard_udp_range_exhausted")
 		} else {
 			result.WireGuardPort = port
+			result.WireGuardListenPort, _ = mapping.LocalPort(port)
 		}
 	}
 	return result

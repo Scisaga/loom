@@ -42,6 +42,45 @@ func TestWebChromeDeviceSectionsAndPolicyTags(t *testing.T) {
 	if chromeDo(t, debug, `document.querySelectorAll('.device-sidebar .device-section-link').length===3&&!document.querySelector('[data-device-panel=forward]')&&!document.querySelector('#app .card')`) != true {
 		t.Fatal("pure access received a different identity page or forwarding panel")
 	}
+	waitChromeEvaluation(t, debug, `document.querySelector('.device-traffic-empty')?.textContent.includes('No valid WG counter intervals')&&document.querySelector('#device-joining-record summary')?.textContent.includes('QR')`)
+	for _, width := range []int{1440, 390} {
+		accessConfigurationChromeViewport(t, debug, width)
+		if chromeDo(t, debug, `(()=>{
+		 const sidebar=document.querySelector('.device-sidebar').getBoundingClientRect(),main=document.querySelector('.device-content').getBoundingClientRect();
+		 const entries=[...document.querySelectorAll('.device-sidebar a')].map(node=>node.getBoundingClientRect());
+		 const status=[...document.querySelectorAll('#device-overview-panel .device-summary-metrics dd')],tops=status.map(node=>node.getBoundingClientRect().top);
+		 const hasSpace=innerWidth>700?sidebar.width>=220&&sidebar.width<=260&&sidebar.right<main.left:sidebar.bottom<=main.top;
+		 return hasSpace&&document.documentElement.scrollWidth<=innerWidth&&Math.max(...tops)-Math.min(...tops)<=1
+		  &&entries.every(rect=>rect.top>=sidebar.top&&rect.bottom<=sidebar.bottom&&rect.height>=44)
+		  &&status.map(node=>node.textContent).join('|')==='Effective|Unknown|Unknown'
+		  &&document.querySelector('.device-heading a[href="/devices"]')&&document.querySelector('.device-heading a[href="/topology"]')
+		  &&!document.querySelector('.device-traffic .wg-traffic-hour')&&document.querySelector('#device-measurements').closest('#device-overview-panel')!==null;
+		})()`) != true {
+			t.Fatalf("device overview lost the aligned status, compact empty traffic or header links at %d px", width)
+		}
+		accessConfigurationChromeScreenshot(t, debug, fmt.Sprintf("demo-device-overview-%d", width))
+	}
+	chromeDo(t, debug, `document.querySelector('[data-device-section=identity]').click();true`)
+	for _, width := range []int{1440, 390} {
+		accessConfigurationChromeViewport(t, debug, width)
+		if chromeDo(t, debug, `(()=>{
+		 const panel=document.querySelector('.device-content'),actions=document.querySelectorAll('.device-actions .device-action');
+		 if(document.querySelector('#device-joining-record').open||actions.length!==2)return false;
+		 const contentBottom=Math.max(...Array.from(actions[1].children,child=>child.getBoundingClientRect().bottom));
+		 const inset=panel.getBoundingClientRect().bottom-contentBottom;
+		 return inset>=12&&inset<=20&&document.documentElement.scrollWidth<=innerWidth;
+		})()`) != true {
+			t.Fatalf("joining disclosure or device action spacing drifted at %d px", width)
+		}
+		accessConfigurationChromeScreenshot(t, debug, fmt.Sprintf("demo-device-identity-%d", width))
+	}
+	chromeDo(t, debug, `document.querySelector('#device-joining-record summary').click();document.querySelector('#device-joining-record [data-invite-refresh]').click();true`)
+	waitChromeEvaluation(t, debug, `(()=>{
+	 const invitation=document.querySelector('#device-joining-record'),current=document.querySelector('[data-device-panel="identity"]>.device-facts dd'),requested=invitation?.querySelector('dd');
+	 return invitation?.open&&invitation.querySelector('summary').textContent.includes('QR')&&!!invitation.querySelector('.device-joining-policies li')
+	  &&Math.abs(current.getBoundingClientRect().left-requested.getBoundingClientRect().left)<=1;
+	})()`)
+	chromeDo(t, debug, `document.querySelector('[data-device-section=overview]').click();true`)
 	chromeDo(t, debug, `(()=>{window.demoDraft=document.querySelector('#device-policy-form');demoDraft.elements.name.value='Demo unsaved name';document.querySelector('[data-device-section=access]').click();document.querySelector('#device-authorization-draft').open=true;return true})()`)
 	if chromeDo(t, debug, `demoDraft===document.querySelector('#device-policy-form')&&demoDraft.elements.name.value==='Demo unsaved name'&&document.querySelectorAll('[data-device-panel]:not([hidden])').length===1`) != true {
 		t.Fatal("section navigation discarded the draft or mixed panels")
@@ -53,7 +92,7 @@ func TestWebChromeDeviceSectionsAndPolicyTags(t *testing.T) {
 	if chromeDo(t, debug, `demoDraft.querySelectorAll('[name=policy_id]:checked').length===2&&demoDraft.querySelector('.policy-picker details').open&&demoDraft.querySelector('[data-selected-policy-summary]').textContent.includes('Direct')`) != true {
 		t.Fatal("same-Service policy collection was lost or continuous selection closed")
 	}
-	if chromeDo(t, debug, `(()=>{const picker=demoDraft.querySelector('.policy-picker'),all=picker.querySelector('[data-policy-select-all]'),search=picker.querySelector('[data-policy-search]'),details=picker.querySelector('details');if(all.disabled)return false;details.open=false;if(getComputedStyle(picker.querySelector('.policy-tags')).display==='none')return false;picker.querySelector('[data-policy-remove=demo-policy]').click();if(all.disabled)return false;details.open=true;const top=picker.querySelector('.node-picker-popup').getBoundingClientRect().top;all.click();return all.disabled&&all.textContent==='All 8 selected'&&picker.querySelector('[data-policy-picker-label]').textContent==='All 8 policies selected'&&getComputedStyle(picker.querySelector('.policy-tags')).display==='none'&&picker.querySelector('[value=demo-policy]').checked&&picker.querySelector('[value=demo-replacement-policy]').checked&&details.open&&search.value==='Demo alternative'&&picker.querySelector('[value=demo-policy]').closest('label').hidden&&Math.abs(picker.querySelector('.node-picker-popup').getBoundingClientRect().top-top)<1&&demoDraft.querySelectorAll('.selected-node-tag').length===8&&demoDraft.querySelector('[data-device-selection-count]').textContent.includes('8 policies')})()`) != true {
+	if chromeDo(t, debug, `(()=>{const picker=demoDraft.querySelector('.policy-picker'),all=picker.querySelector('[data-policy-select-all]'),search=picker.querySelector('[data-policy-search]'),details=picker.querySelector('details');if(all.disabled)return false;details.open=false;if(getComputedStyle(picker.querySelector('.policy-tags')).display==='none')return false;picker.querySelector('[data-policy-remove=demo-policy]').click();if(all.disabled)return false;details.open=true;const top=picker.querySelector('.node-picker-popup').getBoundingClientRect().top;all.click();return all.disabled&&all.textContent==='All 8 selected'&&picker.querySelector('[data-policy-picker-label]').textContent==='All 8 policies selected'&&getComputedStyle(picker.querySelector('.policy-tags')).display!=='none'&&picker.querySelector('[value=demo-policy]').checked&&picker.querySelector('[value=demo-replacement-policy]').checked&&details.open&&search.value==='Demo alternative'&&picker.querySelector('[value=demo-policy]').closest('label').hidden&&Math.abs(picker.querySelector('.node-picker-popup').getBoundingClientRect().top-top)<1&&demoDraft.querySelectorAll('.selected-node-tag').length===8&&demoDraft.querySelector('[data-device-selection-count]').textContent.includes('8 policies')})()`) != true {
 		t.Fatal("select all lost the filtered-out policy, duplicated selection or moved the menu")
 	}
 	for _, width := range []int{390, 1440} {
@@ -97,8 +136,9 @@ func TestWebChromeDeviceSectionsAndPolicyTags(t *testing.T) {
 	waitChromeEvaluation(t, debug, `document.querySelector('[data-internet-policy="demo-replacement-policy"]')`)
 	for _, width := range []int{1440, 390} {
 		accessConfigurationChromeViewport(t, debug, width)
-		if chromeDo(t, debug, `(()=>{const summary=document.querySelector('[data-device-access-summary]'),row=summary.closest('tr'),wrap=row.closest('.table-wrap');return summary.querySelectorAll('a').length===2&&summary.textContent.includes('1 service · 8 policies')&&row.getBoundingClientRect().height<140&&summary.scrollWidth<=summary.clientWidth+1&&document.documentElement.scrollWidth<=innerWidth+1&&wrap.scrollWidth>=wrap.clientWidth})()`) != true {
-			t.Fatalf("policy collection expanded or overflowed the device row at %d px", width)
+		geometry := chromeDo(t, debug, `(()=>{const summary=document.querySelector('[data-device-access-summary]'),row=summary.closest('tr'),wrap=row.closest('.table-wrap');return {policies:summary.querySelectorAll('a').length,count:summary.textContent.includes('1 service · 8 policies'),height:row.getBoundingClientRect().height,summaryOverflow:summary.scrollWidth-summary.clientWidth,documentOverflow:document.documentElement.scrollWidth-innerWidth,tableOverflow:wrap.scrollWidth-wrap.clientWidth}})()`).(map[string]any)
+		if geometry["policies"] != float64(2) || geometry["count"] != true || geometry["height"].(float64) >= 140 || geometry["summaryOverflow"].(float64) > 1 || geometry["documentOverflow"].(float64) > 1 || geometry["tableOverflow"].(float64) < 0 {
+			t.Fatalf("policy collection expanded or overflowed the device row at %d px: %v", width, geometry)
 		}
 		accessConfigurationChromeScreenshot(t, debug, fmt.Sprintf("demo-device-access-summary-%d", width))
 	}
@@ -132,6 +172,34 @@ func TestWebChromeDeviceSectionsAndPolicyTags(t *testing.T) {
 	}
 	accessConfigurationChromeViewport(t, debug, 1440)
 	accessConfigurationChromeScreenshot(t, debug, "demo-device-access-expired")
+
+	chromeDo(t, debug, `document.querySelector('.device-access-details').click();document.querySelector('a[href$="?edit=access"]').click();true`)
+	waitChromeEvaluation(t, debug, `document.querySelector('#device-policy-form input[value="demo-extra-policy-1"]:checked')`)
+	chromeDo(t, debug, `(()=>{const form=document.querySelector('#device-policy-form');form.querySelector('input[value="demo-extra-policy-1"]').click();form.requestSubmit();return true})()`)
+	waitChromeEvaluation(t, debug, `document.querySelector('.access-result')?.textContent.includes('Saved grant is current on this control')&&document.querySelector('.access-result-columns').textContent.includes('Unknown')`)
+	for _, width := range []int{1440, 390} {
+		accessConfigurationChromeViewport(t, debug, width)
+		if chromeDo(t, debug, `(()=>{const grants=document.querySelectorAll('.access-result-columns ul');return grants[0].children.length===1&&grants[0].textContent.includes('Demo extra policy 1')&&grants[1].textContent.includes('No policies added')&&document.querySelector('.access-result-section').textContent.includes('8 → 7 policies')&&document.documentElement.scrollWidth<=innerWidth+1})()`) != true {
+			t.Fatal("saved grant result lost its before/after readback or overflowed the viewport", width)
+		}
+		accessConfigurationChromeScreenshot(t, debug, fmt.Sprintf("demo-device-access-result-%d", width))
+	}
+	view, err = server.deviceEnvelope(invite.DeviceID)
+	if err != nil || len(view.View.Policies) != 7 {
+		t.Fatal("saved result did not reach the current device configuration", err)
+	}
+	report.ReportSequence++
+	report.ReportedAt, report.ViewDigest, report.Runtime.AppliedViewDigest = server.now().UnixMilli(), view.ViewDigest, view.ViewDigest
+	report, err = SignDeviceReport(report, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response := enrollmentHTTP(t, server, "/device/report", report, tunnelIdentity{Mode: "device", DeviceID: invite.DeviceID}); response.Code != http.StatusOK {
+		t.Fatal("saved device configuration report failed", response.Body.String())
+	}
+	waitChromeEvaluation(t, debug, `document.querySelector('.access-result-columns').textContent.includes('Reported applied')`)
+	chromeDo(t, debug, `document.querySelector('.access-result-actions a').click();true`)
+	waitChromeEvaluation(t, debug, `document.querySelectorAll('[data-policy-access-row]').length===7&&document.querySelector('[data-device-panel=access]')?.hidden===false`)
 }
 
 func TestWebChromeReaddUsesPermanentDeletionAndExactInvitationRetry(t *testing.T) {

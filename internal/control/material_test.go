@@ -21,8 +21,13 @@ type materialFixture struct {
 
 func newMaterialFixture(t testing.TB) materialFixture {
 	t.Helper()
+	return newMaterialFixtureWithMembers(t, "a", "b")
+}
+
+func newMaterialFixtureWithMembers(t testing.TB, suffixes ...string) materialFixture {
+	t.Helper()
 	fixture := materialFixture{}
-	for _, suffix := range []string{"a", "b"} {
+	for _, suffix := range suffixes {
 		seed := sha256.Sum256([]byte("demo-material-control-" + suffix))
 		key := ed25519.NewKeyFromSeed(seed[:])
 		fixture.keys = append(fixture.keys, key)

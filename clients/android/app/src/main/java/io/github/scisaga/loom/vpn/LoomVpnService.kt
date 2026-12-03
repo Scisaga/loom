@@ -333,6 +333,11 @@ class LoomVpnService : VpnService(), PlatformInterface {
                 }
             }
             ACTION_DISCONNECT -> {
+                val target = intent.getStringExtra(EXTRA_PROFILE_ID)
+                if (target != null && target != desiredProfileId.ifBlank { runtimeProfileId }) {
+                    if (desiredProfileId.isEmpty() && boxService == null && tunnel == null) stopIdleForeground(startId)
+                    return vpnServiceRestartMode(desiredProfileId.isNotBlank())
+                }
                 if (!shouldOfferAppDisconnect(alwaysOnEnabled())) {
                     // Android 的始终开启策略是期望态来源；应用内断开不能与系统策略对打。
                     desiredProfileId = desiredProfileId
@@ -415,6 +420,11 @@ class LoomVpnService : VpnService(), PlatformInterface {
         startForeground(NOTIFICATION_ID, foregroundNotification("正在连接…"))
         try {
             if (boxService != null || tunnel != null) closeResources()
+            if (EnrollmentManager.get(this).internetRangeContentPending(profileID)) {
+                runtimeProfileId = ""
+                waitForInternetRangeContent(profileID)
+                return
+            }
             runtimeProfileId = profileID
             val profile = checkNotNull(EnrollmentManager.get(this).currentProfile(profileID)) {
                 "请先通过私有 Enrollment 完成正式入网"
@@ -446,6 +456,26 @@ class LoomVpnService : VpnService(), PlatformInterface {
             EnrollmentManager.get(this).reportRuntimeOutcome(profileID)
             stopForegroundCompat()
             stopSelf()
+        }
+    }
+
+    private fun waitForInternetRangeContent(profileID: String) {
+        VpnRuntime.update(VpnStatus(phase = ConnectionPhase.STARTING, requestedProfileId = profileID,
+            detail = "正在获取当前认证范围", alwaysOn = alwaysOnEnabled()))
+        updateNotification("正在获取当前认证范围")
+        val pendingSession = sessionID
+        val enrollment = EnrollmentManager.get(this)
+        reportJob?.cancel()
+        reportJob = scope.launch {
+            var round = 0L
+            while (isActive && sessionID == pendingSession && connectionWanted(profileID)) {
+                if (runCatching { !enrollment.internetRangeContentPending(profileID) }.getOrDefault(false)) {
+                    scope.launch { startTunnel(profileID) }
+                    return@launch
+                }
+                enrollment.refreshConfigurationInBackground(profileID, round++)
+                delay(5_000L)
+            }
         }
     }
 
@@ -556,7 +586,7 @@ class LoomVpnService : VpnService(), PlatformInterface {
         reportJob = scope.launch {
             val reporter = HealthReporter(this@LoomVpnService, profileID)
             launch {
-                RouteManager.get(this@LoomVpnService).status(profileID).collect {
+                RouteManager.get(this@LoomVpnService).runtimeStatus(profileID).collect {
                     if (!activeSession()) return@collect
                     // A measurement can report while its selector CAS is still
                     // pending. Completion must wake the same bounded worker so
@@ -1411,6 +1441,18 @@ class LoomVpnService : VpnService(), PlatformInterface {
                 // signed authority; no failed resource can roll it back.
                 work.profile
             }
+
+        internal suspend fun acceptRangeAuthority(profileId: String, persist: () -> Unit) = withContext(NonCancellable) {
+            configurationLifecycle.withLock {
+                val service = runningService
+                val (accepted, cleanup) = acceptAuthorityAndStopRuntime(persist, canRetainExecution = { false }) {
+                    if (service?.runtimeProfileId == profileId) service.closeResources()
+                }
+                cleanup.getOrThrow()
+                accepted.getOrThrow()
+                if (service?.connectionWanted(profileId) == true) service.waitForInternetRangeContent(profileId)
+            }
+        }
 
         private const val TAG = "LoomVpnService"
         private const val CHANNEL_ID = "loom-vpn"

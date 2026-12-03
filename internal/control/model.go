@@ -38,6 +38,7 @@ type ControlConfig struct {
 	OriginPromises   []ControlPromise         `json:"origin_promises,omitempty"`
 	Join             *ControlJoinBinding      `json:"join,omitempty"`
 	Invalidation     *ControlJoinInvalidation `json:"invalidation,omitempty"`
+	RangeSeal        *InternetRangeFrontier   `json:"range_seal,omitempty"`
 }
 
 type AdminCertificate struct {
@@ -156,21 +157,24 @@ type MaterialRejection struct {
 }
 
 type Projection struct {
-	Schema               int                   `json:"schema"`
-	NetworkID            string                `json:"network_id"`
-	Config               ControlConfig         `json:"control_config"`
-	ControlConfigID      string                `json:"control_config_id"`
-	NetworkIntent        NetworkIntent         `json:"network_intent"`
-	AdminCertificates    []AdminCertificate    `json:"admin_certificates"`
-	Targets              []TargetState         `json:"targets"`
-	Frontier             []FactFrontier        `json:"fact_frontier"`
-	PendingMaterialIDs   []string              `json:"pending_material_ids"`
-	InvalidMaterials     []MaterialRejection   `json:"invalid_materials"`
-	DeviceAuthorizations []DeviceAuthorization `json:"device_authorizations"`
-	Invites              []Invite              `json:"invites"`
-	Bindings             []EnrollmentBind      `json:"bindings"`
-	EndpointGenerations  []EndpointGeneration  `json:"endpoint_generations"`
-	ControlJoins         []ControlJoinBinding  `json:"control_joins"`
+	InternetRangeSummaries []InternetRangeSummary    `json:"internet_range_summaries,omitempty"`
+	InternetRangeFrontier  *InternetRangeFrontier    `json:"range_frontier,omitempty"`
+	InternetRanges         *[]InternetRangeReference `json:"internet_ranges,omitempty"`
+	Schema                 int                       `json:"schema"`
+	NetworkID              string                    `json:"network_id"`
+	Config                 ControlConfig             `json:"control_config"`
+	ControlConfigID        string                    `json:"control_config_id"`
+	NetworkIntent          NetworkIntent             `json:"network_intent"`
+	AdminCertificates      []AdminCertificate        `json:"admin_certificates"`
+	Targets                []TargetState             `json:"targets"`
+	Frontier               []FactFrontier            `json:"fact_frontier"`
+	PendingMaterialIDs     []string                  `json:"pending_material_ids"`
+	InvalidMaterials       []MaterialRejection       `json:"invalid_materials"`
+	DeviceAuthorizations   []DeviceAuthorization     `json:"device_authorizations"`
+	Invites                []Invite                  `json:"invites"`
+	Bindings               []EnrollmentBind          `json:"bindings"`
+	EndpointGenerations    []EndpointGeneration      `json:"endpoint_generations"`
+	ControlJoins           []ControlJoinBinding      `json:"control_joins"`
 }
 
 func (projection Projection) CurrentTarget(kind, id string) (TargetState, bool) {
@@ -195,10 +199,13 @@ func (config ControlConfig) Validate() error {
 		}
 		nodes[member.NodeID], keys[member.PublicKey] = true, true
 	}
+	if config.RangeSeal != nil && config.RangeSeal.Validate() != nil {
+		return errors.New("control range seal is invalid")
+	}
 	if config.Operation != "genesis" {
 		return validateControlConfigSuccessor(config)
 	}
-	if config.PreviousConfigID != "" || len(config.SealedKeys) != 0 || config.TargetNodeID != "" || config.OriginPromises != nil || config.Join != nil || config.Invalidation != nil {
+	if config.PreviousConfigID != "" || len(config.SealedKeys) != 0 || config.TargetNodeID != "" || config.OriginPromises != nil || config.Join != nil || config.Invalidation != nil || config.RangeSeal != nil {
 		return errors.New("initial ControlConfig contains successor fields")
 	}
 	return nil

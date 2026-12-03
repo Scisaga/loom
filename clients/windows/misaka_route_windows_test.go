@@ -79,3 +79,42 @@ func TestGUIMisakaServicePolicyNavigationRequiresConfirmation(t *testing.T) {
 		t.Fatal("confirmed Internet Policy was not selected or changed the available choices")
 	}
 }
+
+func TestGUIMisakaServicePolicyFieldHasVisibleOutline(t *testing.T) {
+	app := newProfileGUITestWindow(t)
+	colors := app.misakaColors()
+	procMisakaSetFocus.Call(0)
+	control := app.controls.routeCombo
+	field, window := guiWindowRect(t, control), guiWindowRect(t, app.hwnd)
+	pathPanel := guiWindowRect(t, app.controls.pathsValue)
+	assertField := func(wantBorder uint32) {
+		t.Helper()
+		picture := readProfileGUITestWindow(t, app)
+		pixel := func(x, y int32) uint32 {
+			p := picture.NRGBAAt(int(x-window.left), int(y-window.top))
+			return uint32(p.R)<<16 | uint32(p.G)<<8 | uint32(p.B)
+		}
+		x := (field.left + field.right) / 2
+		if got := pixel(x, field.top); got != wantBorder {
+			t.Errorf("policy field outline = %#06x, want %#06x", got, wantBorder)
+		}
+		if got := pixel(x, (field.top+field.bottom)/2); got != colors.surface {
+			t.Errorf("policy field fill = %#06x, want %#06x", got, colors.surface)
+		}
+	}
+	assertField(colors.outline)
+
+	app.routeUpdating = true
+	procSendMessage.Call(control, portableCBShowDropDown, 1, 0)
+	t.Cleanup(app.closeMisakaRouteDropDown)
+	if dropped, _, _ := procSendMessage.Call(control, portableCBGetDroppedState, 0, 0); dropped == 0 {
+		t.Fatal("native policy menu did not open")
+	}
+	assertField(colors.accent)
+	if got := guiWindowRect(t, app.controls.pathsValue); got != pathPanel {
+		t.Fatalf("policy menu moved the path panel: got %+v, want %+v", got, pathPanel)
+	}
+	app.closeMisakaRouteDropDown()
+	procMisakaSetFocus.Call(0)
+	assertField(colors.outline)
+}

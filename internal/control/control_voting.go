@@ -281,6 +281,15 @@ func (a *Authority) VoteControl(ctx context.Context, config ControlConfig, round
 	if err = a.verifyMemberProposalMaterials(config, inherited != nil, now); err != nil {
 		return ControlVote{}, err
 	}
+	rangePosition := a.rangePositionLocked()
+	ballots, err := readInternetRangeBallots(a.root, a.projection.Config, a.internetRanges.frontier, rangePosition,
+		ControlRound{Counter: 1, ProposerControlID: local.ControlID}, local)
+	if err != nil {
+		return ControlVote{}, err
+	}
+	if len(ballots.votes) != 0 {
+		return ControlVote{}, errors.New("recover the accepted range value before voting on the member successor")
+	}
 	if (config.Operation == "resign" || config.Operation == "rotate") && config.TargetNodeID == local.NodeID {
 		member, err := local.Member()
 		if err != nil {

@@ -53,7 +53,8 @@ URL 须带该端口。同一 URL 使用的全部地址须在该客户端端口�
 连接到其中可达的一台即可；解析成功不证明该节点健康、具备成员资格或有管理权限。该路径不依赖 SSH
 转发，也不要求离网笔记本解析 `control.loom`。
 
-Administration 的 Web certificates 区域导入、导出公开根，并显示承载 control 本机可验证的证书到期诊断。
+中控首次部署和后续更新须[自动安装网站证书并验收正式入口](configuration-model.md#中控网站证书的自动安装)。
+Administration → Endpoint certificates 提供公开根的导入和导出，并显示承载 control 本机可验证的证书到期诊断。
 其他 control 的叶材料没有本地副本时显示未知及承载者；到期诊断不表示网络可达。DNS 页面列出
 经认证的 serving 网站入口和带端口的链接，端口冲突时停止发布该名称并显示冲突。
 Mixed 客户端通过显式代理解析和访问该链接；Android/Windows TUN 返回真实网站 IP，并以同一组
@@ -113,6 +114,9 @@ Revoke 提交 `admin_certificate.delete`。交付值和授权生命周期的精�
 
 ## 生产网站证书切换门禁
 
+本部署由维护代理负责网站根的保管、公开根发布和中控网站证书的离线签发。设备持有人按需在自己的浏览器或系统里安装公开根。
+当年交付给 Windows 的 `control-root.crt` 与管理端留存副本已核对一致。该根用于 SSH 转发后的回环 HTTPS，证书中没有 `.loom` 名称约束。
+
 网站签发请求在承载 control 上通过以下入口准备；输出父目录须已存在且为 owner-only：
 
 ```bash
@@ -150,7 +154,7 @@ loom control website verify-certificate -request /private/demo-delivery/request.
 命令检查受约束根、原 CSR 公钥、精确名称、用途、有效期及直接签发链，回读公开摘要和到期时间。
 它不导入浏览器信任或激活入口；后续正式安装还须核对本机叶私钥并完成 prepared 预检和实际浏览器回读。
 
-在现有受认证 Web 的 Administration → Web certificates 上传单个公开根 PEM，可发布该根并回读、导出或撤销。
+在现有受认证 Web 的 Administration → Endpoint certificates 上传单个公开根 PEM，可发布该根并回读、导出或撤销。
 设备下一次认证刷新后取得同一公开根；Linux 可从已验证本机 View 列出并显式导出：
 
 ```bash
@@ -175,23 +179,27 @@ loom client website-root -state /var/lib/loom-device/state.json \
 新根已经安装，也不因目标模型已写好而删除当前可用证书。
 
 
-网站签回经上述核验后，沿已有 `control endpoint-inputs` 安装本机输入，再用 `control write` 提交
-prepared 与 serving。网站 EndpointGeneration 的 `website_trust_id` 必须引用已通过 Administration 或同一
+网站证书签回并通过上述核验后，中控部署流程须自动沿已有 `control endpoint-inputs` 安装本机输入，
+用 `control write` 提交 prepared，实际 TLS 预检通过后再推进 serving。网站 EndpointGeneration 的
+`website_trust_id` 必须引用已通过 Administration 或同一
 普通操作授权的根；`key_file` 必须定位该 control 原 CSR 目录中的 `key.pem`，`certificate_file`
 定位单张签回叶。网站根私钥不参与安装。正式输入安装会核对当前成员、原请求、公钥与完整根约束。
 同一 TCP 地址可按不同 SNI 分别提供原设备证书和 `control.loom` 网站证书；同名异证书的续签仍需
 另一个可验证的既有拨号地址，不能通过改写原代或关闭原设备通道强行预检。
 
-同一流程也可从承载 control 的 Administration → Web certificates 操作。已有入口行的
+需要人工维护时，可从承载 control 的 Administration → Endpoint certificates 调用同一流程。已有入口行的
 Prepare renewal 生成紧邻下一代的绑定请求；新入口使用 New entry ID 从第一代开始。下载的是上述
 规范请求 JSON，离线核验和签发要求不变。页面刷新及服务重启从原受保护文件回读，不重新生成叶键。
 选择已独立核验并授权的网站根、公开签回叶（可附加该精确根）、已提供的拨号地址与本机监听地址后，
 Validate and prepare entry 校验证书、安装不可变本机执行输入，再提交普通 prepared 事实。它不配置
 路由器或防火墙。输入一旦安装不可覆盖；提交前须核对地址，提交失败用相同输入重试。
 
-Activate after TLS preflight 沿同一正式操作重新核对实际地址与 TLS 协议，成功后仍须点击
-Verify this entry in browser。目标页面显示真实认证连接的入口、代和证书摘要；DNS 落在其他 control、
+Activate after TLS preflight 沿同一正式操作重新核对实际地址与 TLS 协议。激活后通过
+Verify this entry in browser 在入网浏览器中核对实际连接的入口、代和证书摘要。DNS 落在其他 control、
 旧代连接复用或 SSH 调试入口均不能得到“新代已验证”。从新代实际连接可排空并退休旧代；零会话检查
 未通过时保留 draining，待会话结束再重试。验证失败时，可从仍有效的旧入口或受保护 CLI 显式停止
 失败的新代。下载叶、链和根只包含公开证书，不导出私钥、不安装浏览器信任。生产签回和激活的实际
 范围仍以[实施状态](../progress.md)为准。
+
+2026-11-30 的生产回读确认中控已有原网站 CSR，网络尚未发布网站公开根，也没有已启用的网站入口。
+后续部署从原请求核对签回材料，安装及正式网址验收仍待完成。

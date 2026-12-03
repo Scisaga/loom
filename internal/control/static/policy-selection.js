@@ -1,4 +1,33 @@
-import {canonical,esc,list,reportIsCurrent} from './model.js';
+import {canonical,esc,list,reportedServiceDisabled,reportedServicePolicy,reportIsCurrent} from './model.js';
+
+export function fixedPolicyExitLabel(policy,devices){
+ const scope=policy.exit_scope;
+ if(policy.action!=='allow'||!scope)return '';
+ if(scope.mode==='none'&&policy.allow_direct===true)return 'Direct';
+ if(scope.mode!=='only'||list(scope.node_ids).length!==1||policy.allow_direct!==false)return '';
+ const id=scope.node_ids[0];
+ return 'Fixed exit · '+(list(devices).find(device=>device.id===id)?.name||id);
+}
+
+export function policyDisplayNames(policies,devices){
+ const groups=new Map(),names=new Map();
+ for(const policy of policies){
+  const name=policy.name||policy.id,key=JSON.stringify([policy.service_id,name]);
+  if(!groups.has(key))groups.set(key,[]);
+  groups.get(key).push(policy);
+  names.set(policy.id,name);
+ }
+ for(const group of groups.values()){
+  if(group.length===1)continue;
+  const exits=group.map(policy=>fixedPolicyExitLabel(policy,devices));
+  group.forEach((policy,index)=>{
+   const exit=exits[index],name=names.get(policy.id);
+   const qualifier=exit&&exits.indexOf(exit)===exits.lastIndexOf(exit)?exit:[exit,policy.id].filter(Boolean).join(' · ');
+   names.set(policy.id,`${qualifier} · ${name}`);
+  });
+ }
+ return names;
+}
 
 // Disposable groups of existing authorization references, never new grants.
 export function devicePolicyGroups(projection,device){
@@ -17,20 +46,23 @@ export function devicePolicyGroups(projection,device){
 export function deviceAccessSummaryHTML(projection,device,now){
  if(!list(device.roles).includes('access'))return '<span class="dim">No access role</span>';
  const groups=devicePolicyGroups(projection,device),items=groups.flatMap(v=>v.items),available=items.filter(v=>v.available),serviceCount=groups.filter(v=>v.items.some(item=>item.available)).length,unavailable=items.length-available.length;
- const report=device.evidence,selected=items.find(v=>v.id===report?.policy_id),service=groups.find(v=>v.items.includes(selected))?.service;
- let policy,reason='';
+ const report=device.evidence;
+ let reason='';
  if(!device.authorized||device.conflicted)reason='Not currently authorized';
  else if(!report)reason='No device report';
  else if(report.freshness==='clock_unknown'||Date.parse(report.reported_at)>now+5000)reason='Report time unconfirmed';
  else if(!reportIsCurrent(report,now))reason='Report expired';
  else if(!report.view_digest||report.runtime?.applied_view_digest!==report.view_digest)reason='Configuration not applied';
- else if(!report.policy_id)reason='Not selected';
- else if(!selected?.available||service?.kind!=='internet')reason='Policy reference unavailable';
- else policy=selected.policy;
+ const choices=reason?[]:groups.flatMap(({service,items})=>{
+  if(service?.kind!=='internet'||reportedServiceDisabled(report,service))return [];
+  const item=items.find(v=>v.available&&v.id===reportedServicePolicy(report,service));
+  return item?[{policy:item.policy,service}]:[];
+ });
+ if(!reason&&!choices.length)reason=!report.service_policy_ids&&report.policy_id?'Policy reference unavailable':'Not selected';
  const label=device.authorized&&!device.conflicted?'Authorized':['open','bound'].includes(device.enrollment)?'Planned':'Previous';
- const context=policy?service.name||service.id:reason==='Not selected'?'Awaiting client selection':reason;
- const choice=policy?`<a class="device-internet-policy" href="/policies?policy=${encodeURIComponent(policy.id)}" data-nav title="${esc(policy.name||policy.id)}">${esc(policy.name||policy.id)}</a>`:`<b>${reason==='Not selected'?'Not selected':'Unknown'}</b>`;
- return `<div class="device-access-summary" data-device-access-summary="${esc(device.id)}"><div class="device-internet-choice" data-internet-policy="${esc(policy?.id||'')}"><span class="dim">Current Internet</span>${choice}</div><span class="device-access-context" title="${esc(context)}">${esc(context)}</span><span class="device-access-count" data-device-policy-count>${label}: ${serviceCount} ${serviceCount===1?'service':'services'} · ${available.length} ${available.length===1?'policy':'policies'}</span>${unavailable?`<span class="device-access-unavailable">${unavailable} unavailable reference${unavailable===1?'':'s'}</span>`:''}<a class="device-access-details" href="/devices/${encodeURIComponent(device.id)}?section=access" data-nav>View access</a></div>`;
+ const context=choices.length===1?choices[0].service.name||choices[0].service.id:choices.length?`${choices.length} enabled Internet services`:reason==='Not selected'?'Awaiting client selection':reason;
+ const current=choices.map(({policy,service})=>`<a class="device-internet-policy" href="/policies?policy=${encodeURIComponent(policy.id)}" data-nav title="${esc(service.name||service.id)}">${esc(policy.name||policy.id)}</a>`).join(' · ');
+ return `<div class="device-access-summary" data-device-access-summary="${esc(device.id)}"><div class="device-internet-choice" data-internet-policy="${esc(choices.map(v=>v.policy.id).join(' '))}"><span class="dim">Current Internet</span>${current?`<span>${current}</span>`:`<b>${reason==='Not selected'?'Not selected':'Unknown'}</b>`}</div><span class="device-access-context" title="${esc(context)}">${esc(context)}</span><span class="device-access-count" data-device-policy-count>${label}: ${serviceCount} ${serviceCount===1?'service':'services'} · ${available.length} ${available.length===1?'policy':'policies'}</span>${unavailable?`<span class="device-access-unavailable">${unavailable} unavailable reference${unavailable===1?'':'s'}</span>`:''}<a class="device-access-details" href="/devices/${encodeURIComponent(device.id)}?section=access" data-nav>View access</a></div>`;
 }
 
 // Per-device business-path observations, never a shared Policy health flag.
@@ -54,7 +86,8 @@ export function policyPathOptions(projection,deviceID,policy,now,reviewedTargets
  if(report.freshness==='clock_unknown'||Date.parse(report.reported_at)>now+5000)return unknown('Device report time needs checking.');
  if(!reportIsCurrent(report,now))return unknown('Device report has expired.');
  if(report.runtime?.state!=='running'||!report.view_digest||report.runtime.applied_view_digest!==report.view_digest)return unknown('No running, applied configuration report.');
- const selectedPolicy=service.kind==='local_network'?report.lan_policy_ids?.[service.id]:report.policy_id;
+ if(reportedServiceDisabled(report,service))return unknown('This Service is disabled by the client.');
+ const selectedPolicy=reportedServicePolicy(report,service);
  if(!selectedPolicy)return unknown('Waiting for the client to select a Policy.');
  if(selectedPolicy!==policy.id)return unknown('This Policy is available but is not selected by this client.');
  const mode=current.name||current.id;
@@ -86,21 +119,23 @@ export function refreshPolicyRuntime(root,projection,now){
  }
 }
 
-const policyLabel=(policy,service)=>`${policy.name||policy.id} · ${service?.name||policy.service_id}`;
+const policyLabel=(policy,service,name)=>`${name} · ${service?.name||policy.service_id}`;
 const selectedTag=(id,label)=>`<span class="selected-node-tag">${esc(label)}<button type="button" data-policy-remove="${esc(id)}" aria-label="Remove ${esc(label)}">×</button></span>`;
 export function policyChoicesHTML(selected,policies,services,targets,context={}){
  const values=[...policies].sort((a,b)=>(a.name||a.id).localeCompare(b.name||b.id));
  for(const id of selected)if(!values.some(p=>p.id===id))values.push({id,name:id,service_id:'',unavailable:true});
+ const names=policyDisplayNames(values,context.projection?.devices);
  const rows=values.map(p=>{
-  const service=services.find(s=>s.id===p.service_id),unavailable=p.unavailable||p.action!=='allow'||!service||targets.some(t=>((t.target_kind==='policy'&&t.target_id===p.id)||(t.target_kind==='service'&&t.target_id===p.service_id))&&(t.deleted||t.conflicted)),label=policyLabel(p,service),name=p.name||p.id,description=[service?.name||p.service_id,service?(service.kind==='local_network'?'Shared LAN':'Internet'):''].filter(Boolean).join(' · ');
+  const service=services.find(s=>s.id===p.service_id),unavailable=p.unavailable||p.action!=='allow'||!service||targets.some(t=>((t.target_kind==='policy'&&t.target_id===p.id)||(t.target_kind==='service'&&t.target_id===p.service_id))&&(t.deleted||t.conflicted)),name=names.get(p.id),label=policyLabel(p,service,name),description=[service?.name||p.service_id,service?(service.kind==='local_network'?'Shared LAN':'Internet'):''].filter(Boolean).join(' · ');
   return `<label data-policy-option="${esc([label,service?.local_network?.gateway_node_id||'',p.id].join(' '))}" data-policy-label="${esc(label)}"><input type="checkbox" name="policy_id" value="${esc(p.id)}" ${selected.includes(p.id)?'checked':''} ${unavailable?'disabled data-policy-unavailable':''}><span class="policy-option-identity"><span title="${esc(name)}">${esc(name)}</span><small title="${esc(description)}">${esc(description)}</small></span>${unavailable?'<span class="policy-option-unavailable"><span title="Unavailable reference">Unavailable reference</span><small title="Remove the selected tag explicitly.">Remove the selected tag explicitly.</small></span>':policyRuntimeHTML(p,context,false,true)}</label>`;
  }).join('');
- return `<div class="policy-picker"><div class="policy-tags">${selected.map(id=>{const p=values.find(p=>p.id===id);return selectedTag(id,policyLabel(p,services.find(s=>s.id===p.service_id)))}).join('')}</div><details><summary><span data-policy-picker-label aria-live="polite">Find a policy…</span><span aria-hidden="true">⌄</span></summary><div class="node-picker-popup"><div class="policy-picker-toolbar"><input type="search" data-policy-search aria-label="Find a policy or service" placeholder="Policy, service or gateway"><button type="button" data-policy-select-all disabled>Select all policies</button></div>${rows||'<p>No policies. Joining without business access is allowed.</p>'}</div></details></div><p class="tiny dim">Authorize the policies this device may choose. The client chooses one internet Policy at a time. LAN access is authorized separately.</p><div data-selected-policy-summary></div>`;
+ return `<div class="policy-picker"><div class="policy-tags">${selected.map(id=>{const p=values.find(p=>p.id===id);return selectedTag(id,policyLabel(p,services.find(s=>s.id===p.service_id),names.get(id)))}).join('')}</div><details><summary><span data-policy-picker-label aria-live="polite">Find a policy…</span><span aria-hidden="true">⌄</span></summary><div class="node-picker-popup"><div class="policy-picker-toolbar"><input type="search" data-policy-search aria-label="Find a policy or service" placeholder="Policy, service or gateway"><button type="button" data-policy-select-all disabled>Select all policies</button></div>${rows||'<p>No policies. Joining without business access is allowed.</p>'}</div></details></div><p class="tiny dim">Authorize the policies this device may choose. The client chooses one Policy per enabled Service.</p><div data-selected-policy-summary></div>`;
 }
 export function syncPolicyChoices(form,services,canCopy=false,context={}){
  const picker=form.querySelector('.policy-picker');if(!picker)return;
  context={...context,reviewedTargets:form.dataset.targets?JSON.parse(form.dataset.targets):undefined};
  const policies=JSON.parse(form.dataset.policies),selected=[...picker.querySelectorAll('[name=policy_id]:checked')];
+ const names=policyDisplayNames(policies,context.projection?.devices);
  const eligible=[...picker.querySelectorAll('[name=policy_id]:enabled')],remaining=eligible.some(input=>!input.checked),all=eligible.length>0&&!remaining,button=picker.querySelector('[data-policy-select-all]');
  button.disabled=!remaining;button.textContent=all?'All '+eligible.length+' selected':'Select all policies';
  picker.querySelector('[data-policy-picker-label]').textContent=all&&selected.length===eligible.length?'All '+selected.length+' policies selected':selected.length?selected.length+' policies selected':'Find a policy…';
@@ -108,8 +143,14 @@ export function syncPolicyChoices(form,services,canCopy=false,context={}){
  const summary=form.querySelector('[data-selected-policy-summary]'),summaries=selected.map(input=>{
   const p=policies.find(p=>p.id===input.value),s=services.find(s=>s.id===p?.service_id);
   if(!p||!s||input.hasAttribute('data-policy-unavailable'))return `<section class="selected-policy-summary bad">${esc(input.closest('label').dataset.policyLabel)} · unavailable. Remove or review this reference before submitting.</section>`;
-  const scope=v=>v?.mode==='any'?'unrestricted':v?.mode==='none'?'none':list(v?.node_ids).join(', '),rule=p.action==='deny'?'Deny this service':s.kind==='local_network'?`Fixed LAN gateway ${s.local_network.gateway_node_id} · entry ${scope(p.entry_scope)} · transit ${scope(p.relay_scope)}`:`${p.allow_direct?'Direct, or ':''}entry ${scope(p.entry_scope)} · transit ${scope(p.relay_scope)} · exit ${scope(p.exit_scope)}`,targets=s.kind==='local_network'?s.local_network.virtual_prefix+' → '+s.local_network.local_prefix:list(s.matchers).map(v=>(v.kind==='dns_suffix'?'.':'')+v.value).join(' + ');
-  return `<section class="selected-policy-summary"><div class="sectionhead"><span class="mono">${esc(p.name||p.id)}</span><span>${esc(s.name||s.id)} · ${s.kind==='local_network'?'Shared LAN':'Internet'}</span><a href="/policies?policy=${encodeURIComponent(p.id)}" data-nav>View rules →</a></div><p>${esc(rule)}</p><small class="mono">${esc(targets)}</small>${policyRuntimeHTML(p,context,true,true)}${canCopy?`<button type="button" data-copy-policy="${esc(p.id)}">Copy for this device</button>`:''}</section>`;
+  const scope=v=>v?.mode==='any'?'unrestricted':v?.mode==='none'?'none':list(v?.node_ids).join(', ');
+  const path=`entry ${scope(p.entry_scope)} · transit ${scope(p.relay_scope)}`;
+  let rule=p.allow_direct?'Direct, or '+path:path;
+  if(s.kind==='local_network')rule=`Fixed LAN gateway ${s.local_network.gateway_node_id} · ${path}`;
+  else if(p.exit_scope?.mode==='none')rule=p.allow_direct?'Direct':'No exit allowed';
+  else rule+=` · exit ${scope(p.exit_scope)}`;
+  const targets=s.kind==='local_network'?s.local_network.virtual_prefix+' → '+s.local_network.local_prefix:list(s.matchers).map(v=>(v.kind==='dns_suffix'?'.':'')+v.value).join(' + ');
+  return `<section class="selected-policy-summary"><div class="sectionhead"><span class="mono">${esc(names.get(p.id))}</span><span>${esc(s.name||s.id)} · ${s.kind==='local_network'?'Shared LAN':'Internet'}</span><a href="/policies?policy=${encodeURIComponent(p.id)}" data-nav>View rules →</a></div><p>${esc(rule)}</p><small class="mono">${esc(targets)}</small>${policyRuntimeHTML(p,context,true,true)}${canCopy?`<button type="button" data-copy-policy="${esc(p.id)}">Copy for this device</button>`:''}</section>`;
  }).join('');
  summary.innerHTML=summaries?`<div class="policy-summary-heading"><h3>Selected policy details</h3><span class="tiny dim" data-policy-summary-range></span></div><div class="policy-summary-list" data-policy-summary-list role="region" aria-label="Selected policy details" tabindex="0">${summaries}</div><nav class="policy-summary-pagination" aria-label="Selected policy pages"><button type="button" data-policy-summary-page="-1">Previous</button><span data-policy-summary-page-status role="status" aria-live="polite"></span><button type="button" data-policy-summary-page="1">Next</button></nav>`:'<p class="dim policy-empty">Join only · no business access.</p>';
  showPolicySummaryPage(summary,Number(summary.dataset.page)||0);
@@ -127,9 +168,6 @@ function showPolicySummaryPage(summary,page){
  summary.querySelector('.policy-summary-pagination').hidden=pages===1;
  summary.querySelector('[data-policy-summary-list]').scrollTop=0;
 }
-export function policyPickerOutsideClick(event){
- for(const details of document.querySelectorAll('.policy-picker>details[open]'))if(!details.parentElement.contains(event.target))details.open=false;
-}
 export function policyPickerInput(event){const input=event.target.closest('[data-policy-search]');if(!input)return;for(const row of input.closest('.policy-picker').querySelectorAll('[data-policy-option]'))row.hidden=!row.dataset.policyOption.toLowerCase().includes(input.value.toLowerCase())}
 export function policyPickerClick(event){
  const button=event.target.closest('[data-policy-remove],[data-policy-select-all],[data-policy-summary-page]');if(!button)return false;
@@ -144,4 +182,8 @@ export function policyPickerClick(event){
  }
  return true;
 }
-export function policyPickerKey(event){const picker=event.target.closest('.policy-picker');if(!picker)return;if(event.key==='Escape'){picker.querySelector('details').open=false;picker.querySelector('summary').focus();event.preventDefault()}else if(event.key==='Enter'&&event.target.matches('[data-policy-search]')){event.preventDefault();const input=[...picker.querySelectorAll('[data-policy-option]')].find(v=>{const input=v.querySelector('input');return !v.hidden&&!input.disabled&&!input.checked})?.querySelector('input');input?.click()}}
+export function policyPickerKey(event) {
+ if (event.key !== 'Enter' || event.isComposing || !event.target.matches('[data-policy-search]')) return;
+ event.preventDefault();
+ event.target.closest('.policy-picker').querySelector('[data-policy-option]:not([hidden]) input:enabled:not(:checked)')?.click();
+}

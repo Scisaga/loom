@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1586" height="1344" viewBox="0 0 1586 1344" role="document" aria-labelledby="svg-title svg-desc">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1586" height="1024" viewBox="0 0 1586 1024" role="document" aria-labelledby="svg-title svg-desc">
   <title id="svg-title">policies-new — Loom control center</title>
   <desc id="svg-desc">Loom control center: policies-new.</desc>
   <defs>
-    <marker id="route-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth"><path d="M0 0L8 4L0 8Z" fill="#4D78D1"/></marker>
+    <marker id="route-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth"><path d="M0 0L8 4L0 8Z" fill="#466FC2"/></marker>
     <symbol id="icon-grid" viewBox="0 0 16 16"><rect x="1.5" y="1.5" width="5" height="5" rx="1"/><rect x="9.5" y="1.5" width="5" height="5" rx="1"/><rect x="1.5" y="9.5" width="5" height="5" rx="1"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/></symbol>
     <symbol id="icon-node" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="5" rx="1"/><rect x="2" y="9" width="12" height="5" rx="1"/><circle cx="4" cy="4.5" r=".6"/><circle cx="4" cy="11.5" r=".6"/></symbol>
     <symbol id="icon-topology" viewBox="0 0 16 16"><path d="M4 4l4 4 4-4M8 8v4"/><circle cx="3" cy="3" r="1.7"/><circle cx="13" cy="3" r="1.7"/><circle cx="8" cy="13" r="1.7"/></symbol>
@@ -23,16 +23,19 @@
     <symbol id="icon-chevron" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></symbol>
     <symbol id="icon-filter" viewBox="0 0 16 16"><path d="M2 4h12M4 8h8m-6 4h4"/></symbol>
     <style><![CDATA[
-    .ui { font-family: Inter, "Atkinson Hyperlegible Next", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill:#1B201D }
+    .ui { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; fill:#181B1A }
     .mono { font-family: "Intel One Mono", "SFMono-Regular", Consolas, monospace }
-    .title { font-size:28px; font-weight:700; letter-spacing:-.5px }
-    .section { font-size:17px; font-weight:650; letter-spacing:-.2px }
+    .title { font-size:29px; font-weight:700; letter-spacing:-.4px }
+    .section { font-size:16px; font-weight:500 }
     .metric { font-size:22px; font-weight:650; letter-spacing:-.3px }
     .body { font-size:14px }
     .small { font-size:12px }
     .tiny { font-size:11px }
     .micro { font-size:10px }
-    .eyebrow { font-size:11px; font-weight:700; letter-spacing:1px }
+    .eyebrow { font-size:11px; font-weight:600; letter-spacing:.35px }
+    .column-label { font-size:12px; font-weight:500 }
+    .tab-current { font-weight:600 }
+    .numeric { font-variant-numeric:tabular-nums }
     .muted { fill:#6E7771 }
     .faint { fill:#929B95 }
     .green { fill:#218A61 }
@@ -43,225 +46,662 @@
     .nav { font-size:13px }
     .nav-icon { fill:none; stroke:#79837D; stroke-width:1.45; stroke-linecap:round; stroke-linejoin:round }
     .nav-active { fill:none; stroke:#1B201D; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round }
-    .rule { stroke:#E5EAE6; stroke-width:1 }
+    .rule { stroke:#E2E6E3; stroke-width:1 }
     .dash { stroke:#ABB7AF; stroke-width:1.5; stroke-dasharray:5 5; fill:none }
     .link { stroke:#B8C4BC; stroke-width:2; fill:none }
-    .selected { stroke:#4D78D1; stroke-width:2.3; fill:none; marker-end:url(#route-arrow) }
+    .selected { stroke:#466FC2; stroke-width:2.3; fill:none; marker-end:url(#route-arrow) }
+    a:focus-visible { outline:2px solid #466FC2; outline-offset:3px }
 ]]></style>
   </defs>
-  <rect width="1586" height="1344" fill="#FCFDFC"/>
+  <rect width="1586" height="1048" fill="#FCFCFB"/>
+  <g id="new-policy-private" class="new-policy-target"/>
+  <g id="new-policy-draft-private" class="new-policy-draft">
+  <rect width="1586" height="768" fill="#FCFCFB"/>
   <rect x="0" y="0" width="1586" height="58" fill="#FFFFFF"/>
   <line class="rule" x1="0" y1="57" x2="1586" y2="57"/>
   <svg x="18" y="8" width="39" height="39" viewBox="127 112 1000 1000"><g transform="translate(0.000000,1254.000000) scale(1.000000,-1.000000)"><path d="M616 1108 c-67 -49 -118 -133 -129 -209 0 -6 0 -6 -14 -1 -75 27 -166 24 -239 -6 -13 -5 -14 -7 -11 -29 12 -80 53 -155 115 -211 l9 -8 -6 -5 c-61 -53 -100 -121 -114 -200 -5 -31 -5 -38 4 -42 57 -26 138 -34 203 -20 13 2 22 5 39 10 14 5 14 5 15 -2 9 -70 60 -155 121 -204 17 -15 18 -15 34 -2 47 37 87 93 107 151 7 20 16 52 16 60 0 4 1 4 12 0 72 -28 158 -27 236 3 17 6 17 7 15 27 -8 79 -49 159 -111 215 l-9 9 10 9 c61 53 105 139 114 219 2 15 1 16 -28 26 -75 25 -156 25 -227 -2 -4 -1 -8 -2 -8 -2 -1 0 -2 7 -3 15 -15 81 -60 152 -126 198 -12 9 -14 9 -25 1z M639 1084 c105 -82 142 -225 92 -356 -7 -18 -7 -17 -16 -17 -4 0 -8 1 -8 1 -1 1 1 7 4 15 32 78 30 170 -5 243 -16 35 -40 66 -68 88 -9 8 -11 8 -20 0 -47 -39 -82 -103 -93 -169 -1 -7 -2 -12 -2 -13 -1 0 -17 8 -17 9 -1 1 4 27 7 40 13 44 37 89 68 124 15 16 44 43 47 43 0 0 5 -3 11 -8z M638 1031 c77 -72 98 -200 50 -307 -3 -8 -5 -11 -7 -12 -2 -1 -17 -1 -18 0 -1 0 2 6 5 12 44 94 31 213 -31 278 -10 11 -12 10 -29 -12 -26 -36 -44 -83 -47 -128 0 -6 -1 -11 -1 -11 -1 0 -6 4 -16 11 -4 3 2 39 12 67 13 41 41 84 68 108 4 4 3 4 14 -6z M635 973 c24 -33 37 -74 40 -124 l0 -15 -10 -10 c-11 -11 -23 -25 -32 -38 -6 -8 -5 -9 -13 3 -9 13 -19 24 -30 36 l-10 10 0 13 c3 48 18 94 42 128 6 7 6 7 13 -3z M413 893 c79 -13 148 -56 193 -118 12 -17 11 -15 6 -26 -3 -6 -5 -10 -5 -10 0 0 -4 6 -9 13 -66 103 -190 147 -314 114 -20 -6 -21 -6 -14 -34 15 -60 54 -120 102 -158 9 -8 9 -7 0 -12 -9 -6 -8 -6 -18 2 -57 48 -97 120 -110 196 -2 14 -3 13 7 16 22 9 53 16 85 19 13 2 61 0 77 -2z M923 895 c30 -3 83 -16 89 -22 2 -2 -7 -43 -14 -64 -34 -100 -109 -176 -200 -203 -23 -7 -59 -13 -61 -11 -2 2 -8 16 -8 16 0 1 7 2 16 2 74 9 136 45 185 108 27 35 49 81 57 120 4 17 3 19 -13 24 -62 19 -135 15 -193 -9 -9 -4 -9 -5 -9 7 l0 10 9 3 c25 10 56 17 83 19 9 1 50 1 59 0z M400 854 c70 -9 134 -47 176 -104 7 -11 21 -34 21 -36 0 -2 -6 -24 -7 -25 0 -1 -4 5 -8 13 -38 76 -106 124 -190 134 -14 2 -49 1 -62 -1 -16 -3 -18 -5 -12 -21 14 -42 48 -88 87 -117 7 -5 13 -10 13 -10 0 -1 -17 -9 -18 -9 -5 0 -42 35 -56 52 -24 29 -46 72 -54 105 -3 11 -3 10 11 14 30 8 67 10 99 5z M926 854 c13 -1 39 -7 40 -9 2 -2 -8 -34 -17 -55 -43 -93 -125 -152 -220 -158 l-11 0 -6 9 c-3 5 -5 9 -5 9 0 1 8 1 18 1 56 0 107 23 153 69 29 29 59 79 63 104 1 10 -11 13 -53 12 -42 0 -71 -6 -107 -24 -12 -6 -11 -6 -10 5 1 4 1 9 1 10 0 3 1 3 13 8 45 19 93 26 141 19z M391 816 c30 -3 68 -16 91 -32 l6 -3 4 -15 c4 -16 10 -34 16 -47 4 -11 4 -11 -3 -11 -12 -2 -37 -6 -48 -9 -16 -4 -14 -4 -26 4 -38 25 -67 57 -86 96 -7 15 -7 16 0 17 10 1 36 1 46 0z M914 816 c3 -2 2 -5 -4 -18 -19 -39 -53 -75 -89 -97 l-8 -5 -11 3 c-15 4 -33 8 -45 9 -6 1 -11 2 -11 2 -1 0 1 7 4 14 6 17 12 36 15 48 l1 9 9 5 c27 15 55 25 85 30 10 1 51 1 54 0z M669 789 c-4 -19 -7 -27 -14 -39 -10 -18 -20 -39 -29 -64 -1 -4 -2 -5 -10 -9 -9 -5 -9 -5 -5 11 10 40 28 75 51 103 10 12 10 12 7 -2z M529 746 c14 -16 17 -20 25 -37 8 -17 22 -42 30 -54 5 -9 6 -24 1 -26 -7 -2 -13 5 -35 46 -15 28 -35 75 -35 83 0 2 7 -4 14 -12z M721 691 c25 -1 43 -3 61 -8 4 0 2 -2 -8 -5 -19 -6 -28 -7 -48 -6 -12 1 -29 1 -46 1 -36 -1 -37 -1 -33 11 2 7 1 6 24 7 12 0 23 1 26 1 2 0 13 0 24 -1z M525 681 c5 -10 5 -10 -7 -10 -120 -9 -223 -101 -248 -221 -4 -22 -4 -23 11 -28 61 -19 132 -16 192 7 5 2 9 3 10 3 0 0 0 -5 0 -10 l1 -9 -9 -4 c-62 -24 -145 -25 -216 -1 -17 5 -16 4 -14 15 15 104 74 190 160 235 34 17 63 25 108 30 8 1 7 2 12 -7z M638 655 l9 -4 0 -10 c1 -13 2 -12 -10 -19 l-9 -6 -10 6 -9 6 -1 11 0 11 9 5 c12 6 11 6 21 0z M683 651 c0 -1 6 -10 12 -21 18 -30 29 -54 39 -82 6 -19 6 -19 -4 -9 -16 16 -22 25 -30 42 -7 14 -25 48 -30 54 -2 3 -3 15 -1 16 1 2 13 1 14 0z M546 642 c3 -5 5 -9 5 -9 0 -1 -7 -1 -16 -1 -94 0 -185 -66 -216 -155 -7 -22 -6 -23 23 -27 44 -5 89 3 131 21 7 3 13 6 13 6 0 -1 -1 -5 -1 -11 l-1 -11 -11 -5 c-53 -22 -115 -26 -174 -12 -11 3 -10 3 -9 10 8 39 30 82 58 115 44 53 119 88 184 88 l9 0 5 -9z M902 622 c45 -39 79 -92 96 -151 5 -19 10 -43 10 -51 l1 -7 -14 -5 c-89 -30 -180 -22 -253 22 -40 25 -68 49 -93 83 l-7 10 4 7 c7 13 6 12 12 3 73 -104 198 -148 317 -110 12 4 13 4 8 27 -9 42 -31 88 -59 123 -8 10 -33 35 -42 41 -6 5 -6 5 2 11 9 6 8 6 18 -3z M542 610 c10 -1 27 -1 38 -1 l20 0 8 -5 c4 -2 8 -4 8 -5 0 0 -1 -2 -2 -4 l-1 -4 -43 0 c-45 1 -55 2 -81 7 -8 1 -14 3 -15 3 0 1 15 6 27 8 15 3 15 3 20 2 2 0 11 0 21 -1z M661 609 c5 -9 -53 -107 -73 -125 -3 -3 -3 0 1 14 4 17 8 26 14 37 12 18 31 52 34 60 1 2 4 5 11 10 11 7 11 7 13 4z M863 604 c48 -36 83 -90 98 -148 2 -7 3 -14 3 -14 -1 -1 -5 -3 -11 -4 -90 -23 -180 3 -247 69 -17 18 -42 51 -42 56 0 2 9 20 10 20 0 0 3 -4 5 -8 36 -66 102 -112 177 -124 12 -2 51 -2 64 0 19 4 21 5 17 17 -15 50 -55 103 -97 128 -1 1 -2 2 -2 2 0 1 17 10 19 10 0 0 3 -2 6 -4z M458 585 c12 -4 37 -9 48 -11 8 0 7 0 3 -10 -5 -13 -13 -36 -16 -49 -3 -13 -2 -12 -19 -21 -38 -19 -72 -26 -112 -25 -22 1 -23 1 -23 5 3 13 23 45 41 67 16 18 58 49 64 48 1 -1 7 -2 14 -4z M824 583 c35 -22 63 -53 81 -89 6 -12 11 -22 10 -23 -4 -3 -47 -2 -68 2 -26 5 -69 24 -82 35 0 1 -2 8 -4 17 -2 9 -6 23 -10 32 -6 19 -6 18 1 19 14 1 57 11 59 13 1 1 4 0 13 -6z M553 570 c1 -1 1 -2 -2 -7 -11 -21 -21 -55 -26 -82 -15 -86 17 -180 82 -245 20 -20 19 -20 40 0 44 45 71 101 82 165 1 6 2 11 2 11 0 1 4 -1 9 -4 l8 -4 0 -5 c-11 -74 -51 -146 -110 -198 -12 -10 -10 -10 -21 -1 -77 65 -122 167 -113 259 3 34 14 74 26 103 l4 9 9 0 c5 0 9 0 10 -1z M597 570 c0 -1 -4 -9 -8 -18 -43 -88 -35 -184 20 -258 15 -20 17 -21 27 -10 30 33 52 90 57 145 0 11 0 11 10 3 10 -7 9 -6 7 -19 -7 -62 -34 -117 -76 -161 l-7 -7 -8 8 c-51 50 -82 131 -77 200 3 35 12 70 28 103 l7 14 10 0 c5 0 10 0 10 0z M639 493 c5 -6 14 -17 22 -24 l13 -14 0 -8 c0 -44 -14 -93 -38 -130 -9 -14 -9 -14 -13 -8 -26 35 -42 84 -42 127 l0 11 12 12 c11 12 22 25 31 38 3 4 6 7 6 7 0 0 4 -5 9 -11z" fill="#252927" fill-rule="evenodd" clip-rule="evenodd"/></g></svg>
   <text class="ui section" x="65" y="36" text-anchor="start">LOOM</text>
-  <use href="#icon-grid" x="230" y="20" width="15" height="15" class="nav-icon"/>
-  <text class="ui nav muted" x="251" y="34" text-anchor="start">Overview</text>
-  <use href="#icon-node" x="344" y="20" width="15" height="15" class="nav-icon"/>
-  <text class="ui nav muted" x="365" y="34" text-anchor="start">Nodes</text>
-  <use href="#icon-topology" x="438" y="20" width="15" height="15" class="nav-icon"/>
-  <text class="ui nav muted" x="459" y="34" text-anchor="start">Topology</text>
-  <use href="#icon-path" x="552" y="20" width="15" height="15" class="nav-icon"/>
-  <text class="ui nav muted" x="573" y="34" text-anchor="start">Live paths</text>
-  <a href="05-services.svg" data-ui="intent-entry">
-  <use href="#icon-service" x="681" y="20" width="15" height="15" class="nav-active"/>
-  <text class="ui nav" x="702" y="34" text-anchor="start">Access configuration</text>
-  <line x1="681" y1="57" x2="839" y2="57" stroke="#2AA875" stroke-width="2"/>
+  <a href="01-overview.svg" data-ui="main-nav" aria-current="false">
+  <rect x="234" y="0" width="104" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-grid" x="242" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="263" y="34" text-anchor="start">Overview</text>
   </a>
-  <use href="#icon-release" x="894" y="20" width="15" height="15" class="nav-icon"/>
-  <text class="ui nav muted" x="915" y="34" text-anchor="start">Releases</text>
-  <use href="#icon-events" x="1002" y="20" width="15" height="15" class="nav-icon"/>
-  <text class="ui nav muted" x="1023" y="34" text-anchor="start">Events</text>
-  <a href="09-administration.svg" data-ui="administration-entry">
-  <use href="#icon-signed" x="1095" y="20" width="15" height="15" class="nav-icon"/>
-  <text class="ui nav muted" x="1116" y="34" text-anchor="start">Administration</text>
+  <a href="02-nodes.svg" data-ui="main-nav" aria-current="false">
+  <rect x="351" y="0" width="72" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-node" x="359" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="380" y="34" text-anchor="start">Nodes</text>
+  </a>
+  <a href="03-topology.svg" data-ui="main-nav" aria-current="false">
+  <rect x="437" y="0" width="101" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-topology" x="445" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="466" y="34" text-anchor="start">Topology</text>
+  </a>
+  <a href="04-live-paths.svg" data-ui="main-nav" aria-current="false">
+  <rect x="552" y="0" width="106" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-path" x="560" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="581" y="34" text-anchor="start">Live paths</text>
+  </a>
+  <a href="05-services.svg" data-ui="intent-entry" aria-current="page">
+  <rect x="672" y="0" width="181" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-service" x="680" y="20" width="15" height="15" class="nav-active"/>
+  <text class="ui nav tab-current" x="701" y="34" text-anchor="start">Access configuration</text>
+  <line x1="672" y1="57" x2="853" y2="57" stroke="#248F66" stroke-width="2"/>
+  </a>
+  <a href="07-releases-linux.svg" data-ui="main-nav" aria-current="false">
+  <rect x="867" y="0" width="95" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-release" x="875" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="896" y="34" text-anchor="start">Releases</text>
+  </a>
+  <a href="08-events.svg" data-ui="main-nav" aria-current="false">
+  <rect x="976" y="0" width="79" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-events" x="984" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="1005" y="34" text-anchor="start">Events</text>
+  </a>
+  <a href="09-administration.svg" data-ui="administration-entry" aria-current="false">
+  <rect x="1069" y="0" width="140" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-signed" x="1077" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="1098" y="34" text-anchor="start">Administration</text>
   </a>
   <use href="#icon-node" x="1285" y="22" width="14" height="14" class="nav-icon"/>
   <text class="ui small muted" x="1307" y="34" text-anchor="start">control-a</text>
   <use href="#icon-lock" x="1450" y="20" width="14" height="14" class="nav-icon"/>
   <text class="ui small muted" x="1470" y="34" text-anchor="start">Admin view</text>
-  <text class="ui eyebrow green" x="24" y="97" text-anchor="start">ACCESS CONFIGURATION</text>
-  <text class="ui title" x="24" y="134" text-anchor="start">Access policies</text>
-  <text class="ui body muted" x="24" y="162" text-anchor="start">Choose how a service may be accessed. Devices select a policy to receive access.</text>
+  <text class="ui title" x="24" y="118" text-anchor="start">Access policies</text>
+  <text class="ui body muted" x="24" y="146" text-anchor="start">Define how devices with a policy may reach its service.</text>
+  <g transform="translate(0 -24)">
+  <line class="rule" x1="24" y1="221" x2="1562" y2="221"/>
   <a href="05-services.svg" data-ui="intent-tab" aria-current="false">
-  <rect x="20" y="192" width="100" height="40" rx="0" fill="transparent" stroke="none"/>
-  <text class="ui body muted" x="24" y="219" text-anchor="start">Services</text>
+  <rect x="24" y="182" width="96" height="39" rx="0" fill="transparent" stroke="none"/>
+  <text class="ui body muted" x="38" y="208" text-anchor="start">Services</text>
   </a>
   <a href="06-policies.svg" data-ui="intent-tab" aria-current="page">
-  <rect x="148" y="192" width="100" height="40" rx="0" fill="transparent" stroke="none"/>
-  <text class="ui body" x="152" y="219" text-anchor="start">Policies</text>
-  <line class="intent-selected" x1="152" y1="231" x2="216" y2="231"/>
+  <rect x="128" y="182" width="96" height="39" rx="0" fill="transparent" stroke="none"/>
+  <text class="ui body tab-current" x="142" y="208" text-anchor="start">Policies</text>
+  <line class="intent-selected" x1="128" y1="221" x2="224" y2="221"/>
   </a>
   <a href="05-services-dns.svg" data-ui="intent-tab" aria-current="false">
-  <rect x="276" y="192" width="126" height="40" rx="0" fill="transparent" stroke="none"/>
-  <text class="ui body muted" x="280" y="219" text-anchor="start">Private DNS</text>
+  <rect x="232" y="182" width="126" height="39" rx="0" fill="transparent" stroke="none"/>
+  <text class="ui body muted" x="246" y="208" text-anchor="start">Private DNS</text>
   </a>
-  <a href="05-services-probes.svg" data-ui="intent-tab" aria-current="false">
-  <rect x="430" y="192" width="140" height="40" rx="0" fill="transparent" stroke="none"/>
-  <text class="ui body muted" x="434" y="219" text-anchor="start">Probe targets</text>
-  </a>
-  <line class="rule" x1="24" y1="232" x2="1562" y2="232"/>
-  <style>.intent-selected{stroke:#248F64;stroke-width:2}[data-ui="intent-tab"]:focus-visible text{text-decoration:underline}</style>
-  <a href="06-policies-new.svg" data-ui="new-policy">
-  <g data-ui="button">
-  <rect x="1382" y="106" width="180" height="34" rx="6" fill="#248F64" stroke="#248F64"/>
-  <text class="ui small white" x="1472" y="127" text-anchor="middle">+ New policy</text>
-  </g>
-  </a>
-  <rect data-ui="workspace-surface" data-surface="content" x="348" y="250" width="1214" height="1070" rx="10" fill="#FFFFFF" stroke="#E2E6E3"/>
-  <rect data-ui="workspace-surface" data-surface="navigation" x="24" y="250" width="300" height="606" rx="10" fill="#F7F9F7" stroke="#E2E6E3"/>
+  <style>.intent-selected{stroke:#248F66;stroke-width:2}[data-ui="intent-tab"]:focus-visible text{text-decoration:underline}</style>
   <g data-ui="catalog-list">
-  <text class="ui section" x="44" y="278" text-anchor="start">Policies</text>
-  <text class="ui small muted" x="304" y="278" text-anchor="end">3</text>
-  <rect x="44" y="298" width="260" height="38" rx="5" fill="#F8FAF8" stroke="#E1E7E2"/>
-  <use href="#icon-search" x="55" y="309" width="15" height="15" class="nav-icon"/>
-  <text class="ui small muted" x="79" y="322" text-anchor="start">Search policy or service</text>
+  <rect data-ui="workspace-surface" data-surface="navigation" x="24" y="246" width="300" height="394" rx="10" fill="#F7F9F7" stroke="#E2E6E3"/>
+  <line data-ui="section-rule" class="rule" x1="24" y1="288" x2="324" y2="288"/>
+  <use href="#icon-service" x="48" y="259" width="16" height="16" class="nav-icon"/>
+  <text class="ui section" x="72" y="273" text-anchor="start">Policy directory</text>
+  <text class="ui small muted" x="300" y="273" text-anchor="end">3</text>
+  <rect x="48" y="304" width="252" height="36" rx="5" fill="#F8FAF8" stroke="#E1E7E2"/>
+  <use href="#icon-search" x="59" y="314" width="15" height="15" class="nav-icon"/>
+  <text class="ui small muted" x="83" y="327" text-anchor="start">Policy or service</text>
   <g data-ui="input">
-  <rect x="44" y="354" width="260" height="42" rx="5" fill="#FFFFFF" stroke="#D8E0DA"/>
-  <text class="ui body" x="58" y="381" text-anchor="start">All services</text>
-  <use href="#icon-chevron" x="275" y="367" width="16" height="16" class="nav-icon"/>
+  <rect x="48" y="352" width="252" height="36" rx="5" fill="#FFFFFF" stroke="#D8E0DA"/>
+  <text class="ui body" x="62" y="376" text-anchor="start">All services</text>
+  <use href="#icon-chevron" x="271" y="362" width="16" height="16" class="nav-icon"/>
   </g>
-  <a href="06-policies.svg" data-ui="catalog-navigation">
+  <a href="06-policies.svg" data-ui="catalog-navigation" aria-current="false">
   <g data-ui="catalog-item" data-object="demo-policy" aria-selected="false">
-  <rect x="25" y="414" width="3" height="92" rx="0" fill="transparent" stroke="none"/>
-  <text class="ui body" x="44" y="442" text-anchor="start">media-access</text>
-  <text class="ui small muted" x="44" y="466" text-anchor="start">media · allow</text>
-  <text class="ui tiny muted" x="44" y="488" text-anchor="start">Direct or internet-exit · 1 device</text>
-  <line class="rule" x1="24" y1="506" x2="324" y2="506"/>
+  <rect x="25" y="404" width="298" height="64" rx="0" fill="transparent" stroke="none"/>
+  <line class="rule" x1="24" y1="404" x2="324" y2="404"/>
+  <text class="ui body" x="48" y="424" text-anchor="start">media-access</text>
+  <text class="ui small muted" x="48" y="440" text-anchor="start">Media traffic</text>
+  <text class="ui small muted" x="48" y="456" text-anchor="start">Fixed exit, 1 device</text>
   </g>
   </a>
   <g data-ui="catalog-item" data-object="demo-direct-policy" aria-selected="false">
-  <rect x="25" y="506" width="3" height="92" rx="0" fill="transparent" stroke="none"/>
-  <text class="ui body" x="44" y="534" text-anchor="start">direct-access</text>
-  <text class="ui small muted" x="44" y="558" text-anchor="start">media · allow</text>
-  <text class="ui tiny muted" x="44" y="580" text-anchor="start">Direct only · no devices</text>
-  <line class="rule" x1="24" y1="598" x2="324" y2="598"/>
+  <line class="rule" x1="24" y1="468" x2="324" y2="468"/>
+  <text class="ui body" x="48" y="488" text-anchor="start">direct-access</text>
+  <text class="ui small muted" x="48" y="504" text-anchor="start">Media traffic</text>
+  <text class="ui small muted" x="48" y="520" text-anchor="start">Direct, no devices</text>
   </g>
-  <a href="06-policies-lan.svg" data-ui="catalog-navigation">
+  <a href="06-policies-lan.svg" data-ui="catalog-navigation" aria-current="false">
   <g data-ui="catalog-item" data-object="demo-lan-policy" aria-selected="false">
-  <rect x="25" y="598" width="3" height="92" rx="0" fill="transparent" stroke="none"/>
-  <text class="ui body" x="44" y="626" text-anchor="start">office-lan</text>
-  <text class="ui small muted" x="44" y="650" text-anchor="start">office-network · allow</text>
-  <text class="ui tiny muted" x="44" y="672" text-anchor="start">Fixed gateway · no devices</text>
-  <line class="rule" x1="24" y1="690" x2="324" y2="690"/>
+  <rect x="25" y="532" width="298" height="64" rx="0" fill="transparent" stroke="none"/>
+  <line class="rule" x1="24" y1="532" x2="324" y2="532"/>
+  <text class="ui body" x="48" y="552" text-anchor="start">office-lan</text>
+  <text class="ui small muted" x="48" y="568" text-anchor="start">Office network</text>
+  <text class="ui small muted" x="48" y="584" text-anchor="start">Fixed gateway, no devices</text>
   </g>
   </a>
-  </g>
-  <text class="ui small muted" x="44" y="744" text-anchor="start">Each device selects one policy</text>
-  <text class="ui small muted" x="44" y="766" text-anchor="start">per service. Shared edits affect</text>
-  <text class="ui small muted" x="44" y="788" text-anchor="start">every device using the policy.</text>
+  <line class="rule" x1="24" y1="596" x2="324" y2="596"/>
   <a data-ui="navigation" data-route="/devices/demo-forward-c" href="02-nodes-detail.svg#detail-access">
-  <text class="ui small green" x="44" y="826" text-anchor="start">Assign from device details →</text>
+  <text class="ui small green" x="48" y="623" text-anchor="start">Assign from device details</text>
   </a>
+  </g>
+  <rect data-ui="workspace-surface" data-surface="content" x="348" y="246" width="1214" height="498" rx="10" fill="#FFFFFF" stroke="#E2E6E3"/>
   <g data-ui="policy-editor" data-policy="demo-private-access" data-service="demo-private" data-state="new-draft">
-  <text class="ui section" x="372" y="278" text-anchor="start">New policy</text>
-  <text class="ui small mono muted" x="1538" y="278" text-anchor="end">New draft</text>
-  <line class="rule" x1="372" y1="306" x2="1538" y2="306"/>
-  <text class="ui body" x="372" y="347" text-anchor="start">Service</text>
+  <line data-ui="section-rule" class="rule" x1="348" y1="288" x2="1562" y2="288"/>
+  <use href="#icon-signed" x="372" y="259" width="16" height="16" class="nav-icon"/>
+  <text class="ui section" x="396" y="273" text-anchor="start">New policy</text>
+  <text class="ui small amber" x="1538" y="273" text-anchor="end">Unsaved draft</text>
   <g data-ui="policy-service" data-service="demo-private" aria-readonly="false">
+  <text class="ui column-label" x="372" y="315" text-anchor="start">Service</text>
   <g data-ui="input">
-  <rect x="732" y="322" width="806" height="42" rx="5" fill="#FFFFFF" stroke="#D8E0DA"/>
-  <text class="ui body" x="746" y="349" text-anchor="start">private-app</text>
-  <use href="#icon-chevron" x="1509" y="335" width="16" height="16" class="nav-icon"/>
+  <rect x="372" y="327" width="400" height="42" rx="5" fill="#FFFFFF" stroke="#D8E0DA"/>
+  <text class="ui body" x="386" y="354" text-anchor="start">private-app</text>
+  <use href="#icon-chevron" x="743" y="340" width="16" height="16" class="nav-icon"/>
   </g>
-  <text class="ui small mono muted" x="372" y="384" text-anchor="start">private.example</text>
+  <text class="ui column-label muted" x="824" y="315" text-anchor="start">Traffic range</text>
+  <text class="ui body mono muted" x="824" y="354" text-anchor="start">private.example:443</text>
   </g>
-  <text class="ui body" x="372" y="425" text-anchor="start">Policy ID</text>
+  <text class="ui column-label" x="372" y="388" text-anchor="start">Policy ID</text>
   <g data-ui="input">
-  <rect x="372" y="440" width="350" height="42" rx="5" fill="#FFFFFF" stroke="#D8E0DA"/>
-  <text class="ui body" x="386" y="467" text-anchor="start">private-access</text>
+  <rect x="372" y="400" width="400" height="42" rx="5" fill="#FFFFFF" stroke="#D8E0DA"/>
+  <text class="ui body" x="386" y="427" text-anchor="start">private-access</text>
   </g>
-  <text class="ui body" x="744" y="425" text-anchor="start">Display name</text>
+  <text class="ui column-label" x="824" y="388" text-anchor="start">Display name</text>
   <g data-ui="input">
-  <rect x="744" y="440" width="794" height="42" rx="5" fill="#FFFFFF" stroke="#D8E0DA"/>
-  <text class="ui body" x="758" y="467" text-anchor="start">Private access</text>
+  <rect x="824" y="400" width="400" height="42" rx="5" fill="#FFFFFF" stroke="#D8E0DA"/>
+  <text class="ui body" x="838" y="427" text-anchor="start">Private access</text>
   </g>
-  <line class="rule" x1="372" y1="511" x2="1538" y2="511"/>
-  <text class="ui section" x="372" y="550" text-anchor="start">Access to this service</text>
+  <rect x="349" y="464" width="1212" height="42" rx="0" fill="#F4F8F5" stroke="none"/>
+  <line data-ui="section-rule" class="rule" x1="348" y1="464" x2="1562" y2="464"/>
+  <line data-ui="section-rule" class="rule" x1="348" y1="506" x2="1562" y2="506"/>
+  <use href="#icon-path" x="372" y="477" width="16" height="16" class="nav-icon"/>
+  <text class="ui section" x="396" y="491" text-anchor="start">Internet exit</text>
   <g data-ui="policy-effect" data-value="allow" aria-readonly="true">
-  <text class="ui body green" x="1538" y="550" text-anchor="end">Allowed</text>
+  <text class="ui small green" x="1538" y="491" text-anchor="end">Access allowed</text>
   </g>
-  <text class="ui small muted" x="372" y="582" text-anchor="start">This policy defines allowed access. Remove its authorization to withdraw access.</text>
-  <g data-ui="allow-direct" aria-checked="true">
-  <rect x="372" y="617" width="18" height="18" rx="3" fill="#248F64" stroke="#248F64"/>
-  <text class="ui small white" x="381" y="631" text-anchor="middle">✓</text>
-  <text class="ui body" x="401" y="631" text-anchor="start">Allow Direct</text>
-  <text class="ui body muted" x="732" y="631" text-anchor="start">Device connects to the destination itself</text>
+  <g data-ui="exit-mode" role="radiogroup" aria-label="Internet exit">
+  <g role="radio" data-value="direct" aria-checked="true" aria-disabled="false">
+  <circle cx="380" cy="530" r="8" fill="#FFFFFF" stroke="#248F66"/>
+  <circle cx="380" cy="530" r="4" fill="#248F66" stroke="none"/>
+  <text class="ui body green" x="400" y="535" text-anchor="start">Direct from device</text>
   </g>
-  <text class="ui section" x="372" y="687" text-anchor="start">Paths through Loom</text>
-  <text class="ui small muted" x="1538" y="687" text-anchor="end">To require a managed exit, turn off Direct.</text>
+  <g role="radio" data-value="managed" aria-checked="false" aria-disabled="false">
+  <circle cx="572" cy="530" r="8" fill="#FFFFFF" stroke="#BCC8C0"/>
+  <text class="ui body" x="592" y="535" text-anchor="start">Managed exit</text>
+  </g>
+  <g role="radio" data-value="auto" aria-checked="false" aria-disabled="false">
+  <circle cx="734" cy="530" r="8" fill="#FFFFFF" stroke="#BCC8C0"/>
+  <text class="ui body" x="754" y="535" text-anchor="start">Auto</text>
+  </g>
+  </g>
+  <text class="ui small muted" x="1538" y="535" text-anchor="end">Auto is available for this single endpoint.</text>
+  <rect x="349" y="559" width="1212" height="42" rx="0" fill="#F4F8F5" stroke="none"/>
+  <line data-ui="section-rule" class="rule" x1="348" y1="559" x2="1562" y2="559"/>
+  <line data-ui="section-rule" class="rule" x1="348" y1="601" x2="1562" y2="601"/>
+  <use href="#icon-signed" x="372" y="572" width="16" height="16" class="nav-icon"/>
+  <text class="ui section" x="396" y="586" text-anchor="start">Rule preview</text>
+  <text class="ui small muted" x="1538" y="586" text-anchor="end">Draft</text>
+  <text class="ui body mono" x="372" y="627" text-anchor="start">Direct → private.example:443</text>
+  <text class="ui small muted" x="372" y="652" text-anchor="start">Assign this policy from a device or an invitation after saving.</text>
+  <g data-ui="form-actions">
+  <line class="rule" x1="372" y1="670" x2="1538" y2="670"/>
+  <text class="ui small muted" x="372" y="713" text-anchor="start">No device assignments</text>
+  <text class="ui body muted" x="1330" y="713" text-anchor="end">Cancel</text>
+  <rect x="1358" y="686" width="180" height="42" rx="6" fill="#248F66" stroke="#248F66"/>
+  <text class="ui body white" x="1448" y="713" text-anchor="middle">Create policy</text>
+  </g>
+  </g>
+  </g>
+  </g>
+  <g id="new-policy-media" class="new-policy-target"/>
+  <g id="new-policy-draft-media" class="new-policy-draft">
+  <rect width="1586" height="1048" fill="#FCFCFB"/>
+  <rect x="0" y="0" width="1586" height="58" fill="#FFFFFF"/>
+  <line class="rule" x1="0" y1="57" x2="1586" y2="57"/>
+  <svg x="18" y="8" width="39" height="39" viewBox="127 112 1000 1000"><g transform="translate(0.000000,1254.000000) scale(1.000000,-1.000000)"><path d="M616 1108 c-67 -49 -118 -133 -129 -209 0 -6 0 -6 -14 -1 -75 27 -166 24 -239 -6 -13 -5 -14 -7 -11 -29 12 -80 53 -155 115 -211 l9 -8 -6 -5 c-61 -53 -100 -121 -114 -200 -5 -31 -5 -38 4 -42 57 -26 138 -34 203 -20 13 2 22 5 39 10 14 5 14 5 15 -2 9 -70 60 -155 121 -204 17 -15 18 -15 34 -2 47 37 87 93 107 151 7 20 16 52 16 60 0 4 1 4 12 0 72 -28 158 -27 236 3 17 6 17 7 15 27 -8 79 -49 159 -111 215 l-9 9 10 9 c61 53 105 139 114 219 2 15 1 16 -28 26 -75 25 -156 25 -227 -2 -4 -1 -8 -2 -8 -2 -1 0 -2 7 -3 15 -15 81 -60 152 -126 198 -12 9 -14 9 -25 1z M639 1084 c105 -82 142 -225 92 -356 -7 -18 -7 -17 -16 -17 -4 0 -8 1 -8 1 -1 1 1 7 4 15 32 78 30 170 -5 243 -16 35 -40 66 -68 88 -9 8 -11 8 -20 0 -47 -39 -82 -103 -93 -169 -1 -7 -2 -12 -2 -13 -1 0 -17 8 -17 9 -1 1 4 27 7 40 13 44 37 89 68 124 15 16 44 43 47 43 0 0 5 -3 11 -8z M638 1031 c77 -72 98 -200 50 -307 -3 -8 -5 -11 -7 -12 -2 -1 -17 -1 -18 0 -1 0 2 6 5 12 44 94 31 213 -31 278 -10 11 -12 10 -29 -12 -26 -36 -44 -83 -47 -128 0 -6 -1 -11 -1 -11 -1 0 -6 4 -16 11 -4 3 2 39 12 67 13 41 41 84 68 108 4 4 3 4 14 -6z M635 973 c24 -33 37 -74 40 -124 l0 -15 -10 -10 c-11 -11 -23 -25 -32 -38 -6 -8 -5 -9 -13 3 -9 13 -19 24 -30 36 l-10 10 0 13 c3 48 18 94 42 128 6 7 6 7 13 -3z M413 893 c79 -13 148 -56 193 -118 12 -17 11 -15 6 -26 -3 -6 -5 -10 -5 -10 0 0 -4 6 -9 13 -66 103 -190 147 -314 114 -20 -6 -21 -6 -14 -34 15 -60 54 -120 102 -158 9 -8 9 -7 0 -12 -9 -6 -8 -6 -18 2 -57 48 -97 120 -110 196 -2 14 -3 13 7 16 22 9 53 16 85 19 13 2 61 0 77 -2z M923 895 c30 -3 83 -16 89 -22 2 -2 -7 -43 -14 -64 -34 -100 -109 -176 -200 -203 -23 -7 -59 -13 -61 -11 -2 2 -8 16 -8 16 0 1 7 2 16 2 74 9 136 45 185 108 27 35 49 81 57 120 4 17 3 19 -13 24 -62 19 -135 15 -193 -9 -9 -4 -9 -5 -9 7 l0 10 9 3 c25 10 56 17 83 19 9 1 50 1 59 0z M400 854 c70 -9 134 -47 176 -104 7 -11 21 -34 21 -36 0 -2 -6 -24 -7 -25 0 -1 -4 5 -8 13 -38 76 -106 124 -190 134 -14 2 -49 1 -62 -1 -16 -3 -18 -5 -12 -21 14 -42 48 -88 87 -117 7 -5 13 -10 13 -10 0 -1 -17 -9 -18 -9 -5 0 -42 35 -56 52 -24 29 -46 72 -54 105 -3 11 -3 10 11 14 30 8 67 10 99 5z M926 854 c13 -1 39 -7 40 -9 2 -2 -8 -34 -17 -55 -43 -93 -125 -152 -220 -158 l-11 0 -6 9 c-3 5 -5 9 -5 9 0 1 8 1 18 1 56 0 107 23 153 69 29 29 59 79 63 104 1 10 -11 13 -53 12 -42 0 -71 -6 -107 -24 -12 -6 -11 -6 -10 5 1 4 1 9 1 10 0 3 1 3 13 8 45 19 93 26 141 19z M391 816 c30 -3 68 -16 91 -32 l6 -3 4 -15 c4 -16 10 -34 16 -47 4 -11 4 -11 -3 -11 -12 -2 -37 -6 -48 -9 -16 -4 -14 -4 -26 4 -38 25 -67 57 -86 96 -7 15 -7 16 0 17 10 1 36 1 46 0z M914 816 c3 -2 2 -5 -4 -18 -19 -39 -53 -75 -89 -97 l-8 -5 -11 3 c-15 4 -33 8 -45 9 -6 1 -11 2 -11 2 -1 0 1 7 4 14 6 17 12 36 15 48 l1 9 9 5 c27 15 55 25 85 30 10 1 51 1 54 0z M669 789 c-4 -19 -7 -27 -14 -39 -10 -18 -20 -39 -29 -64 -1 -4 -2 -5 -10 -9 -9 -5 -9 -5 -5 11 10 40 28 75 51 103 10 12 10 12 7 -2z M529 746 c14 -16 17 -20 25 -37 8 -17 22 -42 30 -54 5 -9 6 -24 1 -26 -7 -2 -13 5 -35 46 -15 28 -35 75 -35 83 0 2 7 -4 14 -12z M721 691 c25 -1 43 -3 61 -8 4 0 2 -2 -8 -5 -19 -6 -28 -7 -48 -6 -12 1 -29 1 -46 1 -36 -1 -37 -1 -33 11 2 7 1 6 24 7 12 0 23 1 26 1 2 0 13 0 24 -1z M525 681 c5 -10 5 -10 -7 -10 -120 -9 -223 -101 -248 -221 -4 -22 -4 -23 11 -28 61 -19 132 -16 192 7 5 2 9 3 10 3 0 0 0 -5 0 -10 l1 -9 -9 -4 c-62 -24 -145 -25 -216 -1 -17 5 -16 4 -14 15 15 104 74 190 160 235 34 17 63 25 108 30 8 1 7 2 12 -7z M638 655 l9 -4 0 -10 c1 -13 2 -12 -10 -19 l-9 -6 -10 6 -9 6 -1 11 0 11 9 5 c12 6 11 6 21 0z M683 651 c0 -1 6 -10 12 -21 18 -30 29 -54 39 -82 6 -19 6 -19 -4 -9 -16 16 -22 25 -30 42 -7 14 -25 48 -30 54 -2 3 -3 15 -1 16 1 2 13 1 14 0z M546 642 c3 -5 5 -9 5 -9 0 -1 -7 -1 -16 -1 -94 0 -185 -66 -216 -155 -7 -22 -6 -23 23 -27 44 -5 89 3 131 21 7 3 13 6 13 6 0 -1 -1 -5 -1 -11 l-1 -11 -11 -5 c-53 -22 -115 -26 -174 -12 -11 3 -10 3 -9 10 8 39 30 82 58 115 44 53 119 88 184 88 l9 0 5 -9z M902 622 c45 -39 79 -92 96 -151 5 -19 10 -43 10 -51 l1 -7 -14 -5 c-89 -30 -180 -22 -253 22 -40 25 -68 49 -93 83 l-7 10 4 7 c7 13 6 12 12 3 73 -104 198 -148 317 -110 12 4 13 4 8 27 -9 42 -31 88 -59 123 -8 10 -33 35 -42 41 -6 5 -6 5 2 11 9 6 8 6 18 -3z M542 610 c10 -1 27 -1 38 -1 l20 0 8 -5 c4 -2 8 -4 8 -5 0 0 -1 -2 -2 -4 l-1 -4 -43 0 c-45 1 -55 2 -81 7 -8 1 -14 3 -15 3 0 1 15 6 27 8 15 3 15 3 20 2 2 0 11 0 21 -1z M661 609 c5 -9 -53 -107 -73 -125 -3 -3 -3 0 1 14 4 17 8 26 14 37 12 18 31 52 34 60 1 2 4 5 11 10 11 7 11 7 13 4z M863 604 c48 -36 83 -90 98 -148 2 -7 3 -14 3 -14 -1 -1 -5 -3 -11 -4 -90 -23 -180 3 -247 69 -17 18 -42 51 -42 56 0 2 9 20 10 20 0 0 3 -4 5 -8 36 -66 102 -112 177 -124 12 -2 51 -2 64 0 19 4 21 5 17 17 -15 50 -55 103 -97 128 -1 1 -2 2 -2 2 0 1 17 10 19 10 0 0 3 -2 6 -4z M458 585 c12 -4 37 -9 48 -11 8 0 7 0 3 -10 -5 -13 -13 -36 -16 -49 -3 -13 -2 -12 -19 -21 -38 -19 -72 -26 -112 -25 -22 1 -23 1 -23 5 3 13 23 45 41 67 16 18 58 49 64 48 1 -1 7 -2 14 -4z M824 583 c35 -22 63 -53 81 -89 6 -12 11 -22 10 -23 -4 -3 -47 -2 -68 2 -26 5 -69 24 -82 35 0 1 -2 8 -4 17 -2 9 -6 23 -10 32 -6 19 -6 18 1 19 14 1 57 11 59 13 1 1 4 0 13 -6z M553 570 c1 -1 1 -2 -2 -7 -11 -21 -21 -55 -26 -82 -15 -86 17 -180 82 -245 20 -20 19 -20 40 0 44 45 71 101 82 165 1 6 2 11 2 11 0 1 4 -1 9 -4 l8 -4 0 -5 c-11 -74 -51 -146 -110 -198 -12 -10 -10 -10 -21 -1 -77 65 -122 167 -113 259 3 34 14 74 26 103 l4 9 9 0 c5 0 9 0 10 -1z M597 570 c0 -1 -4 -9 -8 -18 -43 -88 -35 -184 20 -258 15 -20 17 -21 27 -10 30 33 52 90 57 145 0 11 0 11 10 3 10 -7 9 -6 7 -19 -7 -62 -34 -117 -76 -161 l-7 -7 -8 8 c-51 50 -82 131 -77 200 3 35 12 70 28 103 l7 14 10 0 c5 0 10 0 10 0z M639 493 c5 -6 14 -17 22 -24 l13 -14 0 -8 c0 -44 -14 -93 -38 -130 -9 -14 -9 -14 -13 -8 -26 35 -42 84 -42 127 l0 11 12 12 c11 12 22 25 31 38 3 4 6 7 6 7 0 0 4 -5 9 -11z" fill="#252927" fill-rule="evenodd" clip-rule="evenodd"/></g></svg>
+  <text class="ui section" x="65" y="36" text-anchor="start">LOOM</text>
+  <a href="01-overview.svg" data-ui="main-nav" aria-current="false">
+  <rect x="234" y="0" width="104" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-grid" x="242" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="263" y="34" text-anchor="start">Overview</text>
+  </a>
+  <a href="02-nodes.svg" data-ui="main-nav" aria-current="false">
+  <rect x="351" y="0" width="72" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-node" x="359" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="380" y="34" text-anchor="start">Nodes</text>
+  </a>
+  <a href="03-topology.svg" data-ui="main-nav" aria-current="false">
+  <rect x="437" y="0" width="101" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-topology" x="445" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="466" y="34" text-anchor="start">Topology</text>
+  </a>
+  <a href="04-live-paths.svg" data-ui="main-nav" aria-current="false">
+  <rect x="552" y="0" width="106" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-path" x="560" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="581" y="34" text-anchor="start">Live paths</text>
+  </a>
+  <a href="05-services.svg" data-ui="intent-entry" aria-current="page">
+  <rect x="672" y="0" width="181" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-service" x="680" y="20" width="15" height="15" class="nav-active"/>
+  <text class="ui nav tab-current" x="701" y="34" text-anchor="start">Access configuration</text>
+  <line x1="672" y1="57" x2="853" y2="57" stroke="#248F66" stroke-width="2"/>
+  </a>
+  <a href="07-releases-linux.svg" data-ui="main-nav" aria-current="false">
+  <rect x="867" y="0" width="95" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-release" x="875" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="896" y="34" text-anchor="start">Releases</text>
+  </a>
+  <a href="08-events.svg" data-ui="main-nav" aria-current="false">
+  <rect x="976" y="0" width="79" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-events" x="984" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="1005" y="34" text-anchor="start">Events</text>
+  </a>
+  <a href="09-administration.svg" data-ui="administration-entry" aria-current="false">
+  <rect x="1069" y="0" width="140" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-signed" x="1077" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="1098" y="34" text-anchor="start">Administration</text>
+  </a>
+  <use href="#icon-node" x="1285" y="22" width="14" height="14" class="nav-icon"/>
+  <text class="ui small muted" x="1307" y="34" text-anchor="start">control-a</text>
+  <use href="#icon-lock" x="1450" y="20" width="14" height="14" class="nav-icon"/>
+  <text class="ui small muted" x="1470" y="34" text-anchor="start">Admin view</text>
+  <text class="ui title" x="24" y="118" text-anchor="start">Access policies</text>
+  <text class="ui body muted" x="24" y="146" text-anchor="start">Define how devices with a policy may reach its service.</text>
+  <g transform="translate(0 -24)">
+  <line class="rule" x1="24" y1="221" x2="1562" y2="221"/>
+  <a href="05-services.svg" data-ui="intent-tab" aria-current="false">
+  <rect x="24" y="182" width="96" height="39" rx="0" fill="transparent" stroke="none"/>
+  <text class="ui body muted" x="38" y="208" text-anchor="start">Services</text>
+  </a>
+  <a href="06-policies.svg" data-ui="intent-tab" aria-current="page">
+  <rect x="128" y="182" width="96" height="39" rx="0" fill="transparent" stroke="none"/>
+  <text class="ui body tab-current" x="142" y="208" text-anchor="start">Policies</text>
+  <line class="intent-selected" x1="128" y1="221" x2="224" y2="221"/>
+  </a>
+  <a href="05-services-dns.svg" data-ui="intent-tab" aria-current="false">
+  <rect x="232" y="182" width="126" height="39" rx="0" fill="transparent" stroke="none"/>
+  <text class="ui body muted" x="246" y="208" text-anchor="start">Private DNS</text>
+  </a>
+  <style>.intent-selected{stroke:#248F66;stroke-width:2}[data-ui="intent-tab"]:focus-visible text{text-decoration:underline}</style>
+  <g data-ui="catalog-list">
+  <rect data-ui="workspace-surface" data-surface="navigation" x="24" y="246" width="300" height="394" rx="10" fill="#F7F9F7" stroke="#E2E6E3"/>
+  <line data-ui="section-rule" class="rule" x1="24" y1="288" x2="324" y2="288"/>
+  <use href="#icon-service" x="48" y="259" width="16" height="16" class="nav-icon"/>
+  <text class="ui section" x="72" y="273" text-anchor="start">Policy directory</text>
+  <text class="ui small muted" x="300" y="273" text-anchor="end">3</text>
+  <rect x="48" y="304" width="252" height="36" rx="5" fill="#F8FAF8" stroke="#E1E7E2"/>
+  <use href="#icon-search" x="59" y="314" width="15" height="15" class="nav-icon"/>
+  <text class="ui small muted" x="83" y="327" text-anchor="start">Policy or service</text>
+  <g data-ui="input">
+  <rect x="48" y="352" width="252" height="36" rx="5" fill="#FFFFFF" stroke="#D8E0DA"/>
+  <text class="ui body" x="62" y="376" text-anchor="start">All services</text>
+  <use href="#icon-chevron" x="271" y="362" width="16" height="16" class="nav-icon"/>
+  </g>
+  <a href="06-policies.svg" data-ui="catalog-navigation" aria-current="false">
+  <g data-ui="catalog-item" data-object="demo-policy" aria-selected="false">
+  <rect x="25" y="404" width="298" height="64" rx="0" fill="transparent" stroke="none"/>
+  <line class="rule" x1="24" y1="404" x2="324" y2="404"/>
+  <text class="ui body" x="48" y="424" text-anchor="start">media-access</text>
+  <text class="ui small muted" x="48" y="440" text-anchor="start">Media traffic</text>
+  <text class="ui small muted" x="48" y="456" text-anchor="start">Fixed exit, 1 device</text>
+  </g>
+  </a>
+  <g data-ui="catalog-item" data-object="demo-direct-policy" aria-selected="false">
+  <line class="rule" x1="24" y1="468" x2="324" y2="468"/>
+  <text class="ui body" x="48" y="488" text-anchor="start">direct-access</text>
+  <text class="ui small muted" x="48" y="504" text-anchor="start">Media traffic</text>
+  <text class="ui small muted" x="48" y="520" text-anchor="start">Direct, no devices</text>
+  </g>
+  <a href="06-policies-lan.svg" data-ui="catalog-navigation" aria-current="false">
+  <g data-ui="catalog-item" data-object="demo-lan-policy" aria-selected="false">
+  <rect x="25" y="532" width="298" height="64" rx="0" fill="transparent" stroke="none"/>
+  <line class="rule" x1="24" y1="532" x2="324" y2="532"/>
+  <text class="ui body" x="48" y="552" text-anchor="start">office-lan</text>
+  <text class="ui small muted" x="48" y="568" text-anchor="start">Office network</text>
+  <text class="ui small muted" x="48" y="584" text-anchor="start">Fixed gateway, no devices</text>
+  </g>
+  </a>
+  <line class="rule" x1="24" y1="596" x2="324" y2="596"/>
+  <a data-ui="navigation" data-route="/devices/demo-forward-c" href="02-nodes-detail.svg#detail-access">
+  <text class="ui small green" x="48" y="623" text-anchor="start">Assign from device details</text>
+  </a>
+  </g>
+  <rect data-ui="workspace-surface" data-surface="content" x="348" y="246" width="1214" height="774" rx="10" fill="#FFFFFF" stroke="#E2E6E3"/>
+  <g data-ui="policy-editor" data-policy="demo-media-policy" data-service="demo-video" data-state="new-draft">
+  <line data-ui="section-rule" class="rule" x1="348" y1="288" x2="1562" y2="288"/>
+  <use href="#icon-signed" x="372" y="259" width="16" height="16" class="nav-icon"/>
+  <text class="ui section" x="396" y="273" text-anchor="start">New policy</text>
+  <text class="ui small amber" x="1538" y="273" text-anchor="end">Unsaved draft</text>
+  <g data-ui="policy-service" data-service="demo-video" aria-readonly="false">
+  <text class="ui column-label" x="372" y="315" text-anchor="start">Service</text>
+  <g data-ui="input">
+  <rect x="372" y="327" width="400" height="42" rx="5" fill="#FFFFFF" stroke="#D8E0DA"/>
+  <text class="ui body" x="386" y="354" text-anchor="start">media</text>
+  <use href="#icon-chevron" x="743" y="340" width="16" height="16" class="nav-icon"/>
+  </g>
+  <text class="ui column-label muted" x="824" y="315" text-anchor="start">Traffic range</text>
+  <text class="ui body mono muted" x="824" y="354" text-anchor="start">+.cdn.media.example, api.media.example:443</text>
+  </g>
+  <text class="ui column-label" x="372" y="388" text-anchor="start">Policy ID</text>
+  <g data-ui="input">
+  <rect x="372" y="400" width="400" height="42" rx="5" fill="#FFFFFF" stroke="#D8E0DA"/>
+  <text class="ui body" x="386" y="427" text-anchor="start">demo-media-policy</text>
+  </g>
+  <text class="ui column-label" x="824" y="388" text-anchor="start">Display name</text>
+  <g data-ui="input">
+  <rect x="824" y="400" width="400" height="42" rx="5" fill="#FFFFFF" stroke="#D8E0DA"/>
+  <text class="ui body" x="838" y="427" text-anchor="start">Media via managed exit</text>
+  </g>
+  <rect x="349" y="464" width="1212" height="42" rx="0" fill="#F4F8F5" stroke="none"/>
+  <line data-ui="section-rule" class="rule" x1="348" y1="464" x2="1562" y2="464"/>
+  <line data-ui="section-rule" class="rule" x1="348" y1="506" x2="1562" y2="506"/>
+  <use href="#icon-path" x="372" y="477" width="16" height="16" class="nav-icon"/>
+  <text class="ui section" x="396" y="491" text-anchor="start">Internet exit</text>
+  <g data-ui="policy-effect" data-value="allow" aria-readonly="true">
+  <text class="ui small green" x="1538" y="491" text-anchor="end">Access allowed</text>
+  </g>
+  <g data-ui="exit-mode" role="radiogroup" aria-label="Internet exit">
+  <g role="radio" data-value="direct" aria-checked="false" aria-disabled="false">
+  <circle cx="380" cy="530" r="8" fill="#FFFFFF" stroke="#BCC8C0"/>
+  <text class="ui body" x="400" y="535" text-anchor="start">Direct from device</text>
+  </g>
+  <g role="radio" data-value="managed" aria-checked="true" aria-disabled="false">
+  <circle cx="572" cy="530" r="8" fill="#FFFFFF" stroke="#248F66"/>
+  <circle cx="572" cy="530" r="4" fill="#248F66" stroke="none"/>
+  <text class="ui body green" x="592" y="535" text-anchor="start">Managed exit</text>
+  </g>
+  </g>
+  <g data-ui="policy-range" data-field="internet-exits" data-mode="only">
+  <text class="ui column-label" x="372" y="581" text-anchor="start">Fixed managed exit</text>
+  <g data-ui="tag-selector" data-field="internet-exits" aria-multiselectable="false">
+  <rect x="620" y="555" width="560" height="44" rx="5" fill="#FFFFFF" stroke="#D8E0DA"/>
+  <g data-ui="selected-tag" data-value="demo-egress-e">
+  <rect x="630" y="564" width="124" height="26" rx="4" fill="#EEF3F0" stroke="none"/>
+  <text class="ui small" x="639" y="581" text-anchor="start">internet-exit</text>
+  <g data-ui="remove-tag" data-value="demo-egress-e">
+  <text class="ui body muted" x="742" y="581" text-anchor="middle">×</text>
+  </g></g>
+  <text class="ui small muted" x="764" y="582" text-anchor="start">Select an exit</text>
+  <use href="#icon-chevron" x="1156" y="570" width="16" height="16" class="nav-icon"/>
+  </g>
+  </g>
+  <text class="ui small muted" x="1538" y="535" text-anchor="end">This traffic range requires one fixed exit.</text>
+  <rect x="349" y="616" width="1212" height="42" rx="0" fill="#F4F8F5" stroke="none"/>
+  <line data-ui="section-rule" class="rule" x1="348" y1="616" x2="1562" y2="616"/>
+  <line data-ui="section-rule" class="rule" x1="348" y1="658" x2="1562" y2="658"/>
+  <use href="#icon-path" x="372" y="629" width="16" height="16" class="nav-icon"/>
+  <text class="ui section" x="396" y="643" text-anchor="start">Paths through Loom</text>
   <g data-ui="policy-range" data-field="data-entries" data-mode="any" data-options="any only none">
-  <text class="ui body" x="372" y="737" text-anchor="start">Entry · first managed node</text>
-  <g data-ui="policy-range-mode" role="radiogroup" aria-label="Entry · first managed node">
+  <text class="ui body" x="372" y="683" text-anchor="start">Entry node</text>
+  <g data-ui="policy-range-mode" role="radiogroup" aria-label="Entry node">
   <g role="radio" data-value="any" aria-checked="true">
-  <circle cx="740" cy="732" r="8" fill="#FFFFFF" stroke="#248F64"/>
-  <circle cx="740" cy="732" r="4" fill="#248F64" stroke="none"/>
-  <text class="ui body green" x="761" y="737" text-anchor="start">Unrestricted</text>
+  <circle cx="628" cy="678" r="8" fill="#FFFFFF" stroke="#248F64"/>
+  <circle cx="628" cy="678" r="4" fill="#248F64" stroke="none"/>
+  <text class="ui body green" x="648" y="683" text-anchor="start">Unrestricted</text>
   </g>
   <g role="radio" data-value="only" aria-checked="false">
-  <circle cx="946" cy="732" r="8" fill="#FFFFFF" stroke="#BCC8C0"/>
-  <text class="ui body" x="967" y="737" text-anchor="start">Selected nodes</text>
+  <circle cx="778" cy="678" r="8" fill="#FFFFFF" stroke="#BCC8C0"/>
+  <text class="ui body" x="798" y="683" text-anchor="start">Selected nodes</text>
   </g>
   <g role="radio" data-value="none" aria-checked="false">
-  <circle cx="1170" cy="732" r="8" fill="#FFFFFF" stroke="#BCC8C0"/>
-  <text class="ui body" x="1191" y="737" text-anchor="start">None</text>
+  <circle cx="950" cy="678" r="8" fill="#FFFFFF" stroke="#BCC8C0"/>
+  <text class="ui body" x="970" y="683" text-anchor="start">None</text>
   </g>
   </g>
-  <text class="ui small muted" x="732" y="765" text-anchor="start">All current and future eligible nodes.</text>
+  <text class="ui small muted" x="620" y="705" text-anchor="start">All current and future eligible nodes.</text>
   </g>
+  <line class="rule" x1="372" y1="722" x2="1538" y2="722"/>
   <g data-ui="policy-range" data-field="forwarding-nodes" data-mode="any" data-options="any only none">
-  <text class="ui body" x="372" y="828" text-anchor="start">Intermediate forwarding nodes</text>
-  <g data-ui="policy-range-mode" role="radiogroup" aria-label="Intermediate forwarding nodes">
+  <text class="ui body" x="372" y="752" text-anchor="start">Relay nodes</text>
+  <g data-ui="policy-range-mode" role="radiogroup" aria-label="Relay nodes">
   <g role="radio" data-value="any" aria-checked="true">
-  <circle cx="740" cy="823" r="8" fill="#FFFFFF" stroke="#248F64"/>
-  <circle cx="740" cy="823" r="4" fill="#248F64" stroke="none"/>
-  <text class="ui body green" x="761" y="828" text-anchor="start">Unrestricted</text>
+  <circle cx="628" cy="747" r="8" fill="#FFFFFF" stroke="#248F64"/>
+  <circle cx="628" cy="747" r="4" fill="#248F64" stroke="none"/>
+  <text class="ui body green" x="648" y="752" text-anchor="start">Unrestricted</text>
   </g>
   <g role="radio" data-value="only" aria-checked="false">
-  <circle cx="946" cy="823" r="8" fill="#FFFFFF" stroke="#BCC8C0"/>
-  <text class="ui body" x="967" y="828" text-anchor="start">Selected nodes</text>
+  <circle cx="778" cy="747" r="8" fill="#FFFFFF" stroke="#BCC8C0"/>
+  <text class="ui body" x="798" y="752" text-anchor="start">Selected nodes</text>
   </g>
   <g role="radio" data-value="none" aria-checked="false">
-  <circle cx="1170" cy="823" r="8" fill="#FFFFFF" stroke="#BCC8C0"/>
-  <text class="ui body" x="1191" y="828" text-anchor="start">None</text>
+  <circle cx="950" cy="747" r="8" fill="#FFFFFF" stroke="#BCC8C0"/>
+  <text class="ui body" x="970" y="752" text-anchor="start">None</text>
   </g>
   </g>
-  <text class="ui small muted" x="732" y="856" text-anchor="start">All current and future eligible nodes.</text>
-  </g>
-  <g data-ui="policy-range" data-field="internet-exits" data-mode="any" data-options="any only none">
-  <text class="ui body" x="372" y="919" text-anchor="start">Internet exit · final managed node</text>
-  <g data-ui="policy-range-mode" role="radiogroup" aria-label="Internet exit · final managed node">
-  <g role="radio" data-value="any" aria-checked="true">
-  <circle cx="740" cy="914" r="8" fill="#FFFFFF" stroke="#248F64"/>
-  <circle cx="740" cy="914" r="4" fill="#248F64" stroke="none"/>
-  <text class="ui body green" x="761" y="919" text-anchor="start">Unrestricted</text>
-  </g>
-  <g role="radio" data-value="only" aria-checked="false">
-  <circle cx="946" cy="914" r="8" fill="#FFFFFF" stroke="#BCC8C0"/>
-  <text class="ui body" x="967" y="919" text-anchor="start">Selected nodes</text>
-  </g>
-  <g role="radio" data-value="none" aria-checked="false">
-  <circle cx="1170" cy="914" r="8" fill="#FFFFFF" stroke="#BCC8C0"/>
-  <text class="ui body" x="1191" y="919" text-anchor="start">None</text>
-  </g>
-  </g>
-  <text class="ui small muted" x="732" y="947" text-anchor="start">All current and future eligible nodes.</text>
+  <text class="ui small muted" x="620" y="774" text-anchor="start">All current and future eligible nodes.</text>
   </g>
   <g data-ui="advanced-policy-rules" aria-expanded="false">
-  <line class="rule" x1="372" y1="979" x2="1538" y2="979"/>
-  <text class="ui body" x="372" y="1016" text-anchor="start">› Advanced restrictions</text>
-  <text class="ui small muted" x="1538" y="1016" text-anchor="end">No additional node limit · no local egress devices</text>
+  <line data-ui="section-rule" class="rule" x1="348" y1="791" x2="1562" y2="791"/>
+  <text class="ui body" x="372" y="818" text-anchor="start">› Advanced restrictions</text>
+  <text class="ui small muted" x="1538" y="818" text-anchor="end">No additional node limit</text>
   </g>
-  <line class="rule" x1="372" y1="1051" x2="1538" y2="1051"/>
-  <text class="ui section" x="372" y="1087" text-anchor="start">Access summary · draft</text>
-  <text class="ui body mono" x="372" y="1123" text-anchor="start">Direct, or any eligible entry → transit → internet exit → private.example</text>
-  <text class="ui small muted" x="372" y="1154" text-anchor="start">No path restrictions. Creating the policy does not assign it to any device.</text>
-  <text class="ui small muted" x="372" y="1211" text-anchor="start">After saving, select this policy when adding a device or editing its access.</text>
+  <rect x="349" y="835" width="1212" height="42" rx="0" fill="#F4F8F5" stroke="none"/>
+  <line data-ui="section-rule" class="rule" x1="348" y1="835" x2="1562" y2="835"/>
+  <line data-ui="section-rule" class="rule" x1="348" y1="877" x2="1562" y2="877"/>
+  <use href="#icon-signed" x="372" y="848" width="16" height="16" class="nav-icon"/>
+  <text class="ui section" x="396" y="862" text-anchor="start">Rule preview</text>
+  <text class="ui small muted" x="1538" y="862" text-anchor="end">Draft</text>
+  <text class="ui body mono" x="372" y="903" text-anchor="start">Eligible entry → optional relay → internet-exit</text>
+  <text class="ui small muted" x="372" y="928" text-anchor="start">Assign this policy from a device or an invitation after saving.</text>
   <g data-ui="form-actions">
-  <line class="rule" x1="372" y1="1235" x2="1538" y2="1235"/>
-  <text class="ui small muted" x="372" y="1284" text-anchor="start">No device assignment</text>
-  <text class="ui body muted" x="1330" y="1284" text-anchor="end">Cancel</text>
-  <rect x="1358" y="1257" width="180" height="42" rx="6" fill="#248F64" stroke="#248F64"/>
-  <text class="ui body white" x="1448" y="1284" text-anchor="middle">Create policy</text>
+  <line class="rule" x1="372" y1="946" x2="1538" y2="946"/>
+  <text class="ui small muted" x="372" y="989" text-anchor="start">No device assignments</text>
+  <text class="ui body muted" x="1330" y="989" text-anchor="end">Cancel</text>
+  <rect x="1358" y="962" width="180" height="42" rx="6" fill="#248F66" stroke="#248F66"/>
+  <text class="ui body white" x="1448" y="989" text-anchor="middle">Create policy</text>
   </g>
   </g>
+  </g>
+  </g>
+  <g id="new-policy-office" class="new-policy-target"/>
+  <g id="new-policy-draft-office" class="new-policy-draft">
+  <rect width="1586" height="1008" fill="#FCFCFB"/>
+  <rect x="0" y="0" width="1586" height="58" fill="#FFFFFF"/>
+  <line class="rule" x1="0" y1="57" x2="1586" y2="57"/>
+  <svg x="18" y="8" width="39" height="39" viewBox="127 112 1000 1000"><g transform="translate(0.000000,1254.000000) scale(1.000000,-1.000000)"><path d="M616 1108 c-67 -49 -118 -133 -129 -209 0 -6 0 -6 -14 -1 -75 27 -166 24 -239 -6 -13 -5 -14 -7 -11 -29 12 -80 53 -155 115 -211 l9 -8 -6 -5 c-61 -53 -100 -121 -114 -200 -5 -31 -5 -38 4 -42 57 -26 138 -34 203 -20 13 2 22 5 39 10 14 5 14 5 15 -2 9 -70 60 -155 121 -204 17 -15 18 -15 34 -2 47 37 87 93 107 151 7 20 16 52 16 60 0 4 1 4 12 0 72 -28 158 -27 236 3 17 6 17 7 15 27 -8 79 -49 159 -111 215 l-9 9 10 9 c61 53 105 139 114 219 2 15 1 16 -28 26 -75 25 -156 25 -227 -2 -4 -1 -8 -2 -8 -2 -1 0 -2 7 -3 15 -15 81 -60 152 -126 198 -12 9 -14 9 -25 1z M639 1084 c105 -82 142 -225 92 -356 -7 -18 -7 -17 -16 -17 -4 0 -8 1 -8 1 -1 1 1 7 4 15 32 78 30 170 -5 243 -16 35 -40 66 -68 88 -9 8 -11 8 -20 0 -47 -39 -82 -103 -93 -169 -1 -7 -2 -12 -2 -13 -1 0 -17 8 -17 9 -1 1 4 27 7 40 13 44 37 89 68 124 15 16 44 43 47 43 0 0 5 -3 11 -8z M638 1031 c77 -72 98 -200 50 -307 -3 -8 -5 -11 -7 -12 -2 -1 -17 -1 -18 0 -1 0 2 6 5 12 44 94 31 213 -31 278 -10 11 -12 10 -29 -12 -26 -36 -44 -83 -47 -128 0 -6 -1 -11 -1 -11 -1 0 -6 4 -16 11 -4 3 2 39 12 67 13 41 41 84 68 108 4 4 3 4 14 -6z M635 973 c24 -33 37 -74 40 -124 l0 -15 -10 -10 c-11 -11 -23 -25 -32 -38 -6 -8 -5 -9 -13 3 -9 13 -19 24 -30 36 l-10 10 0 13 c3 48 18 94 42 128 6 7 6 7 13 -3z M413 893 c79 -13 148 -56 193 -118 12 -17 11 -15 6 -26 -3 -6 -5 -10 -5 -10 0 0 -4 6 -9 13 -66 103 -190 147 -314 114 -20 -6 -21 -6 -14 -34 15 -60 54 -120 102 -158 9 -8 9 -7 0 -12 -9 -6 -8 -6 -18 2 -57 48 -97 120 -110 196 -2 14 -3 13 7 16 22 9 53 16 85 19 13 2 61 0 77 -2z M923 895 c30 -3 83 -16 89 -22 2 -2 -7 -43 -14 -64 -34 -100 -109 -176 -200 -203 -23 -7 -59 -13 -61 -11 -2 2 -8 16 -8 16 0 1 7 2 16 2 74 9 136 45 185 108 27 35 49 81 57 120 4 17 3 19 -13 24 -62 19 -135 15 -193 -9 -9 -4 -9 -5 -9 7 l0 10 9 3 c25 10 56 17 83 19 9 1 50 1 59 0z M400 854 c70 -9 134 -47 176 -104 7 -11 21 -34 21 -36 0 -2 -6 -24 -7 -25 0 -1 -4 5 -8 13 -38 76 -106 124 -190 134 -14 2 -49 1 -62 -1 -16 -3 -18 -5 -12 -21 14 -42 48 -88 87 -117 7 -5 13 -10 13 -10 0 -1 -17 -9 -18 -9 -5 0 -42 35 -56 52 -24 29 -46 72 -54 105 -3 11 -3 10 11 14 30 8 67 10 99 5z M926 854 c13 -1 39 -7 40 -9 2 -2 -8 -34 -17 -55 -43 -93 -125 -152 -220 -158 l-11 0 -6 9 c-3 5 -5 9 -5 9 0 1 8 1 18 1 56 0 107 23 153 69 29 29 59 79 63 104 1 10 -11 13 -53 12 -42 0 -71 -6 -107 -24 -12 -6 -11 -6 -10 5 1 4 1 9 1 10 0 3 1 3 13 8 45 19 93 26 141 19z M391 816 c30 -3 68 -16 91 -32 l6 -3 4 -15 c4 -16 10 -34 16 -47 4 -11 4 -11 -3 -11 -12 -2 -37 -6 -48 -9 -16 -4 -14 -4 -26 4 -38 25 -67 57 -86 96 -7 15 -7 16 0 17 10 1 36 1 46 0z M914 816 c3 -2 2 -5 -4 -18 -19 -39 -53 -75 -89 -97 l-8 -5 -11 3 c-15 4 -33 8 -45 9 -6 1 -11 2 -11 2 -1 0 1 7 4 14 6 17 12 36 15 48 l1 9 9 5 c27 15 55 25 85 30 10 1 51 1 54 0z M669 789 c-4 -19 -7 -27 -14 -39 -10 -18 -20 -39 -29 -64 -1 -4 -2 -5 -10 -9 -9 -5 -9 -5 -5 11 10 40 28 75 51 103 10 12 10 12 7 -2z M529 746 c14 -16 17 -20 25 -37 8 -17 22 -42 30 -54 5 -9 6 -24 1 -26 -7 -2 -13 5 -35 46 -15 28 -35 75 -35 83 0 2 7 -4 14 -12z M721 691 c25 -1 43 -3 61 -8 4 0 2 -2 -8 -5 -19 -6 -28 -7 -48 -6 -12 1 -29 1 -46 1 -36 -1 -37 -1 -33 11 2 7 1 6 24 7 12 0 23 1 26 1 2 0 13 0 24 -1z M525 681 c5 -10 5 -10 -7 -10 -120 -9 -223 -101 -248 -221 -4 -22 -4 -23 11 -28 61 -19 132 -16 192 7 5 2 9 3 10 3 0 0 0 -5 0 -10 l1 -9 -9 -4 c-62 -24 -145 -25 -216 -1 -17 5 -16 4 -14 15 15 104 74 190 160 235 34 17 63 25 108 30 8 1 7 2 12 -7z M638 655 l9 -4 0 -10 c1 -13 2 -12 -10 -19 l-9 -6 -10 6 -9 6 -1 11 0 11 9 5 c12 6 11 6 21 0z M683 651 c0 -1 6 -10 12 -21 18 -30 29 -54 39 -82 6 -19 6 -19 -4 -9 -16 16 -22 25 -30 42 -7 14 -25 48 -30 54 -2 3 -3 15 -1 16 1 2 13 1 14 0z M546 642 c3 -5 5 -9 5 -9 0 -1 -7 -1 -16 -1 -94 0 -185 -66 -216 -155 -7 -22 -6 -23 23 -27 44 -5 89 3 131 21 7 3 13 6 13 6 0 -1 -1 -5 -1 -11 l-1 -11 -11 -5 c-53 -22 -115 -26 -174 -12 -11 3 -10 3 -9 10 8 39 30 82 58 115 44 53 119 88 184 88 l9 0 5 -9z M902 622 c45 -39 79 -92 96 -151 5 -19 10 -43 10 -51 l1 -7 -14 -5 c-89 -30 -180 -22 -253 22 -40 25 -68 49 -93 83 l-7 10 4 7 c7 13 6 12 12 3 73 -104 198 -148 317 -110 12 4 13 4 8 27 -9 42 -31 88 -59 123 -8 10 -33 35 -42 41 -6 5 -6 5 2 11 9 6 8 6 18 -3z M542 610 c10 -1 27 -1 38 -1 l20 0 8 -5 c4 -2 8 -4 8 -5 0 0 -1 -2 -2 -4 l-1 -4 -43 0 c-45 1 -55 2 -81 7 -8 1 -14 3 -15 3 0 1 15 6 27 8 15 3 15 3 20 2 2 0 11 0 21 -1z M661 609 c5 -9 -53 -107 -73 -125 -3 -3 -3 0 1 14 4 17 8 26 14 37 12 18 31 52 34 60 1 2 4 5 11 10 11 7 11 7 13 4z M863 604 c48 -36 83 -90 98 -148 2 -7 3 -14 3 -14 -1 -1 -5 -3 -11 -4 -90 -23 -180 3 -247 69 -17 18 -42 51 -42 56 0 2 9 20 10 20 0 0 3 -4 5 -8 36 -66 102 -112 177 -124 12 -2 51 -2 64 0 19 4 21 5 17 17 -15 50 -55 103 -97 128 -1 1 -2 2 -2 2 0 1 17 10 19 10 0 0 3 -2 6 -4z M458 585 c12 -4 37 -9 48 -11 8 0 7 0 3 -10 -5 -13 -13 -36 -16 -49 -3 -13 -2 -12 -19 -21 -38 -19 -72 -26 -112 -25 -22 1 -23 1 -23 5 3 13 23 45 41 67 16 18 58 49 64 48 1 -1 7 -2 14 -4z M824 583 c35 -22 63 -53 81 -89 6 -12 11 -22 10 -23 -4 -3 -47 -2 -68 2 -26 5 -69 24 -82 35 0 1 -2 8 -4 17 -2 9 -6 23 -10 32 -6 19 -6 18 1 19 14 1 57 11 59 13 1 1 4 0 13 -6z M553 570 c1 -1 1 -2 -2 -7 -11 -21 -21 -55 -26 -82 -15 -86 17 -180 82 -245 20 -20 19 -20 40 0 44 45 71 101 82 165 1 6 2 11 2 11 0 1 4 -1 9 -4 l8 -4 0 -5 c-11 -74 -51 -146 -110 -198 -12 -10 -10 -10 -21 -1 -77 65 -122 167 -113 259 3 34 14 74 26 103 l4 9 9 0 c5 0 9 0 10 -1z M597 570 c0 -1 -4 -9 -8 -18 -43 -88 -35 -184 20 -258 15 -20 17 -21 27 -10 30 33 52 90 57 145 0 11 0 11 10 3 10 -7 9 -6 7 -19 -7 -62 -34 -117 -76 -161 l-7 -7 -8 8 c-51 50 -82 131 -77 200 3 35 12 70 28 103 l7 14 10 0 c5 0 10 0 10 0z M639 493 c5 -6 14 -17 22 -24 l13 -14 0 -8 c0 -44 -14 -93 -38 -130 -9 -14 -9 -14 -13 -8 -26 35 -42 84 -42 127 l0 11 12 12 c11 12 22 25 31 38 3 4 6 7 6 7 0 0 4 -5 9 -11z" fill="#252927" fill-rule="evenodd" clip-rule="evenodd"/></g></svg>
+  <text class="ui section" x="65" y="36" text-anchor="start">LOOM</text>
+  <a href="01-overview.svg" data-ui="main-nav" aria-current="false">
+  <rect x="234" y="0" width="104" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-grid" x="242" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="263" y="34" text-anchor="start">Overview</text>
+  </a>
+  <a href="02-nodes.svg" data-ui="main-nav" aria-current="false">
+  <rect x="351" y="0" width="72" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-node" x="359" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="380" y="34" text-anchor="start">Nodes</text>
+  </a>
+  <a href="03-topology.svg" data-ui="main-nav" aria-current="false">
+  <rect x="437" y="0" width="101" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-topology" x="445" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="466" y="34" text-anchor="start">Topology</text>
+  </a>
+  <a href="04-live-paths.svg" data-ui="main-nav" aria-current="false">
+  <rect x="552" y="0" width="106" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-path" x="560" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="581" y="34" text-anchor="start">Live paths</text>
+  </a>
+  <a href="05-services.svg" data-ui="intent-entry" aria-current="page">
+  <rect x="672" y="0" width="181" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-service" x="680" y="20" width="15" height="15" class="nav-active"/>
+  <text class="ui nav tab-current" x="701" y="34" text-anchor="start">Access configuration</text>
+  <line x1="672" y1="57" x2="853" y2="57" stroke="#248F66" stroke-width="2"/>
+  </a>
+  <a href="07-releases-linux.svg" data-ui="main-nav" aria-current="false">
+  <rect x="867" y="0" width="95" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-release" x="875" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="896" y="34" text-anchor="start">Releases</text>
+  </a>
+  <a href="08-events.svg" data-ui="main-nav" aria-current="false">
+  <rect x="976" y="0" width="79" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-events" x="984" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="1005" y="34" text-anchor="start">Events</text>
+  </a>
+  <a href="09-administration.svg" data-ui="administration-entry" aria-current="false">
+  <rect x="1069" y="0" width="140" height="57" rx="0" fill="transparent" stroke="none"/>
+  <use href="#icon-signed" x="1077" y="20" width="15" height="15" class="nav-icon"/>
+  <text class="ui nav muted" x="1098" y="34" text-anchor="start">Administration</text>
+  </a>
+  <use href="#icon-node" x="1285" y="22" width="14" height="14" class="nav-icon"/>
+  <text class="ui small muted" x="1307" y="34" text-anchor="start">control-a</text>
+  <use href="#icon-lock" x="1450" y="20" width="14" height="14" class="nav-icon"/>
+  <text class="ui small muted" x="1470" y="34" text-anchor="start">Admin view</text>
+  <text class="ui title" x="24" y="118" text-anchor="start">Access policies</text>
+  <text class="ui body muted" x="24" y="146" text-anchor="start">Define how devices with a policy may reach its service.</text>
+  <g transform="translate(0 -24)">
+  <line class="rule" x1="24" y1="221" x2="1562" y2="221"/>
+  <a href="05-services.svg" data-ui="intent-tab" aria-current="false">
+  <rect x="24" y="182" width="96" height="39" rx="0" fill="transparent" stroke="none"/>
+  <text class="ui body muted" x="38" y="208" text-anchor="start">Services</text>
+  </a>
+  <a href="06-policies.svg" data-ui="intent-tab" aria-current="page">
+  <rect x="128" y="182" width="96" height="39" rx="0" fill="transparent" stroke="none"/>
+  <text class="ui body tab-current" x="142" y="208" text-anchor="start">Policies</text>
+  <line class="intent-selected" x1="128" y1="221" x2="224" y2="221"/>
+  </a>
+  <a href="05-services-dns.svg" data-ui="intent-tab" aria-current="false">
+  <rect x="232" y="182" width="126" height="39" rx="0" fill="transparent" stroke="none"/>
+  <text class="ui body muted" x="246" y="208" text-anchor="start">Private DNS</text>
+  </a>
+  <style>.intent-selected{stroke:#248F66;stroke-width:2}[data-ui="intent-tab"]:focus-visible text{text-decoration:underline}</style>
+  <g data-ui="catalog-list">
+  <rect data-ui="workspace-surface" data-surface="navigation" x="24" y="246" width="300" height="394" rx="10" fill="#F7F9F7" stroke="#E2E6E3"/>
+  <line data-ui="section-rule" class="rule" x1="24" y1="288" x2="324" y2="288"/>
+  <use href="#icon-service" x="48" y="259" width="16" height="16" class="nav-icon"/>
+  <text class="ui section" x="72" y="273" text-anchor="start">Policy directory</text>
+  <text class="ui small muted" x="300" y="273" text-anchor="end">3</text>
+  <rect x="48" y="304" width="252" height="36" rx="5" fill="#F8FAF8" stroke="#E1E7E2"/>
+  <use href="#icon-search" x="59" y="314" width="15" height="15" class="nav-icon"/>
+  <text class="ui small muted" x="83" y="327" text-anchor="start">Policy or service</text>
+  <g data-ui="input">
+  <rect x="48" y="352" width="252" height="36" rx="5" fill="#FFFFFF" stroke="#D8E0DA"/>
+  <text class="ui body" x="62" y="376" text-anchor="start">All services</text>
+  <use href="#icon-chevron" x="271" y="362" width="16" height="16" class="nav-icon"/>
+  </g>
+  <a href="06-policies.svg" data-ui="catalog-navigation" aria-current="false">
+  <g data-ui="catalog-item" data-object="demo-policy" aria-selected="false">
+  <rect x="25" y="404" width="298" height="64" rx="0" fill="transparent" stroke="none"/>
+  <line class="rule" x1="24" y1="404" x2="324" y2="404"/>
+  <text class="ui body" x="48" y="424" text-anchor="start">media-access</text>
+  <text class="ui small muted" x="48" y="440" text-anchor="start">Media traffic</text>
+  <text class="ui small muted" x="48" y="456" text-anchor="start">Fixed exit, 1 device</text>
+  </g>
+  </a>
+  <g data-ui="catalog-item" data-object="demo-direct-policy" aria-selected="false">
+  <line class="rule" x1="24" y1="468" x2="324" y2="468"/>
+  <text class="ui body" x="48" y="488" text-anchor="start">direct-access</text>
+  <text class="ui small muted" x="48" y="504" text-anchor="start">Media traffic</text>
+  <text class="ui small muted" x="48" y="520" text-anchor="start">Direct, no devices</text>
+  </g>
+  <a href="06-policies-lan.svg" data-ui="catalog-navigation" aria-current="false">
+  <g data-ui="catalog-item" data-object="demo-lan-policy" aria-selected="false">
+  <rect x="25" y="532" width="298" height="64" rx="0" fill="transparent" stroke="none"/>
+  <line class="rule" x1="24" y1="532" x2="324" y2="532"/>
+  <text class="ui body" x="48" y="552" text-anchor="start">office-lan</text>
+  <text class="ui small muted" x="48" y="568" text-anchor="start">Office network</text>
+  <text class="ui small muted" x="48" y="584" text-anchor="start">Fixed gateway, no devices</text>
+  </g>
+  </a>
+  <line class="rule" x1="24" y1="596" x2="324" y2="596"/>
+  <a data-ui="navigation" data-route="/devices/demo-forward-c" href="02-nodes-detail.svg#detail-access">
+  <text class="ui small green" x="48" y="623" text-anchor="start">Assign from device details</text>
+  </a>
+  </g>
+  <rect data-ui="workspace-surface" data-surface="content" x="348" y="246" width="1214" height="733" rx="10" fill="#FFFFFF" stroke="#E2E6E3"/>
+  <g data-ui="policy-editor" data-policy="demo-office-policy" data-service="demo-office" data-state="new-draft">
+  <line data-ui="section-rule" class="rule" x1="348" y1="288" x2="1562" y2="288"/>
+  <use href="#icon-signed" x="372" y="259" width="16" height="16" class="nav-icon"/>
+  <text class="ui section" x="396" y="273" text-anchor="start">New policy</text>
+  <text class="ui small amber" x="1538" y="273" text-anchor="end">Unsaved draft</text>
+  <g data-ui="policy-service" data-service="demo-office" aria-readonly="false">
+  <text class="ui column-label" x="372" y="315" text-anchor="start">Service</text>
+  <g data-ui="input">
+  <rect x="372" y="327" width="400" height="42" rx="5" fill="#FFFFFF" stroke="#D8E0DA"/>
+  <text class="ui body" x="386" y="354" text-anchor="start">office-network</text>
+  <use href="#icon-chevron" x="743" y="340" width="16" height="16" class="nav-icon"/>
+  </g>
+  <text class="ui column-label muted" x="824" y="315" text-anchor="start">LAN mapping</text>
+  <text class="ui body mono muted" x="824" y="354" text-anchor="start">198.51.100.0/24 · gateway relay-west</text>
+  </g>
+  <text class="ui column-label" x="372" y="388" text-anchor="start">Policy ID</text>
+  <g data-ui="input">
+  <rect x="372" y="400" width="400" height="42" rx="5" fill="#FFFFFF" stroke="#D8E0DA"/>
+  <text class="ui body" x="386" y="427" text-anchor="start">office-network-policy</text>
+  </g>
+  <text class="ui column-label" x="824" y="388" text-anchor="start">Display name</text>
+  <g data-ui="input">
+  <rect x="824" y="400" width="400" height="42" rx="5" fill="#FFFFFF" stroke="#D8E0DA"/>
+  <text class="ui body" x="838" y="427" text-anchor="start">Office access</text>
+  </g>
+  <rect x="349" y="464" width="1212" height="42" rx="0" fill="#F4F8F5" stroke="none"/>
+  <line data-ui="section-rule" class="rule" x1="348" y1="464" x2="1562" y2="464"/>
+  <line data-ui="section-rule" class="rule" x1="348" y1="506" x2="1562" y2="506"/>
+  <use href="#icon-topology" x="372" y="477" width="16" height="16" class="nav-icon"/>
+  <text class="ui section" x="396" y="491" text-anchor="start">LAN destination</text>
+  <g data-ui="policy-effect" data-value="allow" aria-readonly="true">
+  <text class="ui small green" x="1538" y="491" text-anchor="end">Access allowed</text>
+  </g>
+  <g data-ui="fixed-lan-gateway" data-node="demo-forward-c" aria-readonly="true">
+  <text class="ui small muted" x="372" y="529" text-anchor="start">Virtual prefix</text>
+  <text class="ui section mono" x="372" y="552" text-anchor="start">198.51.100.0/24</text>
+  <text class="ui small muted" x="824" y="529" text-anchor="start">Fixed gateway</text>
+  <text class="ui body mono" x="824" y="552" text-anchor="start">relay-west</text>
+  <a data-ui="navigation" data-route="/services?service=demo-office" href="05-services-lan.svg">
+  <text class="ui small green" x="1538" y="552" text-anchor="end">View address mapping</text>
+  </a>
+  </g>
+  <rect x="349" y="575" width="1212" height="42" rx="0" fill="#F4F8F5" stroke="none"/>
+  <line data-ui="section-rule" class="rule" x1="348" y1="575" x2="1562" y2="575"/>
+  <line data-ui="section-rule" class="rule" x1="348" y1="617" x2="1562" y2="617"/>
+  <use href="#icon-path" x="372" y="588" width="16" height="16" class="nav-icon"/>
+  <text class="ui section" x="396" y="602" text-anchor="start">Paths through Loom</text>
+  <g data-ui="policy-range" data-field="data-entries" data-mode="any" data-options="any only none">
+  <text class="ui body" x="372" y="642" text-anchor="start">Entry node</text>
+  <g data-ui="policy-range-mode" role="radiogroup" aria-label="Entry node">
+  <g role="radio" data-value="any" aria-checked="true">
+  <circle cx="628" cy="637" r="8" fill="#FFFFFF" stroke="#248F64"/>
+  <circle cx="628" cy="637" r="4" fill="#248F64" stroke="none"/>
+  <text class="ui body green" x="648" y="642" text-anchor="start">Unrestricted</text>
+  </g>
+  <g role="radio" data-value="only" aria-checked="false">
+  <circle cx="778" cy="637" r="8" fill="#FFFFFF" stroke="#BCC8C0"/>
+  <text class="ui body" x="798" y="642" text-anchor="start">Selected nodes</text>
+  </g>
+  <g role="radio" data-value="none" aria-checked="false">
+  <circle cx="950" cy="637" r="8" fill="#FFFFFF" stroke="#BCC8C0"/>
+  <text class="ui body" x="970" y="642" text-anchor="start">None</text>
+  </g>
+  </g>
+  <text class="ui small muted" x="620" y="664" text-anchor="start">All current and future eligible nodes.</text>
+  </g>
+  <line class="rule" x1="372" y1="681" x2="1538" y2="681"/>
+  <g data-ui="policy-range" data-field="forwarding-nodes" data-mode="any" data-options="any only none">
+  <text class="ui body" x="372" y="711" text-anchor="start">Relay nodes</text>
+  <g data-ui="policy-range-mode" role="radiogroup" aria-label="Relay nodes">
+  <g role="radio" data-value="any" aria-checked="true">
+  <circle cx="628" cy="706" r="8" fill="#FFFFFF" stroke="#248F64"/>
+  <circle cx="628" cy="706" r="4" fill="#248F64" stroke="none"/>
+  <text class="ui body green" x="648" y="711" text-anchor="start">Unrestricted</text>
+  </g>
+  <g role="radio" data-value="only" aria-checked="false">
+  <circle cx="778" cy="706" r="8" fill="#FFFFFF" stroke="#BCC8C0"/>
+  <text class="ui body" x="798" y="711" text-anchor="start">Selected nodes</text>
+  </g>
+  <g role="radio" data-value="none" aria-checked="false">
+  <circle cx="950" cy="706" r="8" fill="#FFFFFF" stroke="#BCC8C0"/>
+  <text class="ui body" x="970" y="711" text-anchor="start">None</text>
+  </g>
+  </g>
+  <text class="ui small muted" x="620" y="733" text-anchor="start">All current and future eligible nodes.</text>
+  </g>
+  <g data-ui="advanced-policy-rules" aria-expanded="false">
+  <line data-ui="section-rule" class="rule" x1="348" y1="750" x2="1562" y2="750"/>
+  <text class="ui body" x="372" y="777" text-anchor="start">› Advanced restrictions</text>
+  <text class="ui small muted" x="1538" y="777" text-anchor="end">No additional node limit</text>
+  </g>
+  <rect x="349" y="794" width="1212" height="42" rx="0" fill="#F4F8F5" stroke="none"/>
+  <line data-ui="section-rule" class="rule" x1="348" y1="794" x2="1562" y2="794"/>
+  <line data-ui="section-rule" class="rule" x1="348" y1="836" x2="1562" y2="836"/>
+  <use href="#icon-signed" x="372" y="807" width="16" height="16" class="nav-icon"/>
+  <text class="ui section" x="396" y="821" text-anchor="start">Rule preview</text>
+  <text class="ui small muted" x="1538" y="821" text-anchor="end">Draft</text>
+  <text class="ui body mono" x="372" y="862" text-anchor="start">Eligible entry → optional relay → fixed LAN gateway relay-west</text>
+  <text class="ui small muted" x="372" y="887" text-anchor="start">Assign this policy from a device or an invitation after saving.</text>
+  <g data-ui="form-actions">
+  <line class="rule" x1="372" y1="905" x2="1538" y2="905"/>
+  <text class="ui small muted" x="372" y="948" text-anchor="start">No device assignments</text>
+  <text class="ui body muted" x="1330" y="948" text-anchor="end">Cancel</text>
+  <rect x="1358" y="921" width="180" height="42" rx="6" fill="#248F66" stroke="#248F66"/>
+  <text class="ui body white" x="1448" y="948" text-anchor="middle">Create policy</text>
+  </g>
+  </g>
+  </g>
+  </g>
+  <style><![CDATA[.new-policy-draft {display:none}
+#new-policy-draft-media {display:inline}
+svg:has(.new-policy-target:target) #new-policy-draft-media {display:none}
+svg:has(#new-policy-private:target) #new-policy-draft-private {display:inline}
+svg:has(#new-policy-media:target) #new-policy-draft-media {display:inline}
+svg:has(#new-policy-office:target) #new-policy-draft-office {display:inline}]]></style>
 </svg>

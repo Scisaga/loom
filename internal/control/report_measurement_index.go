@@ -32,8 +32,8 @@ func ownMeasurementQueries(view DeviceView, report DeviceReport) ([]reportMeasur
 	}
 	execution := DeviceExecution{DeviceView: view, Routes: []RouteCandidate{}}
 	var err error
-	if containsString(view.Responsibilities, "access") && len(report.SelectedPolicyIDs()) > 0 {
-		execution, err = ProjectDeviceCandidates(view, report.SelectedPolicyIDs())
+	if selected := report.SelectedPolicyIDs(view); containsString(view.Responsibilities, "access") && len(selected) > 0 {
+		execution, err = ProjectDeviceCandidates(view, selected)
 		if err != nil {
 			return nil, err
 		}

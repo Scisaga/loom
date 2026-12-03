@@ -140,7 +140,74 @@ func cmdClientPreflight(args []string) error {
 	return nil
 }
 
+func cmdHY2RecoveryIngress(args []string) error {
+	if len(args) == 1 && args[0] == "-check" {
+		fmt.Println("ok")
+		return nil
+	}
+	fs := flag.NewFlagSet("client node-setup hy2-recovery", flag.ContinueOnError)
+	state := fs.String("state", defaultDeviceState, "atomic device identity/LKG state")
+	inputs := fs.String("resource-inputs", "", "protected local execution input")
+	status := fs.String("status", defaultLinuxStatus, "current runtime readback")
+	resource := fs.String("resource", "", "reviewed Hy2 resource")
+	host := fs.String("host", "", "reviewed public Hy2 host")
+	port := fs.Int("port", 0, "reviewed public Hy2 port")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 || control.ValidateID(*resource) != nil || *host == "" || *port < 1 || *port > 65535 {
+		return errors.New("the reviewed Hy2 resource, host and port are required")
+	}
+	value, err := nodesetup.HY2RecoveryIngress(*state, *inputs, *status, *resource, *host, *port)
+	if err != nil {
+		return err
+	}
+	body, err := control.CanonicalEncode(value)
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(body))
+	return nil
+}
+
 func cmdClientNodeSetup(args []string) error {
+	if len(args) > 0 && args[0] == "hy2-recovery" {
+		return cmdHY2RecoveryIngress(args[1:])
+	}
+	if len(args) > 0 && args[0] == "wg-ingress" {
+		fs := flag.NewFlagSet("client node-setup wg-ingress", flag.ContinueOnError)
+		state := fs.String("state", defaultDeviceState, "atomic device identity/LKG state")
+		resources := fs.String("resource-inputs", "", "protected local execution input")
+		status := fs.String("status", defaultLinuxStatus, "current runtime readback")
+		resource := fs.String("resource", "", "reviewed WG resource")
+		host := fs.String("host", "", "reviewed public WG host")
+		port := fs.Int("port", 0, "reviewed public WG port")
+		apply := fs.Bool("apply", false, "apply a canonical WG edit from standard input")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New("wg-ingress does not accept positional arguments")
+		}
+		var edit *control.WireGuardIngressEdit
+		if *apply {
+			body, err := io.ReadAll(io.LimitReader(os.Stdin, 64<<10+1))
+			edit = &control.WireGuardIngressEdit{}
+			if err != nil || control.DecodeCanonical(body, edit, control.ContractDecodeLimits{MaxBytes: 64 << 10, MaxDepth: 8, MaxItems: 1024}) != nil {
+				return errors.New("invalid canonical WG ingress edit")
+			}
+		}
+		readback, err := nodesetup.WireGuardIngress(*state, *resources, *status, *resource, *host, *port, edit)
+		if err != nil {
+			return err
+		}
+		body, err := control.CanonicalEncode(readback)
+		if err != nil {
+			return err
+		}
+		_, err = os.Stdout.Write(append(body, '\n'))
+		return err
+	}
 	if len(args) > 0 && args[0] == "renew" {
 		fs := flag.NewFlagSet("client node-setup renew", flag.ContinueOnError)
 		state := fs.String("state", defaultDeviceState, "已加入的设备身份")
@@ -167,7 +234,7 @@ func cmdClientNodeSetup(args []string) error {
 		return nil
 	}
 	if len(args) != 1 || args[0] != "inspect" {
-		return errors.New("用法: loom client node-setup <inspect|renew>")
+		return errors.New("用法: loom client node-setup <inspect|renew|wg-ingress>")
 	}
 	value, err := nodesetup.Inspect(defaultDeviceState, "")
 	if err != nil {
@@ -204,8 +271,8 @@ func cmdClientPolicy(args []string) error {
 	}
 	rest := fs.Args()
 	if len(rest) != 1 || rest[0] != "list" {
-		if len(rest) != 2 || rest[0] != "select" {
-			return errors.New("用法: loom client policy [flags] <list|select PolicyID>")
+		if len(rest) != 2 || rest[0] != "select" && rest[0] != "enable" && rest[0] != "disable" {
+			return errors.New("用法: loom client policy [flags] <list|select PolicyID|enable ServiceID|disable ServiceID>")
 		}
 	}
 	store, err := deviceclient.Load(*state)
@@ -218,13 +285,30 @@ func cmdClientPolicy(args []string) error {
 	}
 	if rest[0] == "list" {
 		services, policies := clientmodel.PolicyOptions(lkg.View)
+		preference := store.Preference()
+		if preference.HasScopedChoices() {
+			return json.NewEncoder(os.Stdout).Encode(struct {
+				Services   []control.Service       `json:"services"`
+				Policies   []control.NetworkPolicy `json:"policies"`
+				Preference clientmodel.Preference  `json:"preference"`
+			}{services, policies, preference})
+		}
 		return json.NewEncoder(os.Stdout).Encode(struct {
 			Services []control.Service       `json:"services"`
 			Policies []control.NetworkPolicy `json:"policies"`
 			PolicyID string                  `json:"policy_id,omitempty"`
-		}{services, policies, store.Preference().PolicyID})
+		}{services, policies, preference.PolicyID})
 	}
-	preference, err := clientmodel.ChoosePolicy(store.Preference(), lkg.View, rest[1])
+	var preference clientmodel.Preference
+	current := store.Preference()
+	switch rest[0] {
+	case "enable":
+		preference, err = clientmodel.EnableInternetService(current, lkg.View, rest[1])
+	case "disable":
+		preference, err = clientmodel.DisableInternetService(current, lkg.View, rest[1])
+	default:
+		preference, err = clientmodel.ChoosePolicy(current, lkg.View, rest[1])
+	}
 	if err != nil {
 		return err
 	}
@@ -301,13 +385,13 @@ func cmdClientMigratePolicySelection(args []string) error {
 	if value := strings.TrimSpace(string(active)); value != "inactive" && value != "failed" {
 		return errors.New("stop the formal client service before policy migration")
 	}
-	body, err := readBoundedRegular(*view, 5<<20, true)
+	body, err := readBoundedRegular(*view, control.DeviceRangeDeliveryMaxBytes, true)
 	if err != nil {
 		return err
 	}
 	defer clear(body)
-	var envelope control.DeviceViewEnvelope
-	if err := control.DecodeCanonical(body, &envelope, control.ContractDecodeLimits{MaxBytes: 5 << 20, MaxDepth: 128, MaxItems: 1 << 20}); err != nil {
+	envelope, delivery, err := deviceclient.ReadPolicySelectionReplacement(body)
+	if err != nil {
 		return err
 	}
 	original, legacy, err := linuxclient.PolicyMigrationInput(*local, *evidence+".runtime")
@@ -318,6 +402,14 @@ func cmdClientMigratePolicySelection(args []string) error {
 	defer clear(legacy)
 	preference, err := deviceclient.PreviewPolicySelectionFile(*state, *evidence, envelope, legacy, nil)
 	if err != nil {
+		return err
+	}
+	if delivery != nil {
+		if err := deviceclient.InternetRangeFiles(*state + ".ranges").StageDelivery(*delivery); err != nil {
+			return err
+		}
+	}
+	if _, err := deviceclient.InternetRangeFiles(*state + ".ranges").Content(envelope.View); err != nil {
 		return err
 	}
 	generation, err := linuxclient.NetworkGeneration()

@@ -5,16 +5,21 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"loom/protocol"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -385,21 +390,134 @@ func TestTrafficHistoryUsesOnlyOriginalAdjacentScopedCounters(t *testing.T) {
 
 func TestTrafficHistoryFormalScopesAndAuthentication(t *testing.T) {
 	p := relayProjectionFixture(t)
-	link := testDerivedLink(t, p, "demo-entry", "demo-exit")
-	root := t.TempDir()
-	if err := os.Chmod(root, 0700); err != nil {
+	root, config, genesis := authorityFixture(t)
+	authority, err := InitializeAuthority(root, config, genesis)
+	if err != nil {
 		t.Fatal(err)
 	}
+	p.Config = authority.Snapshot().Config
+	p.NetworkIntent.Services[0].RestrictToProbeTargets = nil
+	definition := InternetRangeDefinition{
+		Additions: []protocol.InternetRule{"demo-service.example:443"},
+		Removals:  []protocol.InternetRule{},
+	}
+	manifest, err := CompileInternetRange(definition, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rangeDigest, err := InternetRangeDigest(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := InternetRangeReference{ServiceID: p.NetworkIntent.Services[0].ID, Digest: rangeDigest}
+	p.InternetRanges = &[]InternetRangeReference{ref}
+	p.InternetRangeSummaries = []InternetRangeSummary{summarizeInternetRange(ref, manifest, definition)}
+	release, component := expectedReleaseFixture()
+	component.NodeID = "demo-entry"
+	component.ID, err = ExpectedComponentID(component.NodeID, component.ComponentID, component.Platform)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.NetworkIntent.ExpectedComponents = []ExpectedComponent{component}
+	if _, err = ProjectDeviceView(p, component.NodeID); err != errExpectedRelease {
+		t.Fatalf("fixture must require an independent component release to build a full View: %v", err)
+	}
+
+	link := testDerivedLink(t, p, "demo-entry", "demo-exit")
+	reverse := testDerivedLink(t, p, "demo-exit", "demo-entry")
+	now := time.Date(2030, 1, 2, 12, 30, 0, 0, time.UTC)
+	var reports []DeviceReport
+	for index, node := range []string{link.FromNodeID, link.ToNodeID} {
+		key := testKey(t)
+		public := base64.RawURLEncoding.EncodeToString(key.Public().(ed25519.PublicKey))
+		for i := range p.DeviceAuthorizations {
+			if p.DeviceAuthorizations[i].ID == node {
+				p.DeviceAuthorizations[i].DevicePublicKey = public
+			}
+		}
+		view, err := ProjectDeviceView(p, node, release.original)
+		if err != nil || len(view.SortedInternetRangeDigests()) != 1 {
+			t.Fatal("fixture needs a certified Internet range", err)
+		}
+		tag, peers, err := WireGuardCounterBindings(view)
+		if err != nil || tag != WireGuardEndpointTag || len(peers) == 0 {
+			t.Fatal("signed View could not bind WG counters without range contents", err)
+		}
+		digest, err := DeviceViewDigest(view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resources := []ResourceReadback{}
+		for _, resource := range view.Resources {
+			if resource.OwnerNodeID != node {
+				continue
+			}
+			acl, err := InboundACLDigest(view, resource.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			value := ResourceReadback{ResourceID: resource.ID, ListenerID: resource.ListenerID,
+				Listen: net.JoinHostPort(resource.DialHost, strconv.Itoa(resource.DialPort)), ACLDigest: acl}
+			if resource.Kind == "wireguard" {
+				value.PublicKey = *resource.Authentication.PublicKey
+			} else {
+				value.CertificateDigest = ReleaseDigest([]byte("demo-certificate"))
+			}
+			resources = append(resources, value)
+		}
+		for step := range 2 {
+			at := now.Add(time.Duration(step-1) * time.Minute).UnixMilli()
+			values := append([]WireGuardPeerCounter{}, peers...)
+			for i := range values {
+				values[i].TXBytes = U64((index+1)*step) * 1000
+			}
+			report, err := SignDeviceReport(DeviceReport{Schema: 3, NetworkID: p.NetworkID, DeviceID: node,
+				ReportSequence: U64(step + 1), ViewDigest: digest, NetworkGeneration: "demo-underlay", ReportedAt: at,
+				ServicePolicyIDs: new(map[string]string{}), EnabledInternetServiceIDs: new([]string{}),
+				Selections: []ReportSelection{}, Observations: []Observation{}, Components: []ComponentReadback{},
+				Runtime:           RuntimeReadback{State: "running", AppliedViewDigest: digest, Resources: &resources},
+				WireGuardCounters: &WireGuardCounters{Interface: tag, Epoch: strings.Repeat("a", 32), ObservedAt: at, Peers: values}}, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := verifyCurrentReport(report, p, release.original); err != nil {
+				t.Fatal("authenticated report with current counter binding was rejected", err)
+			}
+			reports = append(reports, report)
+		}
+	}
+
 	store, err := testOpenObservationStore(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &Server{Runtime: &Runtime{Authority: &Authority{root: root, projection: p}, Reports: store}}
+	authority.projection = p
+	server := &Server{Runtime: &Runtime{Config: config, Authority: authority, Reports: store}, Now: func() time.Time { return now }}
+	for _, report := range reports {
+		identity := tunnelIdentity{Mode: "device", DeviceID: report.DeviceID}
+		response := enrollmentHTTP(t, server, "/device/report", report, identity)
+		if response.Code != http.StatusOK {
+			t.Fatalf("signed counter report did not persist: %d %s", response.Code, response.Body.String())
+		}
+	}
+	original := testObservationBytes(t, store)
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = testOpenObservationStore(t, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if !bytes.Equal(original, testObservationBytes(t, store)) {
+		t.Fatal("reopening the store changed signed report originals")
+	}
+	server.Runtime.Reports = store
 	for _, tc := range []struct {
 		query  string
 		status int
 	}{
-		{"device=demo-entry", 200}, {"link=" + link.ID, 200}, {"network=" + p.NetworkID, 200},
+		{"device=demo-entry", 200}, {"link=" + link.ID, 200}, {"link=" + reverse.ID, 200}, {"network=" + p.NetworkID, 200},
 		{"device=demo-absent", 404}, {"link=demo-absent", 404}, {"network=demo-absent", 404},
 		{"", 400}, {"device=demo-entry&link=demo-link", 400}, {"device=demo-entry&device=demo-entry", 400}, {"peer=demo-entry", 400},
 	} {
@@ -408,6 +526,18 @@ func TestTrafficHistoryFormalScopesAndAuthentication(t *testing.T) {
 		server.AdminHandler().ServeHTTP(response, req)
 		if response.Code != tc.status {
 			t.Fatalf("%s: %d %s", tc.query, response.Code, response.Body.String())
+		}
+		if tc.query == "link="+link.ID || tc.query == "link="+reverse.ID {
+			var result WebTrafficHistory
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || len(result.Devices) != 2 {
+				t.Fatalf("both authorized endpoints must be present: %s: %v", response.Body.String(), err)
+			}
+			for i, id := range []string{link.FromNodeID, link.ToNodeID} {
+				device := result.Devices[i]
+				if device.DeviceID != id || device.Recent == nil || device.Recent.TXBytes != U64(i+1)*1000 {
+					t.Fatalf("direction %s counted the wrong peer or lost its signed delta: %+v", tc.query, device.Recent)
+				}
+			}
 		}
 	}
 	request := httptest.NewRequest(http.MethodGet, "/api/control/ui/traffic-history?device=demo-entry", nil)

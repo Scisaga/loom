@@ -45,7 +45,7 @@ func TestGUIMisakaChineseUsesSystemYaHeiInCanvasAndInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, label := range []string{"Loom", "当前选路", "demo 配置"} {
-		c.Text(label, bounds, 14, 400, misakaText, 0)
+		c.Text(label, bounds, 14, 400, misakaLight.text, 0)
 	}
 	if err := c.End(); err != nil {
 		t.Fatal(err)
@@ -99,17 +99,17 @@ func TestGUIMisakaAddAndPathSymbolsHaveVisibleGeometricCenters(t *testing.T) {
 		if err := c.Begin(dc, bounds, dpi); err != nil {
 			t.Fatal(err)
 		}
-		c.Fill(bounds, misakaWhite, 0)
+		c.Fill(bounds, misakaLight.surface, 0)
 		button := misakaRect(s(10), s(10), s(28), s(28))
-		paintMisakaAdd(c, button, s, misakaText)
+		paintMisakaAdd(c, button, s, misakaLight.text)
 		for index := 0; index < 3; index++ {
-			paintMisakaPathNode(c, s(35+int32(index)*60), s(80), index, 3, s, false)
+			paintMisakaPathNode(c, s(35+int32(index)*60), s(80), index, 3, s, &misakaLight)
 		}
 		if err := c.End(); err != nil {
 			t.Fatal(err)
 		}
 		portableGDI32.NewProc("GdiFlush").Call()
-		plus := misakaAlignmentInk(pixels, width, button, func(rgb uint32) bool { return rgb == misakaText })
+		plus := misakaAlignmentInk(pixels, width, button, func(rgb uint32) bool { return rgb == misakaLight.text })
 		if plus.right <= plus.left || absMisakaAlignment(plus.left+plus.right-button.left-button.right) > 1 || absMisakaAlignment(plus.top+plus.bottom-button.top-button.bottom) > 1 {
 			t.Errorf("[§7.2] DPI %d 加号实际像素未在按钮中居中：符号=%+v 按钮=%+v", dpi, plus, button)
 		}
@@ -135,12 +135,12 @@ func TestGUIMisakaProfileSelectionKeepsRoundedRowAndShortRail(t *testing.T) {
 		app.drawMisakaProfile(&portableDrawItem{hwndItem: app.controls.networkList, dc: dc, rect: r, itemID: 0, itemState: portableODSSelected})
 		portableGDI32.NewProc("GdiFlush").Call()
 		for y := r.top + s(22); y < r.top+s(42); y++ {
-			if pixel := misakaCanvasTestPixel(pixels, width, r.left+s(1), y); pixel != misakaGreen {
+			if pixel := misakaCanvasTestPixel(pixels, width, r.left+s(1), y); pixel != misakaLight.accent {
 				t.Fatalf("[§7.2] DPI %d 选中项竖线在 y=%d 中断：%06x", dpi, y, pixel)
 			}
 		}
 		for _, point := range []portablePoint{{x: r.left, y: r.top}, {x: r.right - 1, y: r.top}, {x: r.left + s(40), y: r.bottom - s(4)}} {
-			if pixel := misakaCanvasTestPixel(pixels, width, point.x, point.y); pixel != misakaSidebar {
+			if pixel := misakaCanvasTestPixel(pixels, width, point.x, point.y); pixel != misakaLight.sidebar {
 				t.Errorf("DPI %d selected row lost its rounded corner or gap: (%d,%d)=%06x", dpi, point.x, point.y, pixel)
 			}
 		}
@@ -184,7 +184,7 @@ func TestGUIMisakaBrandUsesRoundedFullMark(t *testing.T) {
 		s := app.scale
 		full := portableRect{right: width, bottom: height}
 		for _, target := range []uintptr{dc, referenceDC} {
-			procFillRect.Call(target, uintptr(unsafe.Pointer(&full)), app.misakaBrush(misakaSidebar))
+			procFillRect.Call(target, uintptr(unsafe.Pointer(&full)), app.misakaBrush(misakaLight.sidebar))
 		}
 		app.drawMisakaBrand(dc, true)
 		icon, _, err := procLoadImage.Call(instance, portableIconBrand, portableImageIcon, uintptr(s(40)), uintptr(s(40)), portableLRShared)
@@ -202,11 +202,11 @@ func TestGUIMisakaBrandUsesRoundedFullMark(t *testing.T) {
 		}
 		left, top, edge := s(16), s(misakaTitleHeight+18), s(40)-1
 		for _, corner := range []portablePoint{{left, top}, {left + edge, top}, {left, top + edge}, {left + edge, top + edge}} {
-			if got := misakaCanvasTestPixel(pixels, width, corner.x, corner.y); got != misakaSidebar {
+			if got := misakaCanvasTestPixel(pixels, width, corner.x, corner.y); got != misakaLight.sidebar {
 				t.Fatalf("DPI %d 品牌图圆角没有露出侧栏背景：位置=%+v 像素=%06x", dpi, corner, got)
 			}
 		}
-		if got := misakaCanvasTestPixel(pixels, width, left+s(20), top+s(20)); got == misakaSidebar {
+		if got := misakaCanvasTestPixel(pixels, width, left+s(20), top+s(20)); got == misakaLight.sidebar {
 			t.Fatalf("DPI %d 品牌图中心意外透明", dpi)
 		}
 		violet := 0
@@ -242,7 +242,7 @@ func TestGUIProgramFaviconUsesApprovedVioletMark(t *testing.T) {
 		t.Fatal(err)
 	}
 	background := portableRect{right: size, bottom: size}
-	procFillRect.Call(dc, uintptr(unsafe.Pointer(&background)), app.misakaBrush(misakaWhite))
+	procFillRect.Call(dc, uintptr(unsafe.Pointer(&background)), app.misakaBrush(misakaLight.surface))
 	procDrawIconEx.Call(dc, 0, 0, icon, uintptr(size), uintptr(size), 0, 0, portableDrawIconNormal)
 	portableGDI32.NewProc("GdiFlush").Call()
 	violet := 0
@@ -275,7 +275,7 @@ func TestGUIMisakaTitleFaviconUsesTwentyDIPWithoutClipping(t *testing.T) {
 		app.windowDPI = dpi
 		s := app.scale
 		background := portableRect{right: width, bottom: height}
-		procFillRect.Call(dc, uintptr(unsafe.Pointer(&background)), app.misakaBrush(misakaWhite))
+		procFillRect.Call(dc, uintptr(unsafe.Pointer(&background)), app.misakaBrush(misakaLight.surface))
 		app.drawMisakaBrand(dc, false)
 		portableGDI32.NewProc("GdiFlush").Call()
 

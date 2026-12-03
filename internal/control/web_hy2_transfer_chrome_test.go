@@ -21,25 +21,29 @@ func TestWebChromeHY2TransferHasOwnCurrentScopeAndUnknownExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	probes, err := FirstHopProbes(testDeviceExecution(view))
-	if err != nil || len(probes) != 1 {
+	execution := testDeviceExecution(view)
+	probes, err := FirstHopProbes(execution)
+	if err != nil || len(probes) != 1 || len(execution.Routes) != 1 {
 		t.Fatal("fixture needs one actual first-hop scope", err)
 	}
+	route := execution.Routes[0]
 	digest, _ := DeviceViewDigest(view)
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	sample := Observation{Level: "resource", ResourceID: probes[0].Resource.ID, Target: probes[0].Target(), Action: probes[0].Action(), SpecDigest: probes[0].SpecDigest,
 		NetworkGeneration: "demo-generation", Result: "available", ObservedAt: now.UnixMilli(), ValidUntil: now.Add(10 * time.Minute).UnixMilli(),
 		DurationMS: new(int64(30)), HY2Transfer: &HY2Transfer{DurationNS: 20_000_000, RXBytes: 2000, TXBytes: 1000}}
 	report, err := SignDeviceReport(DeviceReport{Schema: 3, NetworkID: p.NetworkID, DeviceID: view.DeviceID, ViewDigest: digest, ReportSequence: 1, ReportedAt: now.UnixMilli(), NetworkGeneration: sample.NetworkGeneration,
-		Selections: []ReportSelection{}, Observations: []Observation{sample}, Runtime: RuntimeReadback{State: "running", AppliedViewDigest: digest}, Components: []ComponentReadback{}}, key)
+		PolicyID: view.PolicyIDs[0], Selections: []ReportSelection{{ServiceID: route.ServiceID, PolicyID: route.PolicyID, CandidateID: route.ID}}, Observations: []Observation{sample}, Runtime: RuntimeReadback{State: "running", AppliedViewDigest: digest}, Components: []ComponentReadback{}}, key)
 	if err != nil || verifyCurrentReport(report, p) != nil {
 		t.Fatal("fixture must obey current authentication and report rules", err)
 	}
 	root := t.TempDir()
 	os.Chmod(root, 0o700)
-	testSetObservationReports(t, root, []DeviceReport{report}, view.DevicePublicKey)
 	store, err := testOpenObservationStore(t, root)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(report, view.DevicePublicKey); err != nil {
 		t.Fatal(err)
 	}
 	var clock atomic.Int64
@@ -50,8 +54,13 @@ func TestWebChromeHY2TransferHasOwnCurrentScopeAndUnknownExpiry(t *testing.T) {
 	defer httpServer.Close()
 	debug := openCommandChrome(t, httpServer.URL+"/topology")
 	waitChromeEvaluation(t, debug, `document.querySelector('[data-hy2-resource="demo-hy2"]')?.textContent.includes('Hy2 probe TX: 0.400 Mbps · RX: 0.800 Mbps')`)
-	if chromeDo(t, debug, `(()=>{const row=document.querySelector('[data-hy2-resource="demo-hy2"]');return row.textContent.includes('TX 1000 B · RX 2000 B · 20.000 ms')&&row.textContent.includes('not capacity')&&row.textContent.includes('demo-generation')&&row.textContent.includes('Service outcomes remain separate')&&document.querySelectorAll('[data-topology-link]').length===0})()`) != true {
+	if chromeDo(t, debug, `(()=>{const row=document.querySelector('[data-hy2-resource="demo-hy2"]'),edge=document.querySelector('[data-topology-pair]'),line=edge?.querySelector('.edge-stroke');return row.textContent.includes('TX 1000 B · RX 2000 B · 20.000 ms')&&row.textContent.includes('not capacity')&&row.textContent.includes('demo-generation')&&row.textContent.includes('Service outcomes remain separate')&&document.querySelectorAll('[data-topology-pair]').length===1&&JSON.parse(edge.dataset.topologyLinks).length===0&&line.dataset.observationColor==='green'&&line.dataset.observationPattern==='short-dashed'&&getComputedStyle(line).strokeWidth==='2px'})()`) != true {
 		t.Fatal("Hy2 borrowed a WG Link, omitted raw inputs or claimed capacity")
+	}
+	chromeDo(t, debug, `document.querySelector('[data-topology-pair]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));true`)
+	waitChromeEvaluation(t, debug, `new URLSearchParams(location.search).has('pair')&&document.querySelector('.topology-selected-observation')?.textContent.includes('Admission exchange: 30 ms')`)
+	if chromeDo(t, debug, `(()=>{const line=document.querySelector('#topology .edge-stroke'),d=line.getAttribute('d'),toggle=document.querySelector('[name=route]');toggle.click();return line===document.querySelector('#topology .edge-stroke')&&line.getAttribute('d')===d&&getComputedStyle(line).strokeWidth==='1px'&&line.dataset.observationColor==='green'})()`) != true {
+		t.Fatal("toggling a reported first hop did not restyle the same current arc")
 	}
 	chromeDo(t, debug, `document.querySelector('[data-hy2-resource="demo-hy2"] a').click();true`)
 	waitChromeEvaluation(t, debug, `document.querySelector('#device-measurements')?.textContent.includes('Hy2 probe TX: 0.400 Mbps · RX: 0.800 Mbps')`)

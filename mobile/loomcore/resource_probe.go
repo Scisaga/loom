@@ -109,7 +109,7 @@ func observeAndroidFirstHops(ctx context.Context, state deviceclient.State, sele
 	if state.LKG == nil {
 		return nil, errors.New("Android first-hop sampling requires an accepted configuration")
 	}
-	execution, err := control.ProjectDeviceCandidates(state.LKG.View, clientmodel.MeasurementPolicies(androidPreference(state)))
+	execution, err := control.ProjectDeviceCandidates(state.LKG.View, clientmodel.MeasurementPolicies(androidPreference(state), state.LKG.View))
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +119,7 @@ func observeAndroidFirstHops(ctx context.Context, state deviceclient.State, sele
 	}
 	previous := []control.Observation{}
 	if len(previousBody) > 0 {
-		previous, err = clientadapter.DecodeResourceObservations(previousBody, *state.LKG, generation, clientmodel.MeasurementPolicies(androidPreference(state)))
+		previous, err = clientadapter.DecodeResourceObservations(previousBody, *state.LKG, generation, clientmodel.MeasurementPolicies(androidPreference(state), state.LKG.View))
 		if err != nil {
 			return nil, err
 		}
@@ -140,7 +140,7 @@ func observeAndroidFirstHops(ctx context.Context, state deviceclient.State, sele
 		if err := decodeStrictJSON(nativeBody, clientadapter.NativeObservationReadbackLimit, &inputs.NativeObservations); err != nil {
 			return nil, err
 		}
-		routes, graphs, err := clientadapter.AccessRoutingInputsFromExecution(execution, clientmodel.MeasurementPolicies(androidPreference(state)))
+		routes, graphs, err := clientadapter.AccessRoutingInputsFromExecution(execution, clientmodel.MeasurementPolicies(androidPreference(state), state.LKG.View))
 		if err != nil {
 			return nil, err
 		}
@@ -173,5 +173,5 @@ func observeAndroidFirstHops(ctx context.Context, state deviceclient.State, sele
 	if err != nil {
 		return nil, err
 	}
-	return clientadapter.EncodeResourceObservations(*state.LKG, values, clientmodel.MeasurementPolicies(androidPreference(state)))
+	return clientadapter.EncodeResourceObservations(*state.LKG, values, clientmodel.MeasurementPolicies(androidPreference(state), state.LKG.View))
 }

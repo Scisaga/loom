@@ -18,3 +18,25 @@ export function pickerChange(event){const choice=event.target.closest('[data-nod
 export function pickerClick(event){
  const remove=event.target.closest('[data-node-remove]');if(!remove)return false;const picker=remove.closest('[data-node-picker]'),choice=[...picker.querySelectorAll('[data-node-choice]')].find(v=>v.dataset.nodeChoice===remove.dataset.nodeRemove);choice.checked=false;syncNodePicker(picker);return true;
 }
+
+const openPicker = '.node-picker > details[open], .policy-picker > details[open]';
+
+export function pickerOutsideClick(event) {
+ for (const details of document.querySelectorAll(openPicker)) {
+  if (!details.parentElement.contains(event.target)) details.open = false;
+ }
+}
+
+export function pickerKey(event) {
+ const details = event.target.closest(openPicker);
+ if (!details || event.isComposing) return;
+ if (event.key === 'Escape') {
+  details.open = false;
+  details.querySelector('summary').focus({preventScroll: true});
+  event.preventDefault();
+ }
+ if (event.key === 'Enter' && event.target.matches('[data-node-search]')) {
+  event.preventDefault();
+  details.querySelector('[data-node-option]:not([hidden]) input:not(:checked)')?.click();
+ }
+}

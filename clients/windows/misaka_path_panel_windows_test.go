@@ -22,9 +22,9 @@ func TestGUIMisakaPathsShareOnePanel(t *testing.T) {
 		}
 		portableGDI32.NewProc("GdiFlush").Call()
 		for y := rowHeight - s(3); y < rowHeight+s(3); y++ {
-			want := uint32(misakaWhite)
+			want := uint32(misakaLight.surface)
 			if y >= rowHeight-s(1) && y < rowHeight {
-				want = misakaBorder
+				want = misakaLight.divider
 			}
 			for _, x := range []int32{s(2), s(40), rowWidth - s(5)} {
 				if got := misakaCanvasTestPixel(pixels, width, x, y); got != want {

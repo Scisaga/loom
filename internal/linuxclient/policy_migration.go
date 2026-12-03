@@ -108,7 +108,7 @@ func PreparePolicyMigration(original []byte, preference clientmodel.Preference, 
 			}
 			return append(body, '}')
 		}
-		if !bytes.Equal(original, join()) || fields["preference"] == nil {
+		if !bytes.Equal(original, join()) || !preference.HasScopedChoices() && fields["preference"] == nil {
 			return LocalState{}, errors.New("historical runtime preference is missing or noncanonical")
 		}
 		delete(fields, "preference")

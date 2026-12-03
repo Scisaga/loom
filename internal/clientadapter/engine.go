@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"sort"
+	"strings"
 	"time"
 
 	"loom/internal/clientmodel"
@@ -176,6 +177,9 @@ func Activate(ctx context.Context, selector Selector, routes []clientmodel.Route
 		unavailable := errors.Is(err, clientmodel.ErrNoUsableCandidate)
 		if unavailable {
 			desired = clientmodel.Selection{Scope: scope, CandidateID: BlockedSelection, Targets: map[string]string{}, Choices: map[string]protocol.RouteChoice{}}
+			if strings.HasPrefix(scope, "internet:") {
+				desired.PolicyID = preference.PolicyID
+			}
 		} else if err != nil {
 			return result, err
 		}
@@ -211,7 +215,9 @@ func Activate(ctx context.Context, selector Selector, routes []clientmodel.Route
 		}
 		if actual.CandidateID == BlockedSelection {
 			result.BlockedScopes = append(result.BlockedScopes, scope)
-			unavailableAny = true
+			if !strings.HasPrefix(scope, "internet:") || actual.PolicyID != "" {
+				unavailableAny = true
+			}
 			continue
 		}
 		statuses := selectionStatuses(routes, state.Observations, map[string]string{scope: actual.CandidateID}, state.NetworkGeneration, now(), probeTargets...)

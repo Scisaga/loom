@@ -181,15 +181,20 @@ func TestGUIMisakaDraftPreservesActiveConnectionAndUnsavedInput(t *testing.T) {
 
 func TestGUIMisakaCustomCanvasPaintsLightFrameAndSeparateSidebar(t *testing.T) {
 	app := newProfileGUITestWindow(t)
+	procMisakaSetFocus.Call(0)
 	picture := readProfileGUITestWindow(t, app)
+	colors := app.misakaColors()
+	rgba := func(rgb uint32) color.NRGBA {
+		return color.NRGBA{R: byte(rgb >> 16), G: byte(rgb >> 8), B: byte(rgb), A: 255}
+	}
 	for _, sample := range []struct {
 		name string
 		x, y int32
 		want color.NRGBA
 	}{
-		{"custom title background", 350, 10, color.NRGBA{255, 255, 255, 255}},
-		{"sidebar background", 5, 105, color.NRGBA{247, 249, 247, 255}},
-		{"main background", 184, 200, color.NRGBA{240, 244, 241, 255}},
+		{"custom title background", 350, 10, rgba(colors.surface)},
+		{"sidebar background", 5, 105, rgba(colors.sidebar)},
+		{"main background", 184, 200, rgba(colors.background)},
 	} {
 		if got := picture.NRGBAAt(int(app.scale(sample.x)), int(app.scale(sample.y))); got != sample.want {
 			t.Errorf("%s is not painted: got=%v want=%v", sample.name, got, sample.want)
@@ -200,20 +205,23 @@ func TestGUIMisakaCustomCanvasPaintsLightFrameAndSeparateSidebar(t *testing.T) {
 	button := guiWindowRect(t, app.controls.primaryButton)
 	button.left, button.right = button.left-window.left, button.right-window.left
 	button.top, button.bottom = button.top-window.top, button.bottom-window.top
-	light, green := 0, 0
+	surface, ink := 0, 0
 	for y := button.top + app.scale(4); y < button.bottom-app.scale(4); y++ {
 		for x := button.left + app.scale(4); x < button.right-app.scale(4); x++ {
 			pixel := picture.NRGBAAt(int(x), int(y))
-			if pixel.R > 235 && pixel.G > 235 && pixel.B > 235 {
-				light++
+			if pixel == rgba(colors.surface) {
+				surface++
 			}
-			if int(pixel.G) > int(pixel.R)+30 && int(pixel.G) > int(pixel.B)+15 {
-				green++
+			if pixel == rgba(colors.text) {
+				ink++
 			}
 		}
 	}
-	if area := int((button.right - button.left) * (button.bottom - button.top)); green < area/3 || light < int(app.scale(5)*app.scale(5)) {
-		t.Errorf("disconnect button lacks its green fill or readable white text: white=%d green=%d area=%d", light, green, area)
+	if area := int((button.right - button.left) * (button.bottom - button.top)); surface < area/3 || ink == 0 {
+		t.Errorf("disconnect button lacks its neutral fill or readable text: surface=%d ink=%d area=%d", surface, ink, area)
+	}
+	if got := picture.NRGBAAt(int((button.left+button.right)/2), int(button.top)); got != rgba(colors.outline) {
+		t.Errorf("disconnect outline: got %v, want %v", got, rgba(colors.outline))
 	}
 	for index, row := range app.paths {
 		var rect portableRect

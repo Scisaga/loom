@@ -1,5 +1,8 @@
 package io.github.scisaga.loom.route
 
+import io.github.scisaga.loom.enrollment.ManagedProfile
+import io.github.scisaga.loom.enrollment.ServiceProbeTargets
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -20,6 +23,33 @@ class BusinessEvidencePresentationTest {
         validUntil = "2030-01-01T00:00:30Z",
         metricMillis = if (result == "available") 123 else null,
     )
+
+    @Test
+    fun selectorCredentialsBelongToTheExactPreparedConfig() {
+        fun config(secret: String) = """{"experimental":{"clash_api":{"external_controller":"127.0.0.1:61800","secret":"$secret"}}}"""
+        val profile = ManagedProfile("demo-device", "Demo", "demo-view", "[]", config("demo-first"), "[]", "demo-record")
+        assertSame(profile.selectorConfig, profile.selectorConfig)
+        val replacement = profile.copy(config = config("demo-second"))
+        assertEquals("demo-second", replacement.selectorConfig.secret)
+        assertEquals("demo-first", profile.selectorConfig.secret)
+    }
+
+    @Test
+    fun visibleStatusUsesTheLatestClockAndKeepsRuntimeUpdatesLight() {
+        val profile = ManagedProfile("demo-device", "Demo", "demo-view", "[]", "{}", """[{"id":"demo-a"}]""", "demo-record",
+            businessProbeTargets = listOf(ServiceProbeTargets("demo-service", listOf("https://web.example/"))),
+            serviceCatalog = """[{"id":"demo-service","name":"Demo","kind":"internet"}]""",
+            policyCatalog = """[{"id":"demo-policy","service_id":"demo-service","name":"Demo policy","action":"allow"}]""")
+        val samples = """[{"scope":"access","action":"https_request","target":"https://web.example/","candidate_id":"demo-a","network_generation":"demo-network","result":"available","observed_at":"2030-01-01T00:00:00Z","valid_until":"2030-01-01T00:00:30Z"}]"""
+        val display = RoutePresentation(profile.routeCatalog,profile.routeCatalog,mapOf("demo-service" to "demo-policy"),null,emptyMap(),mapOf("access" to "demo-a"),"demo-network",samples)
+        val raw = RouteStatus(available = true, running = true, presentation = display)
+        assertTrue(raw.running && raw.services.isEmpty() && raw.businessEvidence.isEmpty())
+        val first = display.render(raw,now)
+        assertTrue(first.available && first.businessEvidence.single().current)
+        assertEquals("demo-policy", first.services.single().policyID)
+        assertFalse(display.render(raw,now.plusSeconds(15)).businessEvidence.single().current)
+        assertTrue(display.copy(samples = null).render(raw,now).businessEvidence.isEmpty())
+    }
 
     @Test
     fun failedScopeRetainsOriginalEvidenceWhileOtherSelectedServiceWorks() {

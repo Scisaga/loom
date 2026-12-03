@@ -5,13 +5,18 @@ import (
 
 	"loom/internal/clientadapter"
 	"loom/internal/control"
+	"loom/protocol"
 )
 
 // rebuildReceivingConfigs only renders from the newly accepted View. Existing
 // management interfaces, endpoint DNS answers, secrets and capture ownership
 // are inputs; this function never creates or mutates any host network object.
-func rebuildReceivingConfigs(view control.DeviceView, options Options, secret string, exclusions []string, executions []resourceExecution, website clientadapter.WebsiteAccess, connected *[]string, localNetworks []control.LocalNetworkPrefix, wg wireGuardExecution, transaction *wireGuardTransaction) (string, string, error) {
-	config, server, err := generationConfigs(view, secret, exclusions, options.Capture, executions, website)
+func rebuildReceivingConfigs(view control.DeviceView, options Options, secret string, exclusions []string, executions []resourceExecution, website clientadapter.WebsiteAccess, connected *[]string, localNetworks []control.LocalNetworkPrefix, wg wireGuardExecution, transaction *wireGuardTransaction, content ...map[string]protocol.InternetRangeManifest) (string, string, error) {
+	var ranges map[string]protocol.InternetRangeManifest
+	if len(content) != 0 {
+		ranges = content[0]
+	}
+	config, server, err := generationConfigsWithRanges(view, secret, exclusions, options.Capture, executions, ranges, website)
 	if err != nil {
 		return "", "", err
 	}

@@ -148,6 +148,30 @@ func TestLocalAccessRevocationRetainsSharedForwardFacilities(t *testing.T) {
 			t.Fatal("access update did not derive the exact current permission and component references")
 		}
 	}
+	var projected map[string]any
+	if err := json.Unmarshal([]byte(configs[2]), &projected); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range projected["outbounds"].([]any) {
+		outbound := raw.(map[string]any)
+		if outbound["tag"] == control.AccessSelectorScope {
+			delete(outbound, "access")
+			outbound["internet_services"] = []string{}
+		}
+	}
+	projected["loom_internet_ranges"] = map[string]any{}
+	scoped, err := json.Marshal(projected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The scoped Internet dispatcher has no access owner when all local
+	// grants are absent. The certified node still owns its forwarding.
+	if _, err := deriveLinuxMixedRuntime(string(scoped), views[2].DeviceID, true); err != nil {
+		t.Fatal("scoped Mixed access lost the node's forwarding facilities", err)
+	}
+	if _, err := deriveLinuxMixedRuntime(string(scoped), views[2].DeviceID, false); err == nil {
+		t.Fatal("Mixed accepted a forward entry on a node without forwarding authorization")
+	}
 	for _, change := range []func(map[string]any){
 		func(outbound map[string]any) { outbound["hop"].(map[string]any)["node_id"] = "demo-other" },
 		func(outbound map[string]any) { outbound["hop"].(map[string]any)["runtime_fallback"] = true },
@@ -163,7 +187,7 @@ func TestLocalAccessRevocationRetainsSharedForwardFacilities(t *testing.T) {
 			}
 		}
 		body, _ := json.Marshal(document)
-		if _, err := deriveLinuxMixedRuntime(string(body)); err == nil {
+		if _, err := deriveLinuxMixedRuntime(string(body), views[1].DeviceID, true); err == nil {
 			t.Fatal("an unknown or differently owned hop selector manufactured a business entry")
 		}
 	}

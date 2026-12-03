@@ -227,6 +227,17 @@ func (store *ObservationStore) walkDeviceHistorySnapshot(ctx context.Context, ne
 				}
 				position := positions[offset]
 				raw := tx.Bucket(observationBucket).Get(position.key)
+				if raw == nil {
+					pruned, err := reportLocationPruned(tx, position.key)
+					if err != nil {
+						return err
+					}
+					if pruned {
+						originals = append(originals, nil)
+						offset++
+						continue
+					}
+				}
 				if len(raw) == 0 || len(raw) > controlHTTPBodyLimit {
 					return errors.New("pinned report is missing or exceeds its input boundary")
 				}
@@ -243,6 +254,9 @@ func (store *ObservationStore) walkDeviceHistorySnapshot(ctx context.Context, ne
 			return err
 		}
 		for i, raw := range originals {
+			if raw == nil {
+				continue
+			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}

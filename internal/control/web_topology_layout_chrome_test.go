@@ -16,7 +16,7 @@ func TestWebChromeTopologyLongNamesReadableAndInteractive(t *testing.T) {
 	debug := openCommandChrome(t, server.URL+"/")
 	waitChromeEvaluation(t, debug, `document.querySelector('#app h1')&&document.querySelector('#connection').title.includes('local writes available')`)
 	result := chromeDo(t, debug, `(async()=>{
-  const {topologyHTML,bindTopology,topologyViewport}=await import('/assets/topology.js');
+  const {topologyHTML,bindTopology,topologyConnections,topologyViewport}=await import('/assets/topology.js');
   const {globeLayout}=await import('/assets/topology-globe.js');
   const settle=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
   const overlap=(a,b)=>a.left<b.right&&b.left<a.right&&a.top<b.bottom&&b.top<a.bottom;
@@ -26,9 +26,9 @@ func TestWebChromeTopologyLongNamesReadableAndInteractive(t *testing.T) {
    const nodes=Array.from({length:count},(_,index)=>({ID:'demo-node-'+String(index).padStart(3,'0'),Name:index%2?'demo connection name fills width '+index:'演示节点名称较长时仍保留完整内容 '+index,Roles:['access','forward','internet_egress'],Runtime:index%3?'unknown':'running',Geography:index%7===6?undefined:{status:'estimated',longitude:coordinates[index%6][0],latitude:coordinates[index%6][1],city:'Demo city',source:'ipwho.is'}}));
    const before=globeLayout(nodes).positions,after=globeLayout([...nodes].reverse().map(node=>({...node,Roles:['control'],Runtime:'error'}))).positions;
    if(nodes.some(node=>JSON.stringify(before.get(node.ID))!==JSON.stringify(after.get(node.ID))))return {error:'layout depends on roles, runtime or iteration order'};
-   const link={ID:'demo-link',From:nodes[0].ID,To:nodes[1].ID,FromResourceID:'demo-resource-a',ResourceID:'demo-resource-b',Transport:'wireguard',Kind:'tunnel',State:'available'};
+   const link={From:nodes[0].ID,To:nodes[1].ID,ResourceID:'demo-resource-b',Transport:'wireguard',Kind:'first_hop',State:'available',Selected:true};
    const app=document.querySelector('#app');app.className='network-page';
-   app.innerHTML='<section class="card '+(compact?'overview-topology-card':'topology-stage')+'"><div id="topology">'+topologyHTML({Nodes:nodes,Links:[link],SelectedLink:link.ID},[{Chain:[link.From,link.To],LinkIDs:[link.ID]}],compact?'overview-topology':'network')+'</div></section>';
+   app.innerHTML='<section class="card '+(compact?'overview-topology-card':'topology-stage')+'"><div id="topology">'+topologyHTML({Nodes:nodes,Connections:topologyConnections([link]),ShowRoute:true},compact?'overview-topology':'network')+'</div></section>';
    const container=app.querySelector('#topology');container.style.width=width+'px';bindTopology(container);await document.fonts.ready;await settle();
    const scene=container.querySelector('.globe-scene'),svg=scene.querySelector('svg'),bounds=scene.getBoundingClientRect(),corners=[...scene.querySelectorAll('.globe-corner')].map(e=>e.getBoundingClientRect());
    const labels=[...svg.querySelectorAll('.topology-label:not([hidden]) rect')].map(e=>e.getBoundingClientRect());
@@ -39,9 +39,9 @@ func TestWebChromeTopologyLongNamesReadableAndInteractive(t *testing.T) {
    const first=svg.querySelector('.topology-node');first.focus();first.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));await settle();
    if(container.dataset.locked!==nodes[0].ID||first.getAttribute('aria-pressed')!=='true'||!first.querySelector('title').textContent.includes(nodes[0].Name))return {error:'full identity or keyboard selection lost'};
    first.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));if(container.dataset.locked)return {error:'node lock cannot be cleared'};
-   let clicked=0;container.addEventListener('click',event=>{if(event.target.closest('[data-topology-link="demo-link"]'))clicked++});
-   svg.querySelector('[data-topology-link]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
-   if(clicked!==1||svg.querySelectorAll('.topology-route').length!==1||svg.querySelector('.topology-route').getAttribute('d')!==svg.querySelector('.edge-hit').getAttribute('d'))return {error:'original connection or shared route was lost'};
+   let clicked=0;container.addEventListener('click',event=>{if(event.target.closest('[data-topology-pair]')){event.stopPropagation();clicked++}});
+   svg.querySelector('[data-topology-pair]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+   if(clicked!==1||svg.querySelectorAll('.edge-stroke').length!==1||getComputedStyle(svg.querySelector('.edge-stroke')).strokeWidth!=='2px'||svg.querySelector('.edge-stroke').getAttribute('d')!==svg.querySelector('.edge-hit').getAttribute('d'))return {error:'highlight did not reuse the only selectable connection'};
    if(count>6){const cluster=svg.querySelector('[data-globe-cluster]');if(!cluster)return {error:'colocated nodes have no neutral count'};const ids=JSON.parse(cluster.dataset.globeCluster);cluster.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));if(container.dataset.locked!==ids[0])return {error:'colocated node cannot be selected'};cluster.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));if(container.dataset.locked!==ids[1])return {error:'colocated count cannot cycle to each node'};}
    const native=[...svg.querySelectorAll('.topology-node')],edge=svg.querySelector('.topology-edge'),zoom=scene.dataset.zoom;
    container.style.width=(width===786?640:360)+'px';await settle();

@@ -67,6 +67,9 @@ func (service Service) Scope() string {
 	if service.Kind == "local_network" {
 		return "local_network:" + service.ID
 	}
+	if service.HasInternetScope() {
+		return "internet:" + service.ID
+	}
 	return "service:" + service.ID
 }
 

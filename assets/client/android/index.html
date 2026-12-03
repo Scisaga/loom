@@ -1,0 +1,695 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Loom Android 原型</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --paper: #faf7f3;
+      --canvas: #ffffff;
+      --ink: #242527;
+      --muted: #62646b;
+      --rule: #e3e3e7;
+      --outline: #7c7f89;
+      --accent: #4d4e9b;
+      --focus: #6061b6;
+      color: var(--ink);
+      background: var(--canvas);
+      font-family: system-ui, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+      line-height: 1.55;
+      scrollbar-gutter: stable;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --paper: #20232a;
+        --canvas: #2b2e35;
+        --ink: #f1f2f5;
+        --muted: #bdc0c8;
+        --rule: #484b53;
+        --outline: #9396a0;
+        --accent: #d2d3ff;
+        --focus: #afb0f0;
+      }
+    }
+
+    :root:has(.scene-preview[open]) { overflow: hidden; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; }
+    h1, h2, p { margin: 0; }
+    a { color: var(--accent); }
+    a, input { border-radius: 4px; }
+    :focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+
+    .skip {
+      position: absolute;
+      inset: .75rem auto auto .75rem;
+      z-index: 1;
+      transform: translateY(-200%);
+      padding: .5rem .75rem;
+      background: var(--canvas);
+    }
+
+    .skip:focus { transform: none; }
+
+    .wrap {
+      width: min(100%, 92rem);
+      margin-inline: auto;
+      padding-inline: clamp(1rem, 4vw, 3.75rem);
+    }
+
+    .masthead {
+      padding-block: clamp(1.35rem, 3vw, 2.6rem);
+      border-bottom: 1px solid var(--rule);
+      background: var(--paper);
+    }
+
+    .masthead .wrap { display: flex; align-items: center; gap: 1rem; }
+    .masthead img { width: clamp(2.8rem, 6vw, 4rem); height: auto; border-radius: 14%; }
+
+    h1 {
+      font-size: clamp(1.75rem, 4vw, 2.65rem);
+      font-weight: 680;
+      letter-spacing: -.035em;
+      line-height: 1.2;
+    }
+
+    .masthead p {
+      margin-top: .5rem;
+      color: var(--muted);
+      font-size: .9rem;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 11.5rem minmax(0, 1fr);
+      gap: clamp(1.5rem, 4vw, 3.25rem);
+      align-items: start;
+      padding-block: 1.8rem 3rem;
+    }
+
+    .sidebar { position: sticky; top: 1.25rem; }
+
+    .search-box label {
+      display: block;
+      margin-bottom: .35rem;
+      font-size: .86rem;
+      font-weight: 650;
+    }
+
+    .search-box input {
+      width: 100%;
+      min-height: 2.65rem;
+      padding: .5rem .6rem;
+      border: 1px solid var(--outline);
+      background: var(--canvas);
+      color: var(--ink);
+      font: inherit;
+    }
+
+    .search-box input::placeholder { color: var(--muted); }
+
+    .group-links, .scene-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .group-links { border-block-start: 1px solid var(--rule); }
+    .search-box + nav { margin-top: 1.2rem; }
+    .search-box[hidden] + nav { margin-top: 0; }
+
+    .group-links a {
+      display: block;
+      padding: .65rem 0;
+      border-block-end: 1px solid var(--rule);
+      color: var(--ink);
+      text-decoration: none;
+      font-size: .9rem;
+    }
+
+    .group-links a:hover { color: var(--accent); text-decoration: underline; }
+
+    .scene-group { scroll-margin-top: 1.25rem; }
+
+    .scene-group ~ .scene-group {
+      margin-top: 2.75rem;
+      padding-top: 1.45rem;
+      border-top: 1px solid var(--rule);
+    }
+
+    h2 {
+      margin-bottom: .85rem;
+      font-size: clamp(1.15rem, 2vw, 1.35rem);
+      font-weight: 680;
+      line-height: 1.35;
+    }
+
+    .scene-group:target h2 { color: var(--accent); }
+
+    .group-note { margin: -.4rem 0 1rem; color: var(--muted); font-size: .9rem; }
+
+    .scene-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 10.5rem), 1fr));
+      gap: 1.4rem .9rem;
+    }
+
+    .scene-landscape { grid-column: span 2; }
+
+    .scene-card {
+      display: block;
+      width: 100%;
+      padding: 0;
+      border: 0;
+      border-radius: 9px;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      text-align: left;
+      cursor: zoom-in;
+    }
+
+    .scene-card img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border: 1px solid var(--rule);
+      border-radius: 9px;
+      background: var(--paper);
+    }
+
+    .scene-card:hover img { border-color: var(--focus); }
+
+    .scene-name {
+      display: block;
+      margin-top: .45rem;
+      font-size: .9rem;
+      font-weight: 630;
+      line-height: 1.4;
+    }
+
+    .scene-card:hover .scene-name { color: var(--accent); text-decoration: underline; }
+
+    .scene-note {
+      display: block;
+      margin-top: .24rem;
+      color: var(--muted);
+      font-size: .78rem;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+
+    .search-status {
+      color: var(--muted);
+      font-size: .9rem;
+    }
+
+    .search-status:not(:empty) { margin-bottom: 1rem; }
+
+    .scene-preview {
+      --image-width: 412px;
+      --image-ratio: calc(412 / 915);
+      --min-image-width: 20rem;
+      width: calc(clamp(var(--min-image-width), (100dvh - 6rem) * var(--image-ratio), var(--image-width)) + 1.5rem);
+      max-width: calc(100% - 1rem);
+      max-height: calc(100dvh - 1rem);
+      padding: 0;
+      overflow: hidden;
+      border: 1px solid var(--rule);
+      border-radius: 12px;
+      background: var(--canvas);
+      color: var(--ink);
+      box-shadow: 0 .75rem 2.5rem rgb(32 35 42 / .24);
+    }
+
+    .scene-preview[open] { display: flex; flex-direction: column; }
+    .scene-preview::backdrop { background: rgb(32 35 42 / .66); }
+    .scene-preview[data-landscape] { --min-image-width: min(56rem, var(--image-width)); }
+
+    .preview-header {
+      display: flex;
+      flex: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: .75rem;
+      padding: .35rem .75rem;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .preview-header h2 { margin: 0; font-size: 1rem; }
+
+    .preview-filename {
+      margin-top: .15rem;
+      color: var(--muted);
+      font-size: .75rem;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+
+    .preview-close {
+      flex: none;
+      width: 2.75rem;
+      height: 2.75rem;
+      padding: 0;
+      border: 1px solid var(--rule);
+      border-radius: 8px;
+      background: var(--paper);
+      color: var(--ink);
+      font: inherit;
+      font-size: 1.5rem;
+      line-height: 1;
+      cursor: pointer;
+    }
+
+    .preview-close:hover { border-color: var(--focus); color: var(--accent); }
+
+    .preview-content {
+      min-height: 0;
+      padding: .75rem;
+      overflow: auto;
+      overscroll-behavior: contain;
+      background: var(--paper);
+    }
+
+    .preview-content:focus-visible { outline-offset: -3px; }
+
+    .preview-content img {
+      display: block;
+      width: 100%;
+      max-width: var(--image-width);
+      height: auto;
+      margin-inline: auto;
+      border: 1px solid var(--rule);
+      border-radius: 9px;
+      background: var(--canvas);
+    }
+
+    .scene-preview[data-landscape] .preview-content img { min-width: var(--min-image-width); }
+
+    footer {
+      padding-block: 1rem 2rem;
+      border-top: 1px solid var(--rule);
+      font-size: .9rem;
+    }
+
+    @media (max-width: 42rem) {
+      .layout { grid-template-columns: minmax(0, 1fr); gap: 1.25rem; padding-top: 1rem; }
+      .sidebar { position: static; }
+      .group-links { display: grid; grid-template-columns: 1fr 1fr; column-gap: 1rem; }
+      .scene-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.2rem .65rem; }
+      .scene-group ~ .scene-group { margin-top: 2rem; }
+    }
+
+    @media print {
+      .sidebar, .skip, footer { display: none; }
+      .layout { display: block; }
+      .scene-list > li { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#scenes">跳到原型</a>
+  <header id="top" class="masthead">
+    <div class="wrap">
+      <img src="../../loom-logo-v4.svg" alt="" width="64" height="64">
+      <div>
+        <h1>Loom Android 原型</h1>
+        <p>点击缩略图放大预览并复制 SVG 文件名。</p>
+      </div>
+    </div>
+  </header>
+
+  <div class="layout wrap">
+    <aside class="sidebar">
+      <div class="search-box" hidden>
+        <label for="scene-search">搜索原型</label>
+        <input id="scene-search" type="search" placeholder="标题或文件名" autocomplete="off" aria-controls="scenes">
+      </div>
+      <nav aria-label="原型分组">
+        <ul class="group-links" role="list">
+          <li><a href="#enrollment">配置与加入</a></li>
+          <li><a href="#connections">连接与切换</a></li>
+          <li><a href="#policies">服务策略与配置管理</a></li>
+          <li><a href="#diagnostics">诊断</a></li>
+          <li><a href="#dark">深色模式</a></li>
+        </ul>
+      </nav>
+    </aside>
+
+    <main id="scenes" tabindex="-1">
+      <p id="search-status" class="search-status" role="status"></p>
+      <section id="enrollment" class="scene-group" aria-labelledby="enrollment-title">
+        <h2 id="enrollment-title">配置与加入</h2>
+        <p class="group-note">扫码或导入加入文件。邀请通过本机校验后，创建配置并开始加入。</p>
+        <ul class="scene-list" role="list">
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="connection-empty.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">首次打开</span>
+              <span class="scene-note">空目录提供扫码添加和导入加入文件。</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="profile-add.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">扫码添加配置</span>
+              <span class="scene-note">打开居中的方形取景窗口。取消后回到原页面。</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="configuration-joining.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">正在加入</span>
+              <span class="scene-note">进入新配置，显示身份验证、绑定和配置拉取进度。</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="configuration-joined.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">已加入</span>
+              <span class="scene-note">在服务策略下方检查更新或导入签名配置。</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="configuration-join-error.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">加入需要处理</span>
+              <span class="scene-note">保留待加入事务，可安全重试或确认放弃。</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="configuration-not-joined.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">已有配置待加入</span>
+              <span class="scene-note">为所选的现有配置继续扫码或导入加入文件。</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="configuration-update-error.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">配置更新需要处理</span>
+              <span class="scene-note">保留已接受的配置，可重新检查或导入。</span>
+            </button>
+          </li>
+        </ul>
+      </section>
+
+      <section id="connections" class="scene-group" aria-labelledby="connections-title">
+        <h2 id="connections-title">连接与切换</h2>
+        <p class="group-note">有多份配置时，从连接卡首行选择。运行状态和实际路径显示 VPN 正在使用的配置。</p>
+        <ul class="scene-list" role="list">
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="connection-ready.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">待连接</span>
+              <span class="scene-note">多份配置时，首行显示所选配置并可打开选择面板。</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="connection-single-starting.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">正在连接</span>
+              <span class="scene-note">单配置直接显示启动进度和取消连接。</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="connection-connected-auto.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">已连接与实际路径</span>
+              <span class="scene-note">查看业务观测与各服务的路径详情。</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="connection-connected-waiting.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">已连接，策略待选</span>
+              <span class="scene-note">VPN 已启动，业务路径等待服务策略。</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="profile-picker.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">选择连接配置</span>
+              <span class="scene-note">底部面板标出已选项和当前连接。</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="connection-profile-viewed.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">选中另一份配置</span>
+              <span class="scene-note">选中 Loom B 后仍显示已连接的 Loom A，可明确发起切换。</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="connection-error.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">连接失败</span>
+              <span class="scene-note">显示刚请求的配置和再次连接入口。</span>
+            </button>
+          </li>
+          <li class="scene-landscape">
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="connection-connected-tablet.svg" alt="" width="1280" height="1166" loading="lazy">
+              <span class="scene-name">平板路径详情</span>
+              <span class="scene-note">右栏依次展开各服务的当前路径，下方汇总业务观测。</span>
+            </button>
+          </li>
+        </ul>
+      </section>
+
+      <section id="policies" class="scene-group" aria-labelledby="policies-title">
+        <h2 id="policies-title">服务策略与配置管理</h2>
+        <p class="group-note">服务策略可以逐项选择和启停。配置更多菜单包含重命名与删除。</p>
+        <ul class="scene-list" role="list">
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="configuration-policy-selected.svg" alt="" width="412" height="1091" loading="lazy">
+              <span class="scene-name">逐服务启用策略</span>
+              <span class="scene-note">国内和国际站点各用纵向单选按钮组，停用与重建操作并排。</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="profile-menu.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">管理配置</span>
+              <span class="scene-note">重命名；当前连接需要先断开才能删除。</span>
+            </button>
+          </li>
+        </ul>
+      </section>
+
+      <section id="diagnostics" class="scene-group" aria-labelledby="diagnostics-title">
+        <h2 id="diagnostics-title">诊断</h2>
+        <p class="group-note">查看签名上报、各目标的业务观测和本机组件。</p>
+        <ul class="scene-list" role="list">
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="diagnostics-connected.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">网络诊断</span>
+              <span class="scene-note">显示目标证据、TCP 建连观测和组件信息。</span>
+            </button>
+          </li>
+          <li class="scene-landscape">
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="diagnostics-connected-tablet.svg" alt="" width="1280" height="800" loading="lazy">
+              <span class="scene-name">平板网络诊断</span>
+              <span class="scene-note">逐网址对照业务观测，同时查看签名上报和本机测量。</span>
+            </button>
+          </li>
+        </ul>
+      </section>
+
+      <section id="dark" class="scene-group" aria-labelledby="dark-title">
+        <h2 id="dark-title">深色模式</h2>
+        <ul class="scene-list" role="list">
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="connection-ready-dark.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">待连接</span>
+              <span class="scene-note">选择 Loom A 后，点浅蓝紫色的「连接」按钮发起连接。</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="connection-connected-auto-dark.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">已连接与实际路径</span>
+              <span class="scene-note">勾号标出正在运行的 Loom A，描边按钮可断开连接。</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="profile-picker-dark.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">选择连接配置</span>
+              <span class="scene-note">底部面板用蓝紫底色标出已选配置。</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="connection-profile-viewed-dark.svg" alt="" width="412" height="915" loading="lazy">
+              <span class="scene-name">查看另一份配置</span>
+              <span class="scene-note">Loom B 已选中，Loom A 仍在运行。点「切换到 Loom B」才发起切换。</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="configuration-policy-selected-dark.svg" alt="" width="412" height="1091" loading="lazy">
+              <span class="scene-name">逐服务启用策略</span>
+              <span class="scene-note">每项已启用服务的当前策略都有蓝紫底色和勾号。</span>
+            </button>
+          </li>
+          <li class="scene-landscape">
+            <button type="button" class="scene-card" aria-haspopup="dialog">
+              <img src="diagnostics-connected-tablet-dark.svg" alt="" width="1280" height="800" loading="lazy">
+              <span class="scene-name">平板网络诊断</span>
+              <span class="scene-note">双栏诊断中可对照可用样本、未知结果和签名上报。</span>
+            </button>
+          </li>
+        </ul>
+      </section>
+    </main>
+  </div>
+
+  <footer>
+    <div class="wrap"><a href="#top">返回顶部</a></div>
+  </footer>
+
+  <dialog class="scene-preview" aria-labelledby="preview-title">
+    <header class="preview-header">
+      <div>
+        <h2 id="preview-title"></h2>
+        <p class="preview-filename" role="status"><span></span><code></code></p>
+      </div>
+      <button type="button" class="preview-close" aria-label="关闭预览" autofocus>×</button>
+    </header>
+    <div class="preview-content" tabindex="0">
+      <img alt="" width="412" height="915">
+    </div>
+  </dialog>
+
+  <script>
+    const gallery = document.querySelector("#scenes");
+    const searchBox = document.querySelector(".search-box");
+    const search = document.querySelector("#scene-search");
+    const status = document.querySelector("#search-status");
+    const preview = document.querySelector(".scene-preview");
+    const previewTitle = preview.querySelector("#preview-title");
+    const previewFilename = preview.querySelector(".preview-filename code");
+    const copyMessage = preview.querySelector(".preview-filename span");
+    const previewContent = preview.querySelector(".preview-content");
+    const previewImage = previewContent.querySelector("img");
+    let copyAttempt = 0;
+
+    function normalize(value) {
+      return value.normalize("NFKC").toLowerCase();
+    }
+
+    const groups = Array.from(gallery.querySelectorAll(".scene-group"), (section) => {
+      const title = section.querySelector("h2").textContent;
+      const jump = document.querySelector(`.group-links a[href="#${section.id}"]`);
+      const scenes = Array.from(section.querySelectorAll(".scene-list > li"), (item) => ({
+        item,
+        text: normalize(`${title} ${item.textContent} ${item.querySelector("img").getAttribute("src")}`),
+      }));
+      return { section, jump: jump.parentElement, scenes };
+    });
+
+    function filterScenes() {
+      const query = normalize(search.value).trim();
+      const terms = query ? query.split(/\s+/u) : [];
+      let visible = 0;
+
+      for (const group of groups) {
+        let groupCount = 0;
+        for (const { item, text } of group.scenes) {
+          const matches = terms.every((term) => text.includes(term));
+          item.hidden = !matches;
+          if (matches) groupCount += 1;
+        }
+        group.section.hidden = groupCount === 0;
+        group.jump.hidden = group.section.hidden;
+        visible += groupCount;
+      }
+
+      if (!query) {
+        status.textContent = "";
+      } else if (visible > 0) {
+        status.textContent = `找到 ${visible} 张原型`;
+      } else {
+        status.textContent = "没有匹配的原型。试试其他标题或文件名。";
+      }
+    }
+
+    search.addEventListener("input", filterScenes);
+    searchBox.hidden = false;
+    filterScenes();
+
+    async function copyFilename(filename) {
+      const attempt = ++copyAttempt;
+      let copied = false;
+
+      try {
+        if (navigator.clipboard) {
+          await navigator.clipboard.writeText(filename);
+          copied = true;
+        }
+      } catch {
+        // Try copying the selected filename through the browser's copy command.
+      }
+
+      if (attempt !== copyAttempt || !preview.open) return;
+
+      if (!copied) {
+        const selection = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(previewFilename);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        try {
+          copied = document.execCommand("copy");
+        } catch {
+          copied = false;
+        } finally {
+          selection.removeAllRanges();
+        }
+      }
+
+      copyMessage.textContent = copied ? "已复制 " : "可手动复制 ";
+    }
+
+    gallery.addEventListener("click", (event) => {
+      const card = event.target.closest(".scene-card");
+      if (!card) return;
+
+      const image = card.querySelector("img");
+      const filename = image.getAttribute("src").split("/").pop();
+      const width = Number(image.getAttribute("width"));
+      const height = Number(image.getAttribute("height"));
+      const title = card.querySelector(".scene-name").textContent;
+      previewTitle.textContent = card.closest("#dark") ? title + "（深色模式）" : title;
+      previewImage.alt = card.querySelector(".scene-note").textContent;
+      previewImage.width = width;
+      previewImage.height = height;
+      preview.style.setProperty("--image-width", `${width}px`);
+      preview.style.setProperty("--image-ratio", String(width / height));
+      preview.toggleAttribute("data-landscape", width > height);
+      previewImage.src = image.src;
+      previewFilename.textContent = filename;
+      copyMessage.textContent = "";
+      card.focus({ preventScroll: true });
+      preview.showModal();
+      previewContent.scrollTo(0, 0);
+      copyFilename(filename);
+    });
+
+    preview.querySelector(".preview-close").addEventListener("click", () => preview.close());
+    preview.addEventListener("click", (event) => {
+      if (event.target === preview) preview.close();
+    });
+  </script>
+</body>
+</html>

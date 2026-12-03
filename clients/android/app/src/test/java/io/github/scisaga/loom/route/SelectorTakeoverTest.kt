@@ -23,11 +23,39 @@ import org.junit.Test
 
 class SelectorTakeoverTest {
     @Test
+    fun unchangedScopeUsesTwoRealReadsAndReturnsTheConfirmedValue(): Unit = runBlocking {
+        val methods = mutableListOf<String>()
+        selectorServer(2) { request -> methods += request.method; 200 to rejected("demo-r1") }.use { server ->
+            val client = client(server.port)
+            val target = listOf(reject("access"))
+            val first = client.readCurrent(target)
+            val confirmed = client.apply(target, first)
+            assertEquals(mapOf("access" to "reject"), confirmed)
+            assertEquals("demo-r1", client.readbackRevisions["access"])
+            server.await()
+        }
+        assertEquals(listOf("GET", "GET"), methods)
+    }
+
+    @Test
+    fun changedRevisionDuringAnUnchangedApplyCannotBePublished(): Unit = runBlocking {
+        var calls = 0
+        selectorServer(2) { 200 to rejected("demo-r${++calls}") }.use { server ->
+            val client = client(server.port)
+            val target = listOf(reject("access"))
+            val first = client.readCurrent(target)
+            val error = runCatching { client.apply(target, first) }.exceptionOrNull()
+            assertTrue(error is SelectionSuperseded)
+            server.await()
+        }
+    }
+
+    @Test
     fun injectedTransportDoesNotRelaxConfiguredControllerBoundary() {
         for (controller in listOf("127.0.0.1:1", "192.0.2.1:61800")) {
             var rejected = false
             try {
-                SelectorClient("""{"experimental":{"clash_api":{"external_controller":"$controller","secret":"demo-secret"}}}""") {
+                SelectorClient(SelectorConfig("""{"experimental":{"clash_api":{"external_controller":"$controller","secret":"demo-secret"}}}""")) {
                     _, _, _, _, _, _ -> throw AssertionError("invalid controller reached HTTP transport")
                 }
             } catch (_: IllegalStateException) { rejected = true }
@@ -263,7 +291,7 @@ class SelectorTakeoverTest {
     }
 
     private fun client(port: Int = 61800) = SelectorClient(
-        """{"experimental":{"clash_api":{"external_controller":"127.0.0.1:61800","secret":"demo-secret"}}}""",
+        SelectorConfig("""{"experimental":{"clash_api":{"external_controller":"127.0.0.1:61800","secret":"demo-secret"}}}"""),
     ) { secret, method, path, body, maximum, socket ->
         cancellableLoopbackHttpRequest("127.0.0.1", port, secret, method, path, body, maximum, socket)
     }

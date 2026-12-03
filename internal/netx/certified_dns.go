@@ -270,7 +270,17 @@ func exchangeDNS(ctx context.Context, dial func(context.Context, string, string)
 		_, err := io.ReadFull(connection, answer)
 		return answer, err
 	}
-	answer := make([]byte, 65535)
-	n, err := connection.Read(answer)
-	return answer[:n], err
+	// These queries do not advertise EDNS. Keep each pending UDP read within
+	// the RFC 1035 message limit so it cannot reserve the parallel queries'
+	// receive budget. Oversized replies must not be parsed as complete packets.
+	const udpReplyLimit = 512
+	var answer [udpReplyLimit + 1]byte
+	n, err := connection.Read(answer[:])
+	if err != nil {
+		return nil, err
+	}
+	if n > udpReplyLimit {
+		return nil, errors.New("DNS UDP reply exceeded the non-EDNS size limit")
+	}
+	return answer[:n], nil
 }

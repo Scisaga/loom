@@ -129,30 +129,40 @@ func projectWebPaths(projection Projection, releases ...ReleaseSet) []Path {
 }
 
 func projectWebPathsUsing(projection Projection, viewFor func(string) (DeviceView, error), reports ...DeviceReport) []Path {
-	selected := map[string][]string{}
+	reportByDevice := make(map[string]DeviceReport, len(reports))
 	for _, report := range reports {
-		selected[report.DeviceID] = report.SelectedPolicyIDs()
+		reportByDevice[report.DeviceID] = report
 	}
 	paths := []Path{}
 	for _, device := range projection.DeviceAuthorizations {
-		if len(selected[device.ID]) == 0 {
+		report, reported := reportByDevice[device.ID]
+		if !reported {
 			continue
 		}
 		view, err := viewFor(device.ID)
 		if err != nil {
 			continue
 		}
-		execution, err := ProjectDeviceCandidates(view, selected[device.ID])
+		selected := report.SelectedPolicyIDs(view)
+		if len(selected) == 0 {
+			continue
+		}
+		execution, err := ProjectDeviceCandidates(view, selected)
 		if err != nil {
 			continue
 		}
+		// Keep resource observations bound to the candidate's own admission
+		// probe, even when another Policy uses the same receiver resource.
+		firstHopProbes, _ := CandidateFirstHopProbes(execution)
 		for _, candidate := range execution.Routes {
-			transport := ""
+			var firstResource TransportResource
 			for _, resource := range view.Resources {
 				if resource.ID == candidate.FirstResourceID {
-					transport = resource.Kind
+					firstResource = resource
+					break
 				}
 			}
+			dialPort := firstResource.PeerDialPort(view.DeviceID)
 			targets := []string{}
 			for _, set := range execution.BusinessProbeTargets {
 				if set.ServiceID == candidate.ServiceID {
@@ -165,7 +175,8 @@ func projectWebPathsUsing(projection Projection, viewFor func(string) (DeviceVie
 			}
 			paths = append(paths, Path{PathBasis: "topology", CandidateID: candidate.ID, Device: device.ID, Scope: candidate.Scope,
 				ServiceID: candidate.ServiceID, PolicyID: candidate.PolicyID, SpecDigest: candidate.SpecDigest, FirstResourceID: candidate.FirstResourceID,
-				FirstTransport: transport, LinkIDs: linkIDs, Targets: targets,
+				FirstTransport: firstResource.Kind, FirstDialPort: dialPort, FirstProbeSpecDigest: firstHopProbes[candidate.ID].SpecDigest,
+				LinkIDs: linkIDs, Targets: targets,
 				FinalExit: candidate.FinalExit, Chain: chain, Availability: "unknown"})
 		}
 	}
@@ -178,13 +189,12 @@ func projectWebPathsUsing(projection Projection, viewFor func(string) (DeviceVie
 
 func projectWebLinks(projection Projection) []Link {
 	resources := map[string]TransportResource{}
-	senders, receivers := map[string]bool{}, map[string]bool{}
+	devices := make(map[string]DeviceAuthorization, len(projection.DeviceAuthorizations))
 	for _, device := range projection.DeviceAuthorizations {
-		senders[device.ID] = containsString(device.Responsibilities, "forward")
-		receivers[device.ID] = senders[device.ID] || containsString(device.Responsibilities, "internet_egress")
+		devices[device.ID] = device
 	}
 	for _, resource := range projection.NetworkIntent.Resources {
-		resources[resource.ID] = resource
+		resources[resource.ID] = scopedTransportPeerPorts(resource, devices, "")
 	}
 	result := []Link{}
 	links, err := DerivedNetworkLinks(projection)
@@ -196,7 +206,9 @@ func projectWebLinks(projection Projection) []Link {
 		return []Link{}
 	}
 	for _, link := range links {
-		if !senders[link.FromNodeID] || !receivers[link.ToNodeID] {
+		source, receiver := devices[link.FromNodeID], devices[link.ToNodeID]
+		if !containsString(source.Responsibilities, "forward") ||
+			!containsString(receiver.Responsibilities, "forward") && !containsString(receiver.Responsibilities, "internet_egress") {
 			continue
 		}
 		_, to, _, err := linkResources(link, resources)
@@ -207,7 +219,9 @@ func projectWebLinks(projection Projection) []Link {
 		if spec == "" {
 			continue
 		}
-		result = append(result, Link{ID: link.ID, FromResourceID: link.FromResourceID, ResourceID: link.ResourceID, SpecDigest: spec, From: link.FromNodeID, To: link.ToNodeID, Transport: to.Kind, Authorized: true, Availability: "unknown"})
+		dialPort := to.PeerDialPort(source.ID)
+		result = append(result, Link{ID: link.ID, FromResourceID: link.FromResourceID, ResourceID: link.ResourceID, SpecDigest: spec,
+			From: link.FromNodeID, To: link.ToNodeID, Transport: to.Kind, DialPort: dialPort, Authorized: true, Availability: "unknown"})
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
 	return result
@@ -236,6 +250,7 @@ func projectWebObservations(snapshot *WebSnapshot, reports []DeviceReport, measu
 			device.Evidence.Measurements = append([]WebObservation{}, measurements[device.ID]...)
 			device.Evidence.PolicyID = report.PolicyID
 			device.Evidence.LANPolicyIDs = report.LANPolicyIDs
+			device.Evidence.ServicePolicyIDs, device.Evidence.EnabledInternetServiceIDs = report.ServicePolicyIDs, report.EnabledInternetServiceIDs
 			if report.LocalNetworks != nil {
 				device.Evidence.LocalNetworks = new(append([]LocalNetworkPrefix{}, (*report.LocalNetworks)...))
 			}
@@ -247,7 +262,7 @@ func projectWebObservations(snapshot *WebSnapshot, reports []DeviceReport, measu
 					continue
 				}
 				for _, selection := range report.Selections {
-					if (path.Scope == "service:"+selection.ServiceID || path.Scope == "local_network:"+selection.ServiceID) && path.CandidateID == selection.CandidateID && selection.PolicyID == path.PolicyID && report.SelectedPolicy(selection.ServiceID) == path.PolicyID && report.Runtime.State == "running" && report.Runtime.AppliedViewDigest == report.ViewDigest {
+					if path.ServiceID == selection.ServiceID && path.CandidateID == selection.CandidateID && selection.PolicyID == path.PolicyID && report.SelectedPolicy(selection.ServiceID) == path.PolicyID && report.Runtime.State == "running" && report.Runtime.AppliedViewDigest == report.ViewDigest {
 						path.Selected = true
 					}
 				}
@@ -262,7 +277,8 @@ func projectWebObservations(snapshot *WebSnapshot, reports []DeviceReport, measu
 					continue
 				}
 				for _, sample := range device.Evidence.Measurements {
-					if sample.Level == "link" && sample.LinkID == link.ID && sample.CurrentUntil > now.UnixMilli() &&
+					if sample.Level == "link" && sample.LinkID == link.ID && sample.ResourceID == link.ResourceID &&
+						sample.SpecDigest == link.SpecDigest && sample.CurrentUntil > now.UnixMilli() &&
 						(sample.Result == "available" || sample.Result == "unavailable") {
 						link.Availability, link.CurrentUntil = sample.Result, sample.CurrentUntil
 						link.ObservedAt = sample.ObservedAt

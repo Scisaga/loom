@@ -69,3 +69,32 @@ func TestWebChromeCurrentDevicesFollowSignedLifecycle(t *testing.T) {
 		})
 	}
 }
+
+func TestWebChromeDeviceInventoryLegendAlignment(t *testing.T) {
+	if os.Getenv("LOOM_WEB_CHROME_TEST") != "1" {
+		t.Skip("set LOOM_WEB_CHROME_TEST=1 for device inventory layout acceptance")
+	}
+	fixture, _, _, _, _, _ := enrollmentAuthorityFixture(t)
+	host := httptest.NewServer(fixture.AdminHandler())
+	defer host.Close()
+	debug := openCommandChrome(t, host.URL+"/devices")
+	waitChromeEvaluation(t, debug, "document.querySelector('.node-inventory .inventory-foot .runtime-dot') !== null")
+	for _, width := range []int{1440, 320} {
+		accessConfigurationChromeViewport(t, debug, width)
+		if got := chromeDo(t, debug, `(()=>{
+			const keys = [...document.querySelectorAll('.node-inventory .inventory-key')];
+			return keys.length === 3 && keys.every(key => {
+				const dot = key.querySelector('.runtime-dot').getBoundingClientRect();
+				const label = document.createRange();
+				label.selectNodeContents(key.lastChild);
+				const text = label.getBoundingClientRect();
+				const line = key.getBoundingClientRect();
+				const center = rect => (rect.top + rect.bottom) / 2;
+				return label.getClientRects().length === 1 && dot.right < text.left &&
+					Math.abs(center(dot) - center(line)) < 0.1 && Math.abs(center(dot) - center(text)) <= 1;
+			});
+		})()`); got != true {
+			t.Fatalf("device inventory status dots and labels lost alignment at %d px", width)
+		}
+	}
+}

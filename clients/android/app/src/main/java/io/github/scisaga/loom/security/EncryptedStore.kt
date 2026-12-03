@@ -87,6 +87,10 @@ class EncryptedStore(context: Context) {
         decrypt(file.readBytes())
     }
 
+    internal fun recordNames(): Set<String>? = synchronized(storageLock) {
+        directory.list()?.toSet()
+    }
+
     fun preserve(source: String, target: String) = synchronized(storageLock) {
         validateName(source)
         validateName(target)

@@ -82,12 +82,12 @@ func TestMisakaPathNodeOutlineRemainsConcentricAtFractionalDPI(t *testing.T) {
 	full := portableRect{right: width, bottom: height}
 	for _, dpi := range []int32{96, 120, 144, 168, 192} {
 		scale := func(value int32) int32 { return value * dpi / 96 }
-		for _, fixed := range []bool{false, true} {
+		for _, colors := range []*misakaPalette{&misakaLight, &misakaDark} {
 			if err := c.Begin(dc, full, dpi); err != nil {
 				t.Fatal(err)
 			}
-			c.Fill(full, misakaWhite, 0)
-			paintMisakaPathNode(c, cx, cy, 1, 3, scale, fixed)
+			c.Fill(full, colors.surface, 0)
+			paintMisakaPathNode(c, cx, cy, 1, 3, scale, colors)
 			if err := c.End(); err != nil {
 				t.Fatal(err)
 			}
@@ -116,7 +116,7 @@ func TestMisakaPathNodeOutlineRemainsConcentricAtFractionalDPI(t *testing.T) {
 			// differently across Windows builds and display drivers. Reject a
 			// visible asymmetric region, not an isolated subpixel delta.
 			if checked < 100 || visiblyDifferent > checked/50 {
-				t.Fatalf("[§7.2] DPI=%d fixed=%t 节点边框形成不对称投影：镜像像素=%d 明显差异=%d 最大通道差=%d", dpi, fixed, checked, visiblyDifferent, maxDifference)
+				t.Fatalf("[§7.2] DPI=%d bg=%06x 节点边框形成不对称投影：镜像像素=%d 明显差异=%d 最大通道差=%d", dpi, colors.surface, checked, visiblyDifferent, maxDifference)
 			}
 		}
 	}

@@ -1,11 +1,8 @@
 package control
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
-	"image"
-	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -69,66 +66,6 @@ func topologyDemoScreenshotChrome(t *testing.T, debug *chromeDevTools) {
 	}
 }
 
-func topologyObservationArrowPixelsChrome(t *testing.T, debug *chromeDevTools) {
-	t.Helper()
-	for _, direction := range []string{"forward", "reverse"} {
-		geometry := chromeDo(t, debug, `(async()=>{
-		 const {topologyHTML,bindTopology}=await import('/assets/topology.js');
-		 const nodes=Array.from({length:6},(_,i)=>({ID:'demo-node-'+i,Name:'Demo node '+i,Runtime:'running',Roles:['forward']}));
-		 const reverse='`+direction+`'==='reverse',links=[
-		  {ID:'demo-forward',From:nodes[0].ID,To:nodes[1].ID,FromResourceID:'demo-resource-a',ResourceID:'demo-resource-b',Kind:'tunnel',Transport:'wireguard',State:reverse?'unavailable':'available'},
-		  {ID:'demo-reverse',From:nodes[1].ID,To:nodes[0].ID,FromResourceID:'demo-resource-b',ResourceID:'demo-resource-a',Kind:'tunnel',Transport:'wireguard',State:reverse?'available':'unavailable'}
-		 ];
-		 const app=document.querySelector('#app');app.className='network-page page-topology';app.innerHTML=topologyHTML({Nodes:nodes,Links:links});bindTopology(app);scrollTo(0,0);
-		 await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-		 const svg=app.querySelector('svg'),node=svg.querySelector('[data-node="'+nodes[reverse?0:1].ID+'"] .node'),r=node.getBoundingClientRect(),scale=node.getScreenCTM().a,padding=30*scale;
-		 return {cx:r.x+r.width/2,cy:r.y+r.height/2,radius:r.width/2+Number.parseFloat(getComputedStyle(node).strokeWidth)*scale/2,clip:{x:Math.floor(r.x-padding),y:Math.floor(r.y-padding),width:Math.ceil(r.width+padding*2),height:Math.ceil(r.height+padding*2),scale:1}};
-		})()`).(map[string]any)
-		capture := func() image.Image {
-			t.Helper()
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			var result struct {
-				Data string `json:"data"`
-			}
-			if err := debug.call(ctx, "Page.captureScreenshot", map[string]any{"format": "png", "captureBeyondViewport": true, "clip": geometry["clip"]}, &result); err != nil {
-				t.Fatal(err)
-			}
-			content, err := base64.StdEncoding.DecodeString(result.Data)
-			if err != nil {
-				t.Fatal(err)
-			}
-			pixels, err := png.Decode(bytes.NewReader(content))
-			if err != nil {
-				t.Fatal(err)
-			}
-			return pixels
-		}
-		withArrow := capture()
-		chromeDo(t, debug, `document.querySelector('.edge-stroke').removeAttribute('marker-start');document.querySelector('.edge-stroke').removeAttribute('marker-end');true`)
-		withoutArrow := capture()
-		clip := geometry["clip"].(map[string]any)
-		cx, cy, radius := geometry["cx"].(float64), geometry["cy"].(float64), geometry["radius"].(float64)
-		visible := 0
-		for y := 0; y < withArrow.Bounds().Dy(); y++ {
-			for x := 0; x < withArrow.Bounds().Dx(); x++ {
-				r1, g1, b1, a1 := withArrow.At(x, y).RGBA()
-				r2, g2, b2, a2 := withoutArrow.At(x, y).RGBA()
-				if r1 == r2 && g1 == g2 && b1 == b2 && a1 == a2 {
-					continue
-				}
-				dx, dy := float64(x)+clip["x"].(float64)+.5-cx, float64(y)+clip["y"].(float64)+.5-cy
-				if dx*dx+dy*dy > radius*radius {
-					visible++
-				}
-			}
-		}
-		if visible == 0 {
-			t.Fatalf("%s WG DNS observation arrow paints no visible pixels outside the node and its white border", direction)
-		}
-	}
-}
-
 func TestWebChromeTopologyRealPointerPreviewAndPinStayStable(t *testing.T) {
 	if os.Getenv("LOOM_WEB_CHROME_TEST") != "1" {
 		t.Skip("set LOOM_WEB_CHROME_TEST=1 for real topology pointer acceptance")
@@ -181,16 +118,16 @@ func TestWebChromeTopologyRealPointerPreviewAndPinStayStable(t *testing.T) {
 	if err := debug.call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 1600, "height": 1100, "deviceScaleFactor": 1, "mobile": false}, nil); err != nil {
 		t.Fatal(err)
 	}
-	waitChromeEvaluation(t, debug, `document.querySelectorAll('#topology [data-topology-link]').length===1&&document.querySelectorAll('[data-link-history-retry]').length===2`)
+	waitChromeEvaluation(t, debug, `document.querySelectorAll('#topology [data-topology-pair]').length===1&&document.querySelectorAll('[data-link-history-retry]').length===2`)
 	if chromeDo(t, debug, `(()=>{const edge=document.querySelector('#topology [data-topology-links]');return JSON.parse(edge.dataset.topologyLinks).includes('`+link.ID+`')&&JSON.parse(edge.dataset.topologyLinks).includes('`+reverse.ID+`')})()`) != true {
 		t.Fatal("one relay connection lost an original direction")
 	}
-	primary := chromeDo(t, debug, `document.querySelector('#topology [data-topology-link]').dataset.topologyLink`).(string)
+	primary := chromeDo(t, debug, `JSON.parse(document.querySelector('#topology [data-topology-pair]').dataset.topologyLinks)[0]`).(string)
 	chromeDo(t, debug, `(async()=>{
 	 await document.fonts.ready;
 	 await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 	 window.demoTopologySVG=document.querySelector('#topology svg');
-	 window.demoTopologyEdges=[...demoTopologySVG.querySelectorAll('[data-topology-link]')];
+	 window.demoTopologyEdges=[...demoTopologySVG.querySelectorAll('[data-topology-pair]')];
 	 window.demoTopologyDetached=0;
 	 window.demoTopologyObserver=new MutationObserver(records=>{
 	  for(const record of records)for(const node of record.removedNodes){
@@ -217,8 +154,8 @@ func TestWebChromeTopologyRealPointerPreviewAndPinStayStable(t *testing.T) {
 		waitChromeEvaluation(t, debug, `document.querySelector('.topology-traffic-card').dataset.selectedLink==='`+id+`'`)
 		result := chromeDo(t, debug, `(async()=>{
 		 await new Promise(resolve=>setTimeout(resolve,250));
-		 const edge=demoTopologyEdges.find(edge=>edge.dataset.topologyLink==='`+id+`');
-		 return {detached:demoTopologyDetached,sameSVG:document.querySelector('#topology svg')===demoTopologySVG,sameEdge:document.querySelector('[data-topology-link="`+id+`"]')===edge,related:edge.classList.contains('is-related'),unpinned:!new URLSearchParams(location.search).has('link')};
+		 const edge=demoTopologyEdges[0];
+		 return {detached:demoTopologyDetached,sameSVG:document.querySelector('#topology svg')===demoTopologySVG,sameEdge:document.querySelector('[data-topology-pair]')===edge,related:edge.classList.contains('is-related'),unpinned:!new URLSearchParams(location.search).has('link')&&!new URLSearchParams(location.search).has('pair')};
 		})()`)
 		value := result.(map[string]any)
 		if value["detached"] != float64(0) || value["sameSVG"] != true || value["sameEdge"] != true || value["related"] != true || value["unpinned"] != true {
@@ -227,16 +164,53 @@ func TestWebChromeTopologyRealPointerPreviewAndPinStayStable(t *testing.T) {
 	}
 	// Keep the real pointer on the edge while a failed history read recovers
 	// through the SPA's normal asynchronous redraw path.
+	chromeDo(t, debug, `window.demoHoverChanges=0;window.demoHoverObserver=new MutationObserver(records=>{
+	 for(const record of records)if(record.target.matches('.topology-edge,.topology-node,.edge-hit,.node-hit')&&record.oldValue!==record.target.getAttribute(record.attributeName))demoHoverChanges++;
+	});demoHoverObserver.observe(demoTopologySVG,{subtree:true,attributes:true,attributeFilter:['class','d','cx','cy'],attributeOldValue:true});true`)
 	refuseLinkHistory.Store(false)
 	chromeDo(t, debug, `document.querySelector('[data-link-history-retry="`+primary+`"]').click();true`)
 	waitChromeEvaluation(t, debug, `document.querySelector('[data-link-history="`+primary+`"] .link-hours')&&!document.querySelector('[data-link-history-retry="`+primary+`"]')`)
-	if chromeDo(t, debug, `demoTopologyDetached===0&&document.querySelector('#topology svg')===demoTopologySVG&&demoTopologyEdges.every(edge=>edge.isConnected)&&document.querySelector('.topology-traffic-card').dataset.selectedLink==='`+primary+`'&&document.querySelector('[data-topology-link="`+primary+`"]').classList.contains('is-related')`) != true {
+	if chromeDo(t, debug, `demoTopologyDetached===0&&document.querySelector('#topology svg')===demoTopologySVG&&demoTopologyEdges.every(edge=>edge.isConnected)&&document.querySelector('.topology-traffic-card').dataset.selectedLink==='`+primary+`'&&document.querySelector('[data-topology-pair]').classList.contains('is-related')`) != true {
 		t.Fatal("asynchronous history refresh detached the hovered topology or changed its LinkID")
+	}
+	if changes := chromeDo(t, debug, `demoHoverObserver.disconnect();demoHoverChanges`); changes != float64(0) {
+		t.Fatalf("history refresh rewrote the stationary pointer's geometry or highlighting %v times", changes)
 	}
 	point := pointFor(primary)
 	topologyMouseChrome(t, debug, "mousePressed", point, 0)
 	topologyMouseChrome(t, debug, "mouseReleased", point, 0)
-	waitChromeEvaluation(t, debug, `new URLSearchParams(location.search).get('link')==='`+primary+`'&&document.querySelector('.topology-traffic-card').dataset.selectedLink==='`+primary+`'`)
+	waitChromeEvaluation(t, debug, `new URLSearchParams(location.search).get('pair')===document.querySelector('#topology [data-topology-pair]').dataset.topologyPair&&document.querySelector('.topology-traffic-card').dataset.selectedLink==='`+primary+`'`)
+	blank := chromeDo(t, debug, `(()=>{
+	 const scene=document.querySelector('#topology .globe-scene'),r=scene.getBoundingClientRect();
+	 for(const i of [.25,.5,.75])for(const j of [.3,.5,.7]){
+	  const x=r.left+r.width*i,y=r.top+r.height*j;
+	  if(document.elementFromPoint(x,y)===scene){window.demoClearCamera=[scene.dataset.yaw,scene.dataset.pitch,scene.dataset.zoom].join();return {x,y}}
+	 }
+	 return {error:'The scene has no independently hittable background'};
+	})()`).(map[string]any)
+	if blank["error"] != nil {
+		t.Fatal(blank)
+	}
+	topologyMouseChrome(t, debug, "mouseMoved", blank, 0)
+	waitChromeEvaluation(t, debug, `demoTopologySVG.dataset.pinnedPair!==''`)
+	topologyMouseChrome(t, debug, "mousePressed", blank, 0)
+	topologyMouseChrome(t, debug, "mouseReleased", blank, 0)
+	defaultView := `!demoTopologySVG.classList.contains('has-focus')&&document.querySelector('.topology-traffic-card').dataset.selectedLink===''`
+	waitChromeEvaluation(t, debug, defaultView+`&&!new URLSearchParams(location.search).has('pair')`)
+	if chromeDo(t, debug, `(()=>{
+	 const scene=document.querySelector('#topology .globe-scene');
+	 return new URLSearchParams(location.search).get('hy2')==='0'&&[scene.dataset.yaw,scene.dataset.pitch,scene.dataset.zoom].join()===demoClearCamera&&demoTopologyDetached===0;
+	})()`) != true {
+		t.Fatal("clearing the pinned connection replaced the diagram, filters or camera")
+	}
+	topologyMouseChrome(t, debug, "mouseMoved", point, 0)
+	waitChromeEvaluation(t, debug, `document.querySelector('.topology-traffic-card').dataset.selectedLink==='`+primary+`'`)
+	topologyMouseChrome(t, debug, "mouseMoved", blank, 0)
+	waitChromeEvaluation(t, debug, defaultView)
+	topologyMouseChrome(t, debug, "mouseMoved", point, 0)
+	topologyMouseChrome(t, debug, "mousePressed", point, 0)
+	topologyMouseChrome(t, debug, "mouseReleased", point, 0)
+	waitChromeEvaluation(t, debug, `demoTopologySVG.dataset.pinnedPair!==''`)
 	// Direction buttons are real controls for the original LinkID, not another
 	// curve competing for the same pointer. Their change keeps the group DOM.
 	for _, id := range []string{reverse.ID, link.ID} {
@@ -245,11 +219,19 @@ func TestWebChromeTopologyRealPointerPreviewAndPinStayStable(t *testing.T) {
 		topologyMouseChrome(t, debug, "mousePressed", button, 0)
 		topologyMouseChrome(t, debug, "mouseReleased", button, 0)
 		waitChromeEvaluation(t, debug, `new URLSearchParams(location.search).get('link')==='`+id+`'&&document.querySelector('button[data-topology-direction="`+id+`"]').getAttribute('aria-pressed')==='true'&&document.querySelector('.topology-traffic-card').dataset.selectedLink==='`+primary+`'`)
-		if chromeDo(t, debug, `demoTopologyDetached===0&&document.querySelector('#topology svg')===demoTopologySVG&&demoTopologyEdges[0]===document.querySelector('#topology [data-topology-link]')&&demoTopologyEdges[0].dataset.topologyLink==='`+id+`'&&demoTopologyEdges[0].classList.contains('is-related')&&document.querySelectorAll('.topology-selected-observation [data-link-direction]').length===2`) != true {
+		if chromeDo(t, debug, `demoTopologyDetached===0&&document.querySelector('#topology svg')===demoTopologySVG&&demoTopologyEdges[0]===document.querySelector('#topology [data-topology-pair]')&&demoTopologyEdges[0].classList.contains('is-related')&&document.querySelectorAll('.topology-selected-observation [data-link-direction]').length===2`) != true {
 			t.Fatal("direction selection replaced the connection or lost bidirectional detail")
 		}
 	}
 	node := chromeDo(t, debug, `(()=>{const node=document.querySelector('#topology [data-node="demo-entry"] .node');node.scrollIntoView({block:'nearest'});const r=node.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`).(map[string]any)
+	topologyMouseChrome(t, debug, "mouseMoved", node, 8)
+	if stable := chromeDo(t, debug, `(async()=>{
+	 await new Promise(resolve=>setTimeout(resolve,220));
+	 const hit=document.querySelector('#topology [data-node="demo-entry"] .node-hit'),r=hit.getBoundingClientRect();
+	 return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2+8)===hit;
+	})()`); stable != true {
+		t.Fatal("animated node ring displaced the fixed pointer hit target")
+	}
 	topologyMouseChrome(t, debug, "mouseMoved", node, 0)
 	topologyMouseChrome(t, debug, "mousePressed", node, 0)
 	topologyMouseChrome(t, debug, "mouseReleased", node, 0)
@@ -258,20 +240,28 @@ func TestWebChromeTopologyRealPointerPreviewAndPinStayStable(t *testing.T) {
 	topologyMouseChrome(t, debug, "mouseMoved", button, 0)
 	topologyMouseChrome(t, debug, "mousePressed", button, 0)
 	topologyMouseChrome(t, debug, "mouseReleased", button, 0)
-	waitChromeEvaluation(t, debug, `document.querySelector('#topology').dataset.locked===''&&document.querySelector('#topology [data-topology-link]').classList.contains('is-inspected')&&document.activeElement.dataset.topologyDirection==='`+reverse.ID+`'`)
+	waitChromeEvaluation(t, debug, `document.querySelector('#topology').dataset.locked===''&&document.querySelector('#topology [data-topology-pair]').classList.contains('is-inspected')&&document.activeElement.dataset.topologyDirection==='`+reverse.ID+`'`)
 	topologyEscapeChrome(t, debug)
-	waitChromeEvaluation(t, debug, `!new URLSearchParams(location.search).has('link')&&document.querySelector('#topology').dataset.locked===''`)
+	waitChromeEvaluation(t, debug, `!new URLSearchParams(location.search).has('link')&&!new URLSearchParams(location.search).has('pair')&&document.querySelector('#topology').dataset.locked===''`)
 	chromeDo(t, debug, `history.pushState({},'','/topology?link=`+reverse.ID+`');dispatchEvent(new PopStateEvent('popstate'));true`)
-	waitChromeEvaluation(t, debug, `document.querySelector('button[data-topology-direction="`+reverse.ID+`"]').getAttribute('aria-pressed')==='true'&&document.querySelector('#topology [data-topology-link]').dataset.topologyLink==='`+reverse.ID+`'`)
+	waitChromeEvaluation(t, debug, `document.querySelector('button[data-topology-direction="`+reverse.ID+`"]').getAttribute('aria-pressed')==='true'`)
 	chromeDo(t, debug, `history.pushState({},'','/topology?link=`+link.ID+`');dispatchEvent(new PopStateEvent('popstate'));true`)
 	waitChromeEvaluation(t, debug, `document.querySelector('button[data-topology-direction="`+link.ID+`"]').getAttribute('aria-pressed')==='true'`)
+	chromeDo(t, debug, `(async()=>{await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));const select=document.querySelector('[data-globe-transport]');window.demoPinnedArc=demoTopologyEdges[0].querySelector('.edge-stroke').getAttribute('d');window.demoBeforeViewBox=demoTopologySVG.getAttribute('viewBox');select.value='hysteria2';select.dispatchEvent(new Event('change',{bubbles:true}));return true})()`)
+	waitChromeEvaluation(t, debug, `document.querySelector('.topology-selected-observation').textContent.includes('Latest Hy2 echo RTT')`)
+	result := chromeDo(t, debug, `(async()=>{await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));const edge=document.querySelector('#topology [data-topology-pair]');return {sameEdge:demoTopologyEdges[0]===edge,pinned:edge.getAttribute('aria-pressed'),before:demoPinnedArc,after:edge.querySelector('.edge-stroke').getAttribute('d'),beforeViewBox:demoBeforeViewBox,viewBox:demoTopologySVG.getAttribute('viewBox')}})()`).(map[string]any)
+	if result["sameEdge"] != true || result["pinned"] != "true" || result["before"] != result["after"] {
+		t.Fatalf("transport filtering moved or unpinned a surviving pair: %#v", result)
+	}
+	chromeDo(t, debug, `(()=>{const select=document.querySelector('[data-globe-transport]');select.value='wireguard';select.dispatchEvent(new Event('change',{bubbles:true}));return true})()`)
+	waitChromeEvaluation(t, debug, `document.querySelector('button[data-topology-direction="`+link.ID+`"]')?.getAttribute('aria-pressed')==='true'`)
 	chromeDo(t, debug, `demoTopologyObserver.disconnect();document.querySelector('[data-topology-filter] [name=q]').value='demo-absent-connection';document.querySelector('[data-topology-filter] [name=q]').dispatchEvent(new Event('change',{bubbles:true}));true`)
-	waitChromeEvaluation(t, debug, `!document.querySelector('#topology [data-topology-link="`+link.ID+`"]')&&document.querySelector('.topology-traffic-card').dataset.selectedLink===''&&new URLSearchParams(location.search).get('link')==='`+link.ID+`'`)
+	waitChromeEvaluation(t, debug, `!document.querySelector('#topology [data-topology-pair]')&&document.querySelector('.topology-traffic-card').dataset.selectedLink===''&&!new URLSearchParams(location.search).has('link')`)
 	chromeDo(t, debug, `document.querySelector('[data-topology-filter] [name=q]').value='';document.querySelector('[data-topology-filter] [name=q]').dispatchEvent(new Event('change',{bubbles:true}));true`)
-	waitChromeEvaluation(t, debug, `document.querySelector('#topology [data-topology-link="`+link.ID+`"]')&&document.querySelector('button[data-topology-direction="`+link.ID+`"]').getAttribute('aria-pressed')==='true'`)
-	chromeDo(t, debug, `document.querySelector('[data-topology-link="`+link.ID+`"]').focus();true`)
+	waitChromeEvaluation(t, debug, `document.querySelector('#topology [data-topology-pair]')&&!document.querySelector('#topology svg').dataset.pinnedPair`)
+	chromeDo(t, debug, `document.querySelector('[data-topology-pair]').focus();true`)
 	topologyEscapeChrome(t, debug)
-	waitChromeEvaluation(t, debug, `!new URLSearchParams(location.search).has('link')`)
+	waitChromeEvaluation(t, debug, `!new URLSearchParams(location.search).has('link')&&!new URLSearchParams(location.search).has('pair')`)
 	holdOverviewHistory.Store(true)
 	chromeDo(t, debug, `history.pushState({},'','/');dispatchEvent(new PopStateEvent('popstate'));true`)
 	waitChromeEvaluation(t, debug, `document.querySelector('.overview-topology-card svg')!==null`)
@@ -286,129 +276,103 @@ func TestWebChromeTopologyRealPointerPreviewAndPinStayStable(t *testing.T) {
 	if chromeDo(t, debug, `demoOverviewObserver.disconnect();demoOverviewDetached===0&&document.querySelector('.overview-topology-card svg')===demoOverviewSVG`) != true {
 		t.Fatal("Overview's first asynchronous history read detached the original topology")
 	}
+	chromeDo(t, debug, `document.querySelector('.overview-topology-card [data-topology-pair]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));true`)
+	waitChromeEvaluation(t, debug, `location.pathname==='/topology'&&!!new URLSearchParams(location.search).get('pair')&&document.querySelectorAll('.topology-direction[data-link-direction]').length>0`)
 }
 
-func TestWebChromeTopologyConnectionsKeepDirectionAndIndependentHits(t *testing.T) {
+func TestWebChromeTopologyDrawsOneArcPerNodePair(t *testing.T) {
 	if os.Getenv("LOOM_WEB_CHROME_TEST") != "1" {
-		t.Skip("set LOOM_WEB_CHROME_TEST=1 for real topology lane acceptance")
+		t.Skip("set LOOM_WEB_CHROME_TEST=1 for native topology acceptance")
 	}
 	fixture, _, _, _, _, _ := enrollmentAuthorityFixture(t)
 	server := httptest.NewServer(fixture.AdminHandler())
 	defer server.Close()
 	debug := openCommandChrome(t, server.URL+"/")
 	waitChromeEvaluation(t, debug, `document.querySelector('#app h1')&&document.querySelector('#connection').title.includes('local writes available')`)
-	for _, width := range []int{1600, 390} {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := debug.call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{"width": width, "height": 1100, "deviceScaleFactor": 1, "mobile": width == 390}, nil); err != nil {
-			cancel()
-			t.Fatal(err)
-		}
-		cancel()
-		result := chromeDo(t, debug, `(async()=>{
-	 const {topologyHTML,bindTopology,topologyConnections,topologyConnectionAppearance}=await import('/assets/topology.js');
-	 const nodes=Array.from({length:6},(_,i)=>({ID:'demo-node-'+i,Name:'Demo node '+i,Runtime:'running',Roles:['forward','internet_egress']}));
-	 const from=nodes[0].ID,to=nodes[1].ID;
-	 const links=[
-	  {ID:'demo-link-forward',From:from,To:to,FromResourceID:'demo-native-a',ResourceID:'demo-native-b',Kind:'tunnel',Transport:'wireguard',State:'available'},
-	  {ID:'demo-link-reverse',From:to,To:from,FromResourceID:'demo-native-b',ResourceID:'demo-native-a',Kind:'tunnel',Transport:'wireguard',State:'unavailable'},
-	  {ID:'demo-link-other-resource',From:from,To:to,FromResourceID:'demo-other-a',ResourceID:'demo-other-b',Kind:'tunnel',Transport:'wireguard',State:'unknown'},
-	  {ResourceID:'demo-resource-wg',From:from,To:to,Kind:'first_hop',Transport:'wireguard',State:'available'},
-	  {ResourceID:'demo-resource-hy2',From:from,To:to,Kind:'first_hop',Transport:'hysteria2',State:'available'}
-	 ];
-	 const connection=topologyConnections(links).find(group=>group.links.some(link=>link.ID==='demo-link-forward'));
-	 if(connection.links.length!==2||topologyConnections(links).length!==4)return {error:'reciprocal original resources did not share exactly one connection'};
-	 for(const patch of [{FromResourceID:'demo-other-a'},{ResourceID:'demo-other-b'},{Kind:'first_hop'},{Transport:'hysteria2'},{FromResourceID:''}]){
-	  const distinct={...links[0],...patch,ID:'demo-link-distinct'};
-	  if(topologyConnections([links[0],links[1],distinct]).length!==2)return {error:'different resource, Kind or transport was folded into the shared WG connection',patch};
-	 }
-	 const missing=topologyConnections([links[1]])[0];
-	 if(missing.key!==connection.key||missing.links.length!==1||missing.links[0].ID!=='demo-link-reverse')return {error:'one-direction connection invented or lost a direction'};
-	 if(JSON.stringify(topologyConnections(links))!==JSON.stringify(topologyConnections([...links].reverse())))return {error:'connection identity depends on input order'};
-	 const appearances=[
-	  {states:['available','available'],pattern:'solid'},
-	  {states:['available','unavailable'],pattern:'dashed',arrow:'end'},
-	  {states:['unavailable','available'],pattern:'dashed',arrow:'start'},
-	  {states:['unavailable','unavailable'],pattern:'dotted'},
-	  {states:['available','unknown'],pattern:'unknown'},
-	  {states:['unknown','unavailable'],pattern:'unknown'},
-	  {states:['unknown','unknown'],pattern:'unknown'},
-	  {states:['available'],pattern:'dashed',arrow:'end'},
-	  {states:['unavailable'],pattern:'dotted'},
-	  {states:['unknown'],pattern:'unknown'}
-	 ];
-	 const patterns=new Map();let stableHit='';
-	 for(const appearance of appearances){
-	  const values=appearance.states.map((state,index)=>({...links[index],State:state})),group=topologyConnections(values)[0],style=topologyConnectionAppearance(group);
-	  if(style.pattern!==appearance.pattern||style.singleDirection!==(values.length===1)||JSON.stringify(style.directions.map(value=>value.state))!==JSON.stringify(appearance.states))return {error:'original directional observations were reduced to the wrong display pattern',appearance,style};
-	  if(!!style.direction!==!!appearance.arrow||style.direction&&style.direction.from!==(appearance.arrow==='end'?from:to))return {error:'measurement direction borrowed missing or unsuccessful reverse evidence',appearance,style};
-	  const app=document.querySelector('#app');app.className='network-page page-topology';app.innerHTML=topologyHTML({Nodes:nodes,Links:values});
-	  const svg=app.querySelector('svg'),edge=svg.querySelector('.topology-edge'),line=edge.querySelector('.edge-stroke'),hit=edge.querySelector('.edge-hit'),computed=getComputedStyle(line);
-	  if(line.dataset.observationPattern!==appearance.pattern||line.dataset.singleDirection!==String(values.length===1)||!line.classList.contains('observation-'+appearance.pattern)||svg.querySelector('.topology-edge circle'))return {error:'line pattern did not replace the old state circle',appearance};
-	  if(['start','end'].some(end=>line.hasAttribute('marker-'+end)!==(appearance.arrow===end))||appearance.arrow&&!line.getAttribute('marker-'+appearance.arrow).includes('network-observation-arrow'))return {error:'grey measurement arrow has the wrong direction or scope',appearance};
-	  if(values.length===1&&!edge.querySelector('title').textContent.includes('Only this relay candidate; no reverse candidate'))return {error:'one authorized direction was represented as a failed reverse',appearance};
-	  const d=hit.getAttribute('d');if(stableHit&&stableHit!==d)return {error:'changing results or removing reverse candidate moved the hit curve',appearance};stableHit=d;
-	  if(computed.strokeDasharray==='none'!==(appearance.pattern==='solid')||getComputedStyle(hit).strokeWidth!=='18px'||getComputedStyle(hit).strokeDasharray!=='none'||getComputedStyle(hit).pointerEvents!=='stroke')return {error:'computed observation pattern changed the stable hit area',appearance,dashes:computed.strokeDasharray};
-	  patterns.set(appearance.pattern,{dash:computed.strokeDasharray,opacity:Number(computed.opacity)});
-	 }
-	 if(new Set([...patterns.values()].map(value=>value.dash)).size!==4||patterns.get('unknown').opacity>=patterns.get('solid').opacity)return {error:'unknown, dotted and confirmed directional patterns are not visibly distinct',patterns:[...patterns]};
-	 const views=[
-	  {routes:[{Chain:[from,to],FirstTransport:'hysteria2',FirstResourceID:'demo-resource-hy2',LinkIDs:[]}],resource:'demo-resource-hy2',id:'demo-resource-hy2'},
-	  {routes:[{Chain:[from,to],LinkIDs:['demo-link-forward']}],ids:['demo-link-forward'],id:'demo-link-forward',arrow:'end'},
-	  {routes:[{Chain:[to,from],LinkIDs:['demo-link-reverse']}],ids:['demo-link-reverse'],id:'demo-link-reverse',arrow:'start'},
-	  {routes:[{Chain:[from,to],LinkIDs:['demo-link-forward']},{Chain:[to,from],LinkIDs:['demo-link-reverse']}],ids:['demo-link-forward','demo-link-reverse'],id:'demo-both-directions',arrow:'both'}
-	 ];
-	 const results=[];
-	 for(const scenario of views){
-	  const app=document.querySelector('#app');app.className='network-page page-topology';
-	  app.innerHTML='<section class="card topology-stage"><div id="demo-topology">'+topologyHTML({Nodes:nodes,Links:links,SelectedLink:''},scenario.routes)+'</div></section>';
-	  const container=document.querySelector('#demo-topology'),svg=container.querySelector('svg');bindTopology(container);
-	  await document.fonts.ready;
-	  const edges=[...svg.querySelectorAll('.topology-edge')];
-	  if(edges.length!==4)return {error:'drawing still duplicates a reciprocal WG connection',scenario:scenario.id};
-	  if(svg.querySelector('.topology-edge circle'))return {error:'a state circle still replaces the requested line pattern',scenario:scenario.id};
-		  for(const edge of edges){
-		   const hit=getComputedStyle(edge.querySelector('.edge-hit'));
-		   if(hit.strokeWidth!=='18px'||hit.strokeDasharray!=='none'||hit.pointerEvents!=='stroke')return {error:'candidate hit area changed with visible stroke',scenario:scenario.id};
-		   const line=edge.querySelector('.tunnel');
-		   if(line&&!edge.classList.contains('has-route')){
-		    const style=getComputedStyle(line),channels=style.stroke.match(/\d+/g).map(Number);
-		    if(Number.parseFloat(style.strokeWidth)>1||Number(style.opacity)>=.5)return {error:'ordinary relay candidate remains visually heavy',scenario:scenario.id};
-		   }
-		  }
-	  const points=edges.map(edge=>{const path=edge.querySelector('.edge-hit');return path.getPointAtLength(path.getTotalLength()/2).matrixTransform(path.getScreenCTM())});
-	  for(let i=0;i<points.length;i++)for(let j=i+1;j<points.length;j++){
-	   if(Math.hypot(points[i].x-points[j].x,points[i].y-points[j].y)<1)return {error:'different resources or first-hop transports overlap',scenario:scenario.id,a:i,b:j};
+	result := chromeDo(t, debug, `(async()=>{
+	 const {bindTopology,projectTopology,topologyHTML,topologyPairKey,topologyConnections,topologyConnectionAppearance}=await import('/assets/topology.js');
+	 const now=Date.now(),until=now+30000;
+	 const devices=Array.from({length:6},(_,i)=>({id:'demo-node-'+i,authorized:true,runtime_state:'running',
+	  evidence:{freshness:'current',current_until:until,network_generation:'demo-entry-network',measurements:[]}}));
+	 const locations=new Map(devices.map((d,i)=>[d.id,{status:'estimated',longitude:[60,115,90,140,45,120][i],latitude:[35,-16,58,3,-6,18][i]}]));
+	 const [a,b,c]=devices.map(d=>d.id),key=topologyPairKey(a,b);
+	 const links=[];
+	 for (const from of devices) for (const to of devices) {
+	  if(from===to)continue;
+	  for(const transport of ['wireguard','hysteria2']){
+	   const failed=transport==='hysteria2'&&from.id===b&&to.id===a;
+	   links.push({id:[from.id,to.id,transport].join('-'),from:from.id,to:to.id,transport,authorized:true,current_until:until,availability:failed?'unavailable':'available'});
 	  }
-	  for(let i=0;i<edges.length;i++){
-	   const point=points[i];
-	   if(document.elementFromPoint(point.x,point.y)?.closest('.topology-edge')!==edges[i])return {error:'edge cannot be hit independently',scenario:scenario.id,index:i};
-	  }
-	  const routes=[...svg.querySelectorAll('.topology-route')],route=routes[0];
-	  if(routes.length!==1||!route||scenario.resource&&route.dataset.routeResource!==scenario.resource||scenario.ids&&JSON.stringify(JSON.parse(route.dataset.routeLinks).sort())!==JSON.stringify([...scenario.ids].sort()))return {error:'actual directions did not retain one route layer with the exact original identities',scenario:scenario.id};
-	  if(scenario.arrow&&['start','end'].some(end=>route.hasAttribute('marker-'+end)!==(scenario.arrow==='both'||scenario.arrow===end)))return {error:'actual path arrow points in the wrong business direction',scenario:scenario.id};
-	  if(scenario.ids&&(route.dataset.observationPattern!=='dashed'||getComputedStyle(route).strokeDasharray!==getComputedStyle(edges.find(edge=>JSON.parse(edge.dataset.topologyLinks||'[]').includes('demo-link-forward')).querySelector('.edge-stroke')).strokeDasharray||['start','end'].some(end=>route.hasAttribute('marker-'+end)&&!route.getAttribute('marker-'+end).includes('network-arrow'))))return {error:'blue reported route hid the observation pattern or borrowed the grey availability direction',scenario:scenario.id};
-	  const midpoint=route.getPointAtLength(route.getTotalLength()/2).matrixTransform(route.getScreenCTM()),target=document.elementFromPoint(midpoint.x,midpoint.y),edge=target?.closest('.topology-edge');
-	  if(!edge||target.closest('.topology-route')||scenario.resource&&edge.dataset.resource!==scenario.resource||scenario.ids&&!scenario.ids.every(id=>JSON.parse(edge.dataset.topologyLinks).includes(id)))return {error:'route decoration intercepts the original connection',scenario:scenario.id};
-	  const visible=edge.querySelector('path:not(.edge-hit)'),style=getComputedStyle(visible);
-	  if(style.visibility!=='hidden'&&style.display!=='none'&&style.opacity!=='0'&&style.strokeOpacity!=='0')return {error:'selected dashed route still paints the underlying transport color',scenario:scenario.id};
-	  let clicked='';container.addEventListener('click',event=>{const edge=event.target.closest('.topology-edge');clicked=edge?.dataset.topologyLink||edge?.dataset.resource||''});
-	  target.dispatchEvent(new MouseEvent('click',{bubbles:true}));
-	  if(clicked!==(edge.dataset.topologyLink||edge.dataset.resource))return {error:'click did not select the original identity under the route',scenario:scenario.id};
-	  const ordinary=edges.filter(edge=>!edge.classList.contains('has-route')),widths=ordinary.map(edge=>getComputedStyle(edge.querySelector('.edge-stroke')).strokeWidth);
-	  svg.querySelector('[data-node="'+from+'"]').dispatchEvent(new PointerEvent('pointerover',{bubbles:true}));
-	  if(ordinary.some((edge,i)=>getComputedStyle(edge.querySelector('.edge-stroke')).strokeWidth!==widths[i]))return {error:'node hover thickened relay candidates',scenario:scenario.id};
-	  const oneDirection=new DOMParser().parseFromString(topologyHTML({Nodes:nodes,Links:links.filter(link=>link.ID!=='demo-link-forward'),SelectedLink:'demo-link-reverse'},[scenario.routes.find(route=>route.LinkIDs.includes('demo-link-reverse'))].filter(Boolean),'network',{width:svg.viewBox.baseVal.width,height:svg.viewBox.baseVal.height}),'text/html');
-	  const oneEdge=[...oneDirection.querySelectorAll('[data-topology-links]')].find(edge=>JSON.parse(edge.dataset.topologyLinks).includes('demo-link-reverse'));
-	  const original=[...edges].find(edge=>JSON.parse(edge.dataset.topologyLinks||'[]').includes('demo-link-reverse'));
-	  if(!oneEdge||JSON.parse(oneEdge.dataset.topologyLinks).length!==1||oneEdge.dataset.key!==original.dataset.key||oneEdge.querySelector('.edge-hit').getAttribute('d')!==original.querySelector('.edge-hit').getAttribute('d')||oneEdge.querySelector('.edge-stroke').dataset.singleDirection!=='true'||oneEdge.querySelector('.edge-stroke').dataset.observationPattern!=='dotted')return {error:'removing one direction moved the shared connection or manufactured reverse data'};
-	  results.push({scenario:scenario.id,independentHits:edges.length});
 	 }
-	 return {passed:true,results};
+	 const snapshot={devices,links,paths:[],services:[{id:'demo-service'}]};
+	 const project=(query='',at=now)=>projectTopology(snapshot,devices,new URLSearchParams(query),at,locations);
+	 const app=document.querySelector('#app');
+	 const render=(view,id='network')=>{
+	  app.innerHTML=topologyHTML(view,id,{width:786,height:620});bindTopology(app);
+	  return app.querySelector('svg.topology');
+	 };
+	 const lineFor=(svg,pair)=>[...svg.querySelectorAll('.topology-edge')].find(edge=>edge.dataset.topologyPair===pair)?.querySelector('.edge-stroke');
+	 const originalArc=render(project()).querySelector('.topology-edge .edge-stroke').getAttribute('d');
+	 for(const [query,color,pattern] of [['','amber','solid'],['hy2=0','green','solid'],['wg=0','amber','short-dashed']]){
+	  for(const page of ['overview-topology','network']){
+	   const svg=render(project(query),page),edges=[...svg.querySelectorAll('.topology-edge')],line=lineFor(svg,key);
+	   if(edges.length!==15||new Set(edges.map(item=>item.dataset.topologyPair)).size!==15||
+	      edges.some(item=>item.querySelectorAll('.edge-stroke').length!==1||item.querySelectorAll('.edge-hit').length!==1))
+	     return {error:'six nodes did not render exactly one arc and hit area per pair',query,page};
+	   if(line.dataset.observationColor!==color||line.dataset.observationPattern!==pattern||
+	      getComputedStyle(line).strokeDasharray==='none'!==(pattern==='solid')||line.getAttribute('d')!==originalArc)
+	     return {error:'filter changed geometry or lost its observation summary',query,page};
+	  }
+	 }
+	 const reverseID=links.find(link=>link.from===b&&link.to===a&&link.transport==='hysteria2').id;
+	 const search=project(new URLSearchParams({q:reverseID,link:reverseID}).toString());
+	 if(search.Connections.length!==1||search.Connections[0].links.length!==4||search.PinnedPair!==key)
+	  return {error:'exact LinkID search did not retain the rest of its pair'};
+	 if(project('wg=0&hy2=0').Connections.length) return {error:'empty transport filter still drew a connection'};
+	 const expired=lineFor(render(project('',until)),key);
+	 if(expired.dataset.observationColor!=='gray'||expired.dataset.observationPattern!=='long-dashed')
+	  return {error:'expired results still color a connection as current'};
+	 const states = [
+	  [['available'], 'green','short-dashed'],
+	  [['available','unknown'], 'green','short-dashed'],
+	  [['available','unavailable'], 'amber','short-dashed'],
+	  [['unavailable','unknown'], 'amber','long-dashed'],
+	  [['unavailable','unavailable'], 'red','dotted'],
+	  [['unknown','unknown'], 'gray','long-dashed']
+	 ];
+	 for(const [results,color,pattern] of states){
+	  const observations=results.map((State,i)=>({From:i?b:a,To:i?a:b,ID:'demo-probe-'+i,State}));
+	  const pair=topologyConnections(observations)[0];
+	  const summary=topologyConnectionAppearance(pair);
+	  if(summary.color!==color||summary.pattern!==pattern||pair.key!==key)
+	   return {error:'directional records produced the wrong color or line pattern',results,summary};
+	 }
+
+	 snapshot.paths=[{service_id:'demo-service',policy_id:'demo-policy',device:a,chain:[b,c],selected:true,first_transport:'hysteria2',
+	  first_resource_id:'demo-entry-hy2',first_probe_spec_digest:'demo-current-policy-digest',
+	  path_basis:'topology',link_ids:[links.find(link=>link.from===b&&link.to===c).id]}];
+	 const evidence=devices[0].evidence;
+	 const sample={level:'resource',action:'hysteria2_echo',resource_id:'demo-entry-hy2',network_generation:evidence.network_generation,
+	  spec_digest:'demo-other-policy-digest',current_until:until,result:'available'};
+	 evidence.measurements=[sample];
+	 const firstOf=view=>view.Connections.find(pair=>pair.key===key).links.find(link=>link.Kind==='first_hop');
+	 if(firstOf(project()).State!=='unknown') return {error:'another Policy sample painted the selected first hop'};
+	 evidence.measurements.push({...sample,spec_digest:'demo-current-policy-digest'});
+	 if(firstOf(project()).State!=='available') return {error:'matching evidence did not reach the selected first hop'};
+	 const svg=render(project()),line=lineFor(svg,key),selected=getComputedStyle(line),plain=getComputedStyle(lineFor(svg,topologyPairKey(b,c)));
+	 const hit=line.parentElement.querySelector('.edge-hit'),hitStyle=getComputedStyle(hit);
+	 const selectedStyle={stroke:selected.stroke,dash:selected.strokeDasharray,width:selected.strokeWidth,d:line.getAttribute('d')};
+	 if(svg.querySelectorAll('.edge-stroke').length!==15||selectedStyle.width!=='2px'||plain.strokeWidth!=='1px'||
+	    hitStyle.strokeWidth!=='18px'||hitStyle.strokeDasharray!=='none'||hitStyle.pointerEvents!=='stroke')
+	  return {error:'highlight created a stroke or changed its hit area, or highlighted an estimated relay'};
+	 const base=lineFor(render(project('route=0')),key),style=getComputedStyle(base);
+	 if(style.strokeWidth!=='1px'||style.stroke!==selectedStyle.stroke||style.strokeDasharray!==selectedStyle.dash||base.getAttribute('d')!==selectedStyle.d)
+	  return {error:'turning off the selected first hop changed its observation or geometry'};
+	 if(lineFor(render(project('hy2=0')),key).parentElement.classList.contains('has-route'))
+	  return {error:'a different visible protocol inherited the first-hop highlight'};
+	 return {passed:true};
 	})()`)
-		value, ok := result.(map[string]any)
-		if !ok || value["passed"] != true {
-			t.Fatalf("relay connections or actual directional route are not independently usable at %d px: %#v", width, result)
-		}
-		topologyObservationArrowPixelsChrome(t, debug)
+	if value, ok := result.(map[string]any); !ok || value["passed"] != true {
+		t.Fatalf("single arc, probe state or first-hop scope drifted: %#v", result)
 	}
 }

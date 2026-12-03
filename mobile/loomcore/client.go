@@ -132,17 +132,25 @@ func AndroidEnrollmentState(body []byte) ([]byte, error) {
 	return json.Marshal(value)
 }
 func AndroidDeviceProfile(body []byte) ([]byte, error) {
+	return AndroidDeviceProfileWithRanges(body, "")
+}
+
+func AndroidDeviceProfileWithRanges(body []byte, rangeDirectory string) ([]byte, error) {
 	state, err := decodeState(body)
 	if err != nil {
 		return nil, err
 	}
-	return androidDeviceProfile(state)
+	return androidDeviceProfileWithRanges(state, deviceclient.InternetRangeFiles(rangeDirectory))
 }
 
 // PrepareAndroidDeviceProfile is the operational entry before VPN capture.
 // UI reads use AndroidDeviceProfile and remain pure; only this entry resolves
 // certified website underlay names through the protected Android sockets.
 func PrepareAndroidDeviceProfile(body, interfaceAddresses []byte) ([]byte, error) {
+	return PrepareAndroidDeviceProfileWithRanges(body, interfaceAddresses, "")
+}
+
+func PrepareAndroidDeviceProfileWithRanges(body, interfaceAddresses []byte, rangeDirectory string) ([]byte, error) {
 	state, err := decodeState(body)
 	if err != nil {
 		return nil, err
@@ -160,7 +168,7 @@ func PrepareAndroidDeviceProfile(body, interfaceAddresses []byte) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
-	body, err = androidDeviceProfile(state, website)
+	body, err = androidDeviceProfileWithRanges(state, deviceclient.InternetRangeFiles(rangeDirectory), website)
 	if err != nil {
 		return nil, err
 	}
@@ -177,6 +185,10 @@ func PrepareAndroidDeviceProfile(body, interfaceAddresses []byte) ([]byte, error
 }
 
 func androidDeviceProfile(state deviceclient.State, websites ...clientadapter.WebsiteAccess) ([]byte, error) {
+	return androidDeviceProfileWithRanges(state, "", websites...)
+}
+
+func androidDeviceProfileWithRanges(state deviceclient.State, files deviceclient.InternetRangeFiles, websites ...clientadapter.WebsiteAccess) ([]byte, error) {
 	if state.LKG == nil {
 		return nil, errors.New("device has no accepted LKG")
 	}
@@ -184,7 +196,15 @@ func androidDeviceProfile(state deviceclient.State, websites ...clientadapter.We
 	// A local management secret is not a Service credential and never travels
 	// in DeviceView. It has a separate purpose and is bound to this device key.
 	secret := androidLocalRuntimeSecret(state)
-	routes, raw, err := clientadapter.AccessRuntimeProjection(view, clientmodel.MeasurementPolicies(androidPreference(state)), secret, websites...)
+	routes, err := clientadapter.AccessCandidates(view, clientmodel.MeasurementPolicies(androidPreference(state), view))
+	if err != nil {
+		return nil, err
+	}
+	ranges, err := files.Content(view)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := clientadapter.ManagedRuntimeWithRanges(view, secret, ranges, websites...)
 	if err != nil {
 		return nil, err
 	}
@@ -264,9 +284,31 @@ func androidHostConfig(view control.DeviceView, raw, secret string, websites ...
 	// libbox TCP/UDP sockets. It changes neither the signed ACL nor its grants.
 	route["auto_detect_interface"] = true
 	rules := route["rules"].([]any)
-	// Sniff only supplies absent metadata. Literal IP targets remain IP targets;
-	// TUN DNS restores its own domain requests separately before transport.
-	sniff := map[string]any{"type": "logical", "mode": "and", "rules": []any{map[string]any{"inbound": []string{"tun-in"}}, map[string]any{"domain_regex": []string{".+"}, "invert": true}, map[string]any{"port": []int{53}, "invert": true}}, "action": "sniff"}
+	conditions := []any{
+		map[string]any{"inbound": []string{"tun-in"}},
+		map[string]any{"domain_regex": []string{".+"}, "invert": true},
+		map[string]any{"port": []int{53}, "invert": true},
+	}
+	// A literal TCP target inside an access-side LAN mapping already has its
+	// routing key. Reading the first payload here stalls binary and server-first
+	// protocols. Leave the selector, receiver ACL and underlay guards in charge.
+	capturedScopes := map[string]bool{}
+	for _, rawRule := range rules {
+		rule, _ := rawRule.(map[string]any)
+		outbound, _ := rule["outbound"].(string)
+		capturedScopes[outbound] = true
+	}
+	var lan []string
+	for _, service := range view.Services {
+		if service.LocalNetwork != nil && capturedScopes[service.Scope()] {
+			lan = append(lan, service.LocalNetwork.VirtualPrefix)
+		}
+	}
+	if len(lan) > 0 {
+		sort.Strings(lan)
+		conditions = append(conditions, map[string]any{"network": "tcp", "ip_cidr": lan, "invert": true})
+	}
+	sniff := map[string]any{"type": "logical", "mode": "and", "rules": conditions, "action": "sniff"}
 	route["rules"] = append([]any{sniff}, rules...)
 	body, err := json.Marshal(document)
 	if err != nil {
@@ -285,7 +327,14 @@ func androidHostConfig(view control.DeviceView, raw, secret string, websites ...
 
 // The temporary adapter has no storage and performs no execution. Kotlin owns
 // the one protected identity record and commits the returned value before use.
-type androidIdentity struct{ state deviceclient.State }
+type androidIdentity struct {
+	state      deviceclient.State
+	rangeFiles deviceclient.InternetRangeFiles
+}
+
+func (store *androidIdentity) InternetRangeFiles() deviceclient.InternetRangeFiles {
+	return store.rangeFiles
+}
 
 func (store *androidIdentity) Invite() control.BootstrapInvite {
 	if store.state.Invite == nil {
@@ -313,6 +362,9 @@ func (store *androidIdentity) ClaimRequestID() string           { return store.s
 func (store *androidIdentity) LKG() *control.DeviceViewEnvelope { return store.state.LKG }
 func (store *androidIdentity) SaveLKG(view control.DeviceViewEnvelope) error {
 	next, err := deviceclient.AcceptLKG(store.state, view)
+	if err == nil {
+		_, err = store.rangeFiles.Content(view.View)
+	}
 	if err == nil {
 		store.state = next
 	}
@@ -418,14 +470,6 @@ func androidReport(state deviceclient.State, preferenceBody, resourceBody, obser
 			return control.DeviceReport{}, errors.New("Android report preference differs from its durable identity")
 		}
 	}
-	reportedPreference, err := clientadapter.ReportedPolicyID(state.LKG.View, preference)
-	if err != nil {
-		return control.DeviceReport{}, err
-	}
-	lanChoices, err := clientadapter.ReportedLANPolicyIDs(state.LKG.View, preference)
-	if err != nil {
-		return control.DeviceReport{}, err
-	}
 	var observations []androidObservation
 	var selections []androidSelection
 	var runtime control.RuntimeReadback
@@ -462,18 +506,21 @@ func androidReport(state deviceclient.State, preferenceBody, resourceBody, obser
 	if err != nil || now.UTC().Format(androidReportTimeLayout) != reportedAt {
 		return control.DeviceReport{}, errors.New("Android report time is not canonical")
 	}
-	report := control.DeviceReport{Schema: 3, NetworkID: state.Invite.NetworkID, DeviceID: state.LKG.View.DeviceID, ReportSequence: state.ReportSequence, ViewDigest: state.LKG.ViewDigest, NetworkGeneration: generation, ReportedAt: now.UnixMilli(), PolicyID: reportedPreference, LANPolicyIDs: lanChoices, Selections: []control.ReportSelection{}, Observations: []control.Observation{}, Runtime: runtime, Components: components}
+	report := control.DeviceReport{Schema: 3, NetworkID: state.Invite.NetworkID, DeviceID: state.LKG.View.DeviceID, ReportSequence: state.ReportSequence, ViewDigest: state.LKG.ViewDigest, NetworkGeneration: generation, ReportedAt: now.UnixMilli(), Selections: []control.ReportSelection{}, Observations: []control.Observation{}, Runtime: runtime, Components: components}
+	if err := clientadapter.SetReportedChoices(&report, state.LKG.View, preference); err != nil {
+		return control.DeviceReport{}, err
+	}
 	if len(resourceBody) > 0 {
 		if !runtime.HasCurrentPermissions(state.LKG.ViewDigest) {
 			return control.DeviceReport{}, errors.New("resource samples require confirmed current Android permissions")
 		}
-		values, err := clientadapter.DecodeResourceObservations(resourceBody, *state.LKG, generation, clientmodel.MeasurementPolicies(preference))
+		values, err := clientadapter.DecodeResourceObservations(resourceBody, *state.LKG, generation, clientmodel.MeasurementPolicies(preference, state.LKG.View))
 		if err != nil {
 			return control.DeviceReport{}, err
 		}
 		report.Observations = append(report.Observations, values...)
 	}
-	executionProjection, err := control.ProjectDeviceCandidates(state.LKG.View, clientmodel.MeasurementPolicies(preference))
+	executionProjection, err := control.ProjectDeviceCandidates(state.LKG.View, clientmodel.MeasurementPolicies(preference, state.LKG.View))
 	if err != nil {
 		return control.DeviceReport{}, err
 	}

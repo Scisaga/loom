@@ -34,6 +34,11 @@ func (app *portableGUI) misakaProfileNameFont(selected bool) uintptr {
 	return font
 }
 
+func (app *portableGUI) misakaRenameField(row portableRect) portableRect {
+	s := app.scale
+	return misakaRect(row.left+s(28), row.top+s(8), row.right-row.left-s(36), s(24))
+}
+
 func (app *portableGUI) misakaProfileNameBounds(row portableRect, font uintptr) portableRect {
 	var metrics struct {
 		height, ascent, descent, internalLeading, externalLeading int32
@@ -53,7 +58,9 @@ func (app *portableGUI) misakaProfileNameBounds(row portableRect, font uintptr) 
 	if height <= 0 {
 		height = app.scale(23)
 	}
-	return misakaRect(row.left+app.scale(29), row.top+app.scale(4)+max(int32(0), (app.scale(32)-height)/2), row.right-row.left-app.scale(35), height)
+	field := app.misakaRenameField(row)
+	top := field.top + max(int32(0), (field.bottom-field.top-height)/2)
+	return misakaRect(row.left+app.scale(29), top, row.right-row.left-app.scale(35), height)
 }
 
 func (app *portableGUI) drawMisakaProfileName(dc uintptr, row portableRect, name string, selected bool) {
@@ -62,7 +69,7 @@ func (app *portableGUI) drawMisakaProfileName(dc uintptr, row portableRect, name
 	text, _ := windows.UTF16PtrFromString(name)
 	previousFont, _, _ := procSelectObject.Call(dc, font)
 	previousMode, _, _ := procSetBkMode.Call(dc, portableTransparent)
-	previousColor, _, _ := procSetTextColor.Call(dc, uintptr(misakaColorRef(misakaText)))
+	previousColor, _, _ := procSetTextColor.Call(dc, uintptr(misakaColorRef(app.misakaColors().text)))
 	procDrawText.Call(dc, uintptr(unsafe.Pointer(text)), ^uintptr(0), uintptr(unsafe.Pointer(&bounds)), portableDTSingleLine|portableDTNoPrefix|portableDTEndEllipsis)
 	procSetTextColor.Call(dc, previousColor)
 	procSetBkMode.Call(dc, previousMode)

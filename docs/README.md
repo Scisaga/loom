@@ -21,8 +21,8 @@ WG 与 Hy2 必须可以独立承担传输，禁止为了复用权限代码把 Hy
 |---|---|
 | 管理网络节点 | 同一节点组合承担 access、forward、internet_egress、control；单个与多个 control 使用同一治理规则，见[控制模型](core/control-model.md) |
 | 添加和管理设备 | 按职责通过二维码、SSH 或脚本交付邀请；同事务恢复加入，后续改权与身份替换分开，见[加入模型](core/enrollment-endpoint-model.md) |
-| 授予服务访问 | 互联网 Service 保存预期访问服务的探测网址及“是否仅允许这些目标”开关；Policy 固定所属 Service，设备获授可选策略集合，见[当前业务基线](core/control-model.md#服务与策略的当前业务基线) |
-| 选择访问路径 | 客户端当前选择一条互联网 Policy，同时确定 Service；access 选入口，forward 在相同 Policy 和最终出口约束内继续选路，见[客户端运行模型](clients/client-runtime-model.md) |
+| 授予服务访问 | 互联网 Service 管理显式流量范围，非空范围可配置独立的探测网址。Policy 固定属于一个 Service，设备获授可选策略集合，见[当前业务基线](core/control-model.md#服务与策略的当前业务基线) |
+| 选择访问路径 | 设备可启用多个 Service，各选一条 Policy。新连接按原始域名或 IP 命中范围，或使用该设备唯一启用的空范围兜底，见[客户端运行模型](clients/client-runtime-model.md) |
 | 访问私有名称与局域网 | 精确 `.loom` DNS、固定网关和虚拟 IPv4 前缀；授权设备主动访问 LAN，见[DNS overlay](core/control-model.md#9-dns-overlay)与[共享局域网](core/control-model.md#10-共享局域网映射) |
 | 使用客户端 | Android 多配置与单 VPN；Windows Installed、Portable TUN、Portable Mixed；Linux 显式代理与隔离 access，见[Android](../clients/android/README.md)、[Windows](../clients/windows/README.md)及[Linux](operations/linux-client-install.md) |
 | 观察和维护网络 | 设备、拓扑、服务路径、策略、事件、成员、管理员和证书统一管理，见[Web 投影](clients/web-ui-projection.md)与[管理员访问](operations/admin-access.md) |
@@ -35,19 +35,21 @@ WG 与 Hy2 必须可以独立承担传输，禁止为了复用权限代码把 Hy
 - [统一契约](core/current-contract.md)：每种权威对象的规范编码、严格拒绝边界与修订规则。
 
 节点可组合承担 `access`、`forward`、`internet_egress`、`control` 四项职责；不受管的目标地址不是节点。
-单个或多个 control 使用同一模型：任一有效 control 签发普通事实并以 CRDT 差量同步；control 成员表
-变化由旧成员多数签名。设备通过受限引导与私有认证通道加入、取得配置并报告。
-客户端当前选择一条获授权的互联网 Policy，由它唯一确定所属 Service；LAN 保持独立授权。
-当前 Policy 内的 Direct、一跳及中继由真实观测优选，授权与真实可用性分开。Web 只投影认证状态和运行观测。
+单个或多个 control 使用同一模型。任一有效 control 签发普通事实并以 CRDT 差量同步。
+规范范围键的归属变化由当前成员多数确认，成员表变化由旧成员多数签名并封存范围进度。
+设备通过受限引导与私有认证通道加入、取得配置和范围清单并报告。
+新连接沿匹配 Service 所选 Policy 执行。access 选入口，forward 在同一 Policy 和最终出口约束内继续选路。
+LAN 维持独立授权；授权、已保存选择、实际应用及运行观测分别回读。
 `TransportResource` 可供多个接入会话和自动派生的中继段复用；中继图由有效节点职责与资源确定，
 不要求管理员配置节点对。Service/Policy 限定允许路径，真实网络与业务测量决定当前选择；新 access 不生成专属 WG 接口，
-首跳与中继分别保留稳定身份和真实观测。互联网 Service 的网址用于测量预期业务，限制开关关闭时
-允许普通互联网，开启时才将这些目标投影为访问边界；不另设 Destinations 或 Probe 对象。
+首跳与中继分别保留稳定身份和真实观测。Service 管理的范围可来自固定版预设及显式增删。
+范围留空、多目标、域名后缀、CIDR 和全端口主机规则使用固定出口；单一精确主机及端口还允许 Auto。
 Policy 固定属于一个 Service，保存允许及路径规则，并可被多台节点复用。PolicyIDs 是设备可选集合，
-与客户端当前唯一选择分开；选择 Policy 即选择 Service，不先给实际请求做国内/国外 Service 分类。
+每个已启用的 Service 使用该设备保存的一项获授选择。
 未设置路径限制明确表示“不限”，未分配策略不授予业务权限。
 共享策略在 Policies 管理；只改单节点时编辑它的可选集合，或复制策略后增加到集合；不替客户端决定当前使用的策略。
-探测网址直接保存在 Service，相同测量按来源、规格及网络代复用；不从样本名称或结果制造地域规则或访问权限。
+有明确非空范围的互联网 Service 可直接保存探测网址。相同测量按来源、规格及网络代复用；
+样本名称和测量结果仅用于观测。
 LAN mapping 属于局域网 Service，Services 统一管理，节点详情按网关显示它提供的服务。
 精确 `.loom` DNS 及经 control 签发的局域网映射属于同一 `NetworkIntent`。
 离网管理员通过 SSH 转发访问指定 control 的回环 Web 入口；已接入设备通过网络 DNS 的
@@ -68,7 +70,7 @@ LAN mapping 属于局域网 Service，Services 统一管理，节点详情按网
 - [控制面 Web 投影](clients/web-ui-projection.md)：认证状态到页面与管理操作的映射。
 - [客户端 UI 视觉审查](clients/client-ui-visual-review.md)、[Android 客户端](../clients/android/README.md)和
   [Windows 客户端](../clients/windows/README.md)。
-- [目标原型与实现对照](clients/prototype-review.md)：三端目标原型、业务场景及当前实现差距。
+- [原型与实现对照](clients/prototype-review.md)收录 Web、Android 和 Windows 的界面稿与实现差距。
 
 ## 运维与验收
 

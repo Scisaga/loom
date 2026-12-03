@@ -118,6 +118,9 @@ func targetMatchesService(target string, service Service, records ...DNSRecord) 
 	if !base {
 		return false
 	}
+	if service.HasInternetScope() {
+		return true
+	}
 	for _, matcher := range service.TargetMatchers(records...) {
 		if matcher.MatchesEndpoint(parsed.Hostname(), port) {
 			return true
@@ -224,6 +227,24 @@ func projectDeviceView(projection Projection, deviceID string, releases ...Relea
 	// An unrepresentable concurrent website port conflict removes only the
 	// reserved website projection. The management snapshot exposes the conflict.
 	view.WebEndpoints, _ = WebsiteEndpoints(projection)
+	if projection.InternetRanges != nil {
+		byID := make(map[string]InternetRangeReference, len(*projection.InternetRanges))
+		for _, ref := range *projection.InternetRanges {
+			byID[ref.ServiceID] = ref
+		}
+		refs := []InternetRangeReference{}
+		for _, service := range view.Services {
+			if service.Kind != "internet" {
+				continue
+			}
+			ref, exists := byID[service.ID]
+			if !exists {
+				return DeviceView{}, errors.New("active Internet Service lacks confirmed range metadata")
+			}
+			refs = append(refs, ref)
+		}
+		view.InternetRanges = &refs
+	}
 	return view, nil
 }
 

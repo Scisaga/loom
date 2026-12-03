@@ -12,7 +12,12 @@ import (
 	"loom/internal/clientmodel"
 )
 
-const misakaWMRouteAcknowledged = 0x8005
+const (
+	misakaWMRouteAcknowledged = 0x8005
+	portableCBGetDroppedState = 0x0157
+	portableCBNDropDown       = 7
+	portableCBNCloseUp        = 8
+)
 
 // §7.2：这只是编辑器状态；按钮高亮与实际选路始终来自宿主确认的快照。
 type misakaRouteUI struct {
@@ -45,7 +50,7 @@ func (app *portableGUI) misakaRouteWheel(hwnd, wParam, lParam uintptr) (uintptr,
 		procMisakaGetWindowRect.Call(window, uintptr(unsafe.Pointer(&r)))
 		return x >= r.left && x < r.right && y >= r.top && y < r.bottom
 	}
-	dropped, _, _ := procSendMessage.Call(combo, 0x0157, 0, 0)
+	dropped, _, _ := procSendMessage.Call(combo, portableCBGetDroppedState, 0, 0)
 	if dropped != 0 && list != 0 && inside(list) {
 		if hwnd == combo || hwnd == list {
 			return 0, false
@@ -81,6 +86,9 @@ func (app *portableGUI) paintMisakaRouteControl(hwnd, dc uintptr) {
 	state := uint32(portableODSComboBoxEdit)
 	if enabled, _, _ := procIsWindowEnabled.Call(hwnd); enabled == 0 {
 		state |= portableODSDisabled
+	}
+	if focused, _, _ := procMisakaGetFocus.Call(); focused == hwnd {
+		state |= portableODSFocus
 	}
 	app.drawMisakaRoute(&portableDrawItem{
 		controlID: portableControlRoute,
@@ -153,6 +161,7 @@ func (app *portableGUI) closeMisakaRouteDropDown() {
 	procSendMessage.Call(app.controls.routeCombo, portableCBShowDropDown, 0, 0)
 	app.routeUpdating = updating
 	app.routeFiltering, app.routeFilter = false, ""
+	procInvalidateRect.Call(app.controls.routeCombo, 0, 0)
 }
 
 func (app *portableGUI) cancelMisakaRoutePicker() {
@@ -189,6 +198,10 @@ func (app *portableGUI) misakaRouteFilterKey(message portableMSG) bool {
 
 // §7.2：导航候选不是确认；Esc 必须能撤销当前策略选择编辑而不触发任何偏好写入。
 func (app *portableGUI) misakaRouteNotification(notification uint16) {
+	if notification == portableCBNDropDown || notification == portableCBNCloseUp {
+		procInvalidateRect.Call(app.controls.routeCombo, 0, 0)
+		return
+	}
 	if app.routeUpdating {
 		return
 	}

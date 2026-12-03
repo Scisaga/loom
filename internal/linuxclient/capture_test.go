@@ -50,11 +50,14 @@ func mixedSourceDocument() map[string]any {
 
 func TestMixedCapturePreservesCertifiedRouting(t *testing.T) {
 	source := mixedSourceDocument()
+	source["loom_internet_ranges"] = map[string]any{"demo-service": map[string]any{
+		"schema": 3, "rules": []string{"demo-service.example"},
+	}}
 	source["outbounds"] = append(source["outbounds"].([]any), map[string]any{"type": "dns", "tag": "demo-dns"})
 	source["route"].(map[string]any)["rules"] = append([]any{map[string]any{"port": []int{53}, "outbound": "demo-dns"}},
 		source["route"].(map[string]any)["rules"].([]any)...)
 	body, _ := json.Marshal(source)
-	derived, err := deriveLinuxMixedRuntime(string(body))
+	derived, err := deriveLinuxMixedRuntime(string(body), "demo-node", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +79,7 @@ func TestMixedCapturePreservesCertifiedRouting(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatal("Mixed capture changed certified routing, candidate identity or selector authentication")
 	}
-	repeated, err := deriveLinuxMixedRuntime(string(body))
+	repeated, err := deriveLinuxMixedRuntime(string(body), "demo-node", false)
 	if err != nil || repeated != derived {
 		t.Fatal("Mixed capture projection is not deterministic")
 	}
@@ -114,7 +117,7 @@ func TestMixedCaptureRejectsAdditionalFacilitiesAndImplicitRouting(t *testing.T)
 			source := mixedSourceDocument()
 			change(source)
 			body, _ := json.Marshal(source)
-			if _, err := deriveLinuxMixedRuntime(string(body)); err == nil {
+			if _, err := deriveLinuxMixedRuntime(string(body), "demo-node", false); err == nil {
 				t.Fatal("unsupported Mixed network facility or implicit route was accepted")
 			}
 		})
@@ -127,12 +130,12 @@ func TestMixedCaptureFollowsCertifiedSelectorMembers(t *testing.T) {
 	outbounds[1].(map[string]any)["outbounds"] = []string{"demo-forward"}
 	source["outbounds"] = append(outbounds, map[string]any{"type": "selector", "tag": "demo-forward", "outbounds": []string{"demo-path"}})
 	body, _ := json.Marshal(source)
-	if _, err := deriveLinuxMixedRuntime(string(body)); err != nil {
+	if _, err := deriveLinuxMixedRuntime(string(body), "demo-node", false); err != nil {
 		t.Fatal("composed access/forward selector rejected", err)
 	}
 	source["outbounds"] = append(source["outbounds"].([]any), map[string]any{"type": "selector", "tag": "demo-unused", "outbounds": []string{"demo-unused"}})
 	body, _ = json.Marshal(source)
-	if _, err := deriveLinuxMixedRuntime(string(body)); err == nil {
+	if _, err := deriveLinuxMixedRuntime(string(body), "demo-node", false); err == nil {
 		t.Fatal("an unreachable selector cycle manufactured a traffic source")
 	}
 }
@@ -144,7 +147,7 @@ func TestNativeWGCaptureKeepsBusinessBindingAndUnderlaySeparate(t *testing.T) {
 	business["type"], business["detour"], business["inet6_bind_address"] = "direct", wg["tag"], "fdab::2"
 	source["endpoints"] = []any{wg}
 	body, _ := json.Marshal(source)
-	mixed, err := deriveLinuxMixedRuntime(string(body))
+	mixed, err := deriveLinuxMixedRuntime(string(body), "demo-node", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +168,7 @@ func TestNativeWGCaptureKeepsBusinessBindingAndUnderlaySeparate(t *testing.T) {
 	}
 	wg["system"] = true
 	body, _ = json.Marshal(source)
-	if _, err := deriveLinuxMixedRuntime(string(body)); err == nil {
+	if _, err := deriveLinuxMixedRuntime(string(body), "demo-node", false); err == nil {
 		t.Fatal("Mixed permitted system WG")
 	}
 	if _, err := withTUNUnderlay(string(body)); err == nil {

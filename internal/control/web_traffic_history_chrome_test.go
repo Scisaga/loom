@@ -113,12 +113,11 @@ func TestWebChromeTrafficOriginalCountersUnknownAndRetry(t *testing.T) {
 	if err != nil || verifyCurrentReport(reverseReport, p) != nil {
 		t.Fatal("reverse fixture must be a separately authenticated direction", err)
 	}
-	reports = append(reports, reverseReport)
 	root := t.TempDir()
 	if err := os.Chmod(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	testSetObservationReports(t, root, reports, base64.RawURLEncoding.EncodeToString(key.Public().(ed25519.PublicKey)), base64.RawURLEncoding.EncodeToString(reverseKey.Public().(ed25519.PublicKey)))
+	testSetObservationReports(t, root, []DeviceReport{reports[0], reverseReport}, base64.RawURLEncoding.EncodeToString(key.Public().(ed25519.PublicKey)), base64.RawURLEncoding.EncodeToString(reverseKey.Public().(ed25519.PublicKey)))
 	store, err := testOpenObservationStore(t, root)
 	if err != nil {
 		t.Fatal(err)
@@ -148,12 +147,39 @@ func TestWebChromeTrafficOriginalCountersUnknownAndRetry(t *testing.T) {
 	}))
 	defer httpServer.Close()
 	debug := openCommandChrome(t, httpServer.URL+"/devices/demo-entry")
-	waitChromeEvaluation(t, debug, `document.querySelectorAll('[data-traffic-scope="device:demo-entry"] .wg-traffic-hour').length===48`)
-	if chromeDo(t, debug, `(()=>{const root=document.querySelector('[data-traffic-scope="device:demo-entry"]');return root.querySelectorAll('[data-traffic-metric="rx"][data-traffic-value="0"]').length===1&&root.querySelectorAll('[data-traffic-value="unknown"]').length===46&&root.textContent.includes('1.0 MiB')&&root.title.includes('Observed WG portion')&&root.title.includes('not application usage')})()`) != true {
-		t.Fatal("measured zero, unknown hours, or exact deltas were lost")
+	waitChromeEvaluation(t, debug, `document.querySelector('.device-traffic-empty[data-traffic-scope="device:demo-entry"]')&&!document.querySelector('.device-traffic .wg-traffic-hour')`)
+	if err := store.Put(reports[1], base64.RawURLEncoding.EncodeToString(key.Public().(ed25519.PublicKey))); err != nil {
+		t.Fatal(err)
 	}
+	waitChromeEvaluation(t, debug, `document.querySelectorAll('[data-traffic-scope="device:demo-entry"] .wg-traffic-hour').length===48`)
+	if chromeDo(t, debug, `(()=>{
+	 const chart=document.querySelector('[data-traffic-scope="device:demo-entry"]'),legend=chart.querySelectorAll('.wg-paired-legend small');
+	 const rx=chart.querySelectorAll('[data-traffic-metric="rx"][data-traffic-value="0"]'),tx=chart.querySelector('[data-traffic-metric="tx"][data-traffic-value="1048576"]');
+	 return rx.length===1&&tx&&chart.querySelectorAll('[data-traffic-value="unknown"]').length===46&&chart.textContent.includes('1.0 MiB')
+	  &&chart.title.includes('Observed WG portion')&&chart.title.includes('not application usage')
+	  &&document.querySelector('.device-traffic-coverage')?.textContent==='1 / 24 hours with valid intervals'
+	  &&getComputedStyle(rx[0]).backgroundColor===getComputedStyle(legend[0],'::before').backgroundColor
+	  &&getComputedStyle(tx).backgroundColor===getComputedStyle(legend[1],'::before').backgroundColor;
+	})()`) != true {
+		t.Fatal("measured zero, coverage, exact deltas or traffic colors were lost")
+	}
+	accessConfigurationChromeScreenshot(t, debug, "demo-device-traffic")
 	refused.Store(true)
 	chromeDo(t, debug, `history.pushState({},'','/topology');dispatchEvent(new PopStateEvent('popstate'));true`)
+	waitChromeEvaluation(t, debug, `(()=>{const group=document.querySelector('[data-link-row="`+sharedID+`"]');return !!group?.querySelector('[data-traffic-retry]')&&group.querySelectorAll('[data-transport=wireguard] .link-hour').length===48})()`)
+	alignment := chromeDo(t, debug, `(()=>{
+	 const group=document.querySelector('[data-link-row="`+sharedID+`"]'),rows=[...group.querySelectorAll('.connection-direction[data-transport=wireguard]')],traffic=group.querySelector('[data-shared-peer-traffic]');
+	 const textTop=node=>{const range=document.createRange();range.selectNodeContents(node);return range.getClientRects()[0].top};
+	 const positions=rows.map((row,index)=>{
+	  const firstLines=[row.querySelector('a[data-topology-direction]'),row.querySelector('[data-link-rtt]'),row.querySelector('.badge')];
+	  if(index===0)firstLines.push(traffic.querySelector('.link-total'));
+	  return firstLines.map(textTop);
+	 });
+	 return {positions,passed:rows.length===2&&traffic.rowSpan===2&&rows[0].contains(traffic)&&positions.every(tops=>Math.max(...tops)-Math.min(...tops)<=1)};
+	})()`).(map[string]any)
+	if alignment["passed"] != true {
+		t.Fatalf("direction labels, measurements, status and shared traffic do not align when history fails: %v", alignment["positions"])
+	}
 	chromeDo(t, debug, `history.pushState({},'','/devices/demo-entry');dispatchEvent(new PopStateEvent('popstate'));true`)
 	waitChromeEvaluation(t, debug, `document.querySelector('[data-traffic-scope="device:demo-entry"]').textContent.includes('could not be read')`)
 	refused.Store(false)
@@ -164,26 +190,26 @@ func TestWebChromeTrafficOriginalCountersUnknownAndRetry(t *testing.T) {
 	if chromeDo(t, debug, `document.querySelector('[data-link-row="`+sharedID+`"]').textContent.includes('Shared WG peer')`) != true {
 		t.Fatal("shared Link counters look like exclusive service bytes")
 	}
-	if chromeDo(t, debug, `(()=>{const row=document.querySelector('[data-link-row="`+sharedID+`"]'),ids=JSON.parse(row.dataset.linkIds),matching=[...document.querySelectorAll('[data-connection-row]')].filter(value=>JSON.parse(value.dataset.linkIds).some(id=>id==='`+link.ID+`'||id==='`+reverse.ID+`'));return matching.length===1&&ids.length===2&&ids.includes('`+link.ID+`')&&ids.includes('`+reverse.ID+`')&&row.querySelectorAll('.link-total').length===1&&row.querySelector('.link-total').textContent==='1.0 MiB'&&row.querySelectorAll('[data-shared-peer-traffic]').length===1&&row.querySelectorAll('[data-traffic-scope]').length===1&&row.lastElementChild.textContent.includes('counted once')&&row.querySelector('[data-link-status="`+link.ID+`"]').textContent.includes('unavailable')&&row.querySelector('[data-link-status="`+reverse.ID+`"]').textContent.includes('available')&&document.querySelector('.topology-edge-card thead').textContent.includes('WG SENT')&&!document.querySelector('.topology-edge-card thead').textContent.includes('TRANSFER')})()`) != true {
+	if chromeDo(t, debug, `(()=>{const row=document.querySelector('[data-link-row="`+sharedID+`"]'),ids=JSON.parse(row.dataset.linkIds),matching=[...document.querySelectorAll('[data-connection-row]')].filter(value=>JSON.parse(value.dataset.linkIds).some(id=>id==='`+link.ID+`'||id==='`+reverse.ID+`'));return matching.length===1&&ids.length===4&&ids.includes('`+link.ID+`')&&ids.includes('`+reverse.ID+`')&&row.querySelectorAll('[data-shared-peer-traffic] .link-total').length===1&&row.querySelector('[data-shared-peer-traffic] .link-total').textContent==='1.0 MiB'&&row.querySelectorAll('[data-shared-peer-traffic]').length===1&&row.querySelectorAll('[data-traffic-scope]').length===1&&row.querySelector('[data-shared-peer-traffic]').textContent.includes('counted once')&&row.querySelector('[data-link-status="`+link.ID+`"]').textContent.includes('unavailable')&&row.querySelector('[data-link-status="`+reverse.ID+`"]').textContent.includes('available')&&document.querySelector('.topology-edge-card thead').textContent.includes('WG SENT')&&!document.querySelector('.topology-edge-card thead').textContent.includes('TRANSFER')})()`) != true {
 		t.Fatal("relay candidates, failed WG DNS and shared sent packet totals lost their independent scopes")
 	}
-	chromeDo(t, debug, `document.querySelector('[data-topology-link="`+sharedID+`"]').dispatchEvent(new PointerEvent('pointerover',{bubbles:true}));true`)
+	chromeDo(t, debug, `document.querySelector('[data-topology-pair] .edge-hit').dispatchEvent(new PointerEvent('pointerover',{bubbles:true}));true`)
 	waitChromeEvaluation(t, debug, `document.querySelector('.topology-traffic-card').dataset.selectedLink==='`+sharedID+`'`)
 	if chromeDo(t, debug, `!new URLSearchParams(location.search).has('link')`) != true {
 		t.Fatal("hover preview changed the pinned selection")
 	}
-	chromeDo(t, debug, `document.querySelector('#topology').dispatchEvent(new PointerEvent('pointerleave'));true`)
+	chromeDo(t, debug, `document.querySelector('[data-topology-pair] .edge-hit').dispatchEvent(new PointerEvent('pointerout',{bubbles:true,relatedTarget:document.querySelector('#topology .globe-scene')}));true`)
 	waitChromeEvaluation(t, debug, `document.querySelector('.topology-traffic-card').dataset.selectedLink===''`)
-	chromeDo(t, debug, `document.querySelector('[data-topology-link="`+sharedID+`"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));document.querySelector('button[data-topology-direction="`+link.ID+`"]').click();true`)
+	chromeDo(t, debug, `document.querySelector('[data-topology-pair]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));document.querySelector('button[data-topology-direction="`+link.ID+`"]').click();true`)
 	waitChromeEvaluation(t, debug, `document.querySelector('[data-selected-link="`+sharedID+`"].topology-traffic-card .wg-endpoint-hours')?.querySelectorAll('[data-traffic-endpoint]').length===48`)
 	if chromeDo(t, debug, `(()=>{const card=document.querySelector('.topology-traffic-card'),forward=document.querySelector('[data-link-direction="`+link.ID+`"]'),reverse=document.querySelector('[data-link-direction="`+reverse.ID+`"]');return forward.querySelector('[data-link-probe-scope]').textContent.includes('WG DNS probe failed')&&reverse.querySelector('[data-link-probe-scope]').textContent.includes('WG DNS round trip succeeded')&&forward.querySelector('[data-link-rtt]').textContent==='Unknown'&&reverse.querySelector('[data-link-rtt]').textContent==='57 ms'&&forward.querySelectorAll('.link-hour').length===24&&reverse.querySelectorAll('.link-hour').length===24&&card.querySelector('h2').textContent==='WG sent packets'&&card.textContent.includes('handshakes, keepalives')&&card.textContent.includes('count this peer pair once')&&card.textContent.includes('Sent bytes do not confirm delivery')})()`) != true {
 		t.Fatal("a failed WG DNS result was explained as delivered business traffic or an invented failure stage")
 	}
-	if chromeDo(t, debug, `(()=>{const card=document.querySelector('.topology-traffic-card');return new URLSearchParams(location.search).get('link')==='`+link.ID+`'&&card.querySelectorAll('[data-traffic-endpoint="demo-exit"][data-traffic-value="unknown"]').length===24&&card.querySelectorAll('[data-traffic-endpoint="demo-entry"][data-traffic-value="1048576"]').length===1&&card.querySelector('.metric').textContent==='1.0 MiB'&&document.querySelector('.topology-metrics').textContent.includes('57 ms')})()`) != true {
+	if chromeDo(t, debug, `(()=>{const card=document.querySelector('.topology-traffic-card');return new URLSearchParams(location.search).get('link')==='`+link.ID+`'&&card.querySelectorAll('[data-traffic-endpoint="demo-exit"][data-traffic-value="unknown"]').length===24&&card.querySelectorAll('[data-traffic-endpoint="demo-entry"][data-traffic-value="1048576"]').length===1&&card.querySelector('.metric').textContent==='1.0 MiB'&&document.querySelector('[data-link-measurements="`+reverse.ID+`"] [data-link-rtt]')?.textContent==='WG DNS RTT: 57 ms'})()`) != true {
 		t.Fatal("selected Link mixed endpoint scopes or lost exact shared rate")
 	}
-	if chromeDo(t, debug, `(()=>{const edge=document.querySelector('#topology .topology-edge'),line=edge.querySelector('.edge-stroke');return !edge.querySelector('circle')&&line.dataset.observationPattern==='dashed'&&line.dataset.observationFrom==='demo-exit'&&line.dataset.observationTo==='demo-entry'&&line.hasAttribute('marker-start')&&!line.hasAttribute('marker-end')})()`) != true {
-		t.Fatal("confirmed directional WG DNS results lost their line pattern or point toward the failed direction")
+	if chromeDo(t, debug, `(()=>{const edge=document.querySelector('#topology .topology-edge'),line=edge.querySelector('.edge-stroke');return !edge.querySelector('circle')&&line.dataset.observationPattern==='short-dashed'&&line.dataset.observationColor==='amber'})()`) != true {
+		t.Fatal("one confirmed direction and a failed WG probe did not produce an amber short-dashed line")
 	}
 	topologyDemoScreenshotChrome(t, debug)
 	if chromeDo(t, debug, `(()=>{window.demoSharedScope=document.querySelector('.topology-traffic-card [data-traffic-scope]').dataset.trafficScope;document.querySelector('button[data-topology-direction="`+reverse.ID+`"]').click();return document.querySelector('.topology-traffic-card [data-traffic-scope]').dataset.trafficScope===demoSharedScope&&document.querySelector('.topology-traffic-card .metric').textContent==='1.0 MiB'&&new URLSearchParams(location.search).get('link')==='`+reverse.ID+`'})()`) != true {
@@ -192,7 +218,7 @@ func TestWebChromeTrafficOriginalCountersUnknownAndRetry(t *testing.T) {
 	if chromeDo(t, debug, `!document.querySelector('[data-selected-link="`+sharedID+`"] [data-traffic-retry],[data-link-row="`+sharedID+`"] [data-traffic-retry],[data-link-history-retry="`+link.ID+`"],[data-link-history-retry="`+reverse.ID+`"]')`) != true {
 		t.Fatal("successful topology history retained manual refresh controls")
 	}
-	if nonWGRequests.Load() != 0 || chromeDo(t, debug, `(()=>{const rows=[...document.querySelectorAll('[data-connection-row]')].filter(row=>!JSON.parse(row.dataset.linkIds).includes('`+link.ID+`')&&!JSON.parse(row.dataset.linkIds).includes('`+reverse.ID+`'));return rows.length>0&&rows.every(row=>row.querySelector('.link-total').textContent==='—'&&row.textContent.includes('WG counters not applicable')&&!row.querySelector('[data-traffic-scope],[data-traffic-retry]'))})()`) != true {
+	if nonWGRequests.Load() != 0 || chromeDo(t, debug, `(()=>{const rows=[...document.querySelectorAll('[data-connection-row] [data-transport=hysteria2]')];return rows.length===2&&rows[0].querySelector('.link-total')?.textContent==='—'&&rows.every(row=>!row.querySelector('[data-traffic-scope],[data-traffic-retry]'))})()`) != true {
 		t.Fatal("a non-WG direction requested WG history or displayed invented zero/retry")
 	}
 	if chromeDo(t, debug, `(async()=>{const {trafficHistoryRequest,trafficSummary,trafficRates}=await import('/assets/traffic-history.js'),p=await(await fetch('/api/control/ui/snapshot')).json(),scope='link:`+link.ID+`',request=trafficHistoryRequest(p,scope),data=await(await fetch(request.url)).json(),entry={key:request.key,version:request.version,data},initial=trafficSummary(p,scope,entry),device=p.devices.find(d=>d.id==='demo-entry');device.last_report_at=new Date(Date.parse(device.last_report_at)+1).toISOString();const pending=trafficSummary(p,scope,entry);p.links.find(l=>l.id==='`+link.ID+`').spec_digest='sha256:'+ 'f'.repeat(64);return trafficRates(initial,Date.now()).some(v=>v.text.includes('0.139 Mbps'))&&pending.known&&trafficRates(pending,Date.now()).every(v=>v.text.includes('Unknown'))&&trafficSummary(p,scope,entry).data===null})()`) != true {
@@ -227,7 +253,7 @@ func TestWebChromeTrafficOriginalCountersUnknownAndRetry(t *testing.T) {
 	}
 	chromeDo(t, debug, `window.demoRealNow=Date.now;Date.now=()=>window.demoRealNow()+181000;document.querySelector('button[data-topology-direction="`+reverse.ID+`"]').click();true`)
 	waitChromeEvaluation(t, debug, `document.querySelector('[data-link-row="`+sharedID+`"] [data-traffic-rate="demo-entry"]')?.textContent.includes('Unknown')&&[...document.querySelectorAll('.topology-direction [data-link-rtt]')].every(value=>value.textContent==='Unknown')`)
-	if chromeDo(t, debug, `(()=>{const line=document.querySelector('#topology .edge-stroke');return line.dataset.observationPattern==='unknown'&&!line.hasAttribute('marker-start')&&!line.hasAttribute('marker-end')})()`) != true {
+	if chromeDo(t, debug, `(()=>{const line=document.querySelector('#topology .edge-stroke');return line.dataset.observationPattern==='long-dashed'&&line.dataset.observationColor==='gray'})()`) != true {
 		t.Fatal("expired directions were represented as confirmed success, failure or a one-way observation")
 	}
 	if chromeDo(t, debug, `document.querySelector('[data-link-row="`+sharedID+`"] [data-traffic-value="1048576"]')!==null`) != true {

@@ -1,9 +1,7 @@
 package control
 
 import (
-	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"reflect"
 	"sort"
@@ -52,9 +50,8 @@ func (value WireGuardCounters) Validate() error {
 	return nil
 }
 
-// WireGuardCounterBindings takes only public peer fields from the certified
-// renderer's existing projection. It neither exports nor derives private keys.
-// Empty means the View has no WG endpoint. Counts are deliberately absent.
+// WireGuardCounterBindings shares the native endpoint's peer projection.
+// Reading counters and verifying their scope need only the certified View.
 func WireGuardCounterBindings(view DeviceView) (string, []WireGuardPeerCounter, error) {
 	hasWG := false
 	for _, resource := range view.Resources {
@@ -63,81 +60,56 @@ func WireGuardCounterBindings(view DeviceView) (string, []WireGuardPeerCounter, 
 	if !hasWG {
 		return "", nil, nil
 	}
-	execution, err := ProjectDeviceExecution(view, nil)
+	execution, err := ProjectDeviceCandidates(view, nil)
 	if err != nil {
 		return "", nil, err
 	}
-	if execution.RuntimeProfile == nil {
+	_, receiving, err := ownedWireGuard(view.Resources, view.DeviceID)
+	if err != nil {
+		return "", nil, err
+	}
+	senders := wireGuardSendResources(execution)
+	if len(senders) == 0 && !receiving {
 		return "", nil, nil
 	}
-	var config struct {
-		Endpoints []struct {
-			Type  string `json:"type"`
-			Tag   string `json:"tag"`
-			Peers []struct {
-				PublicKey string `json:"public_key"`
-			} `json:"peers"`
-		} `json:"endpoints"`
+	_, keys, err := sharedWireGuardEndpoint(execution, nil, senders)
+	if err != nil {
+		return "", nil, err
 	}
-	if json.Unmarshal([]byte(execution.RuntimeProfile.Config), &config) != nil {
-		return "", nil, errors.New("WG runtime projection is invalid")
+	peers := make([]WireGuardPeerCounter, len(keys))
+	byKey := make(map[string]int, len(keys))
+	for i, key := range keys {
+		peers[i] = WireGuardPeerCounter{PublicKey: key, Links: []WireGuardCounterLink{}}
+		byKey[key] = i
 	}
-	tag := ""
-	peers := []WireGuardPeerCounter{}
-	for _, endpoint := range config.Endpoints {
-		if endpoint.Type != "wireguard" {
-			continue
-		}
-		if tag != "" {
-			return "", nil, errors.New("WG counter scope requires one shared endpoint")
-		}
-		tag = endpoint.Tag
-		for _, peer := range endpoint.Peers {
-			key, err := base64.StdEncoding.DecodeString(peer.PublicKey)
-			if err != nil || len(key) != 32 {
-				return "", nil, errors.New("WG projected peer key is invalid")
-			}
-			peers = append(peers, WireGuardPeerCounter{PublicKey: base64.RawURLEncoding.EncodeToString(key), Links: []WireGuardCounterLink{}})
-		}
-	}
-	resources := map[string]TransportResource{}
+	resources := make(map[string]TransportResource, len(view.Resources))
 	for _, resource := range view.Resources {
 		resources[resource.ID] = resource
 	}
+	nodes := viewNodes(view)
 	for _, link := range execution.Links {
 		if link.FromNodeID != view.DeviceID && link.ToNodeID != view.DeviceID {
 			continue
 		}
-		if resources[link.ResourceID].Kind != "wireguard" {
+		resource := resources[link.ResourceID]
+		if resource.Kind != "wireguard" {
 			continue
 		}
 		remoteID := link.ToNodeID
 		if link.ToNodeID == view.DeviceID {
 			remoteID = link.FromNodeID
 		}
-		remote := viewNodes(view)[remoteID]
-
-		spec, err := LinkSpecDigest(view, link.ID)
+		peer, found := byKey[nodes[remoteID].WireGuardPublicKey]
+		if !found {
+			return "", nil, errors.New("WG Link peer is absent from the shared endpoint")
+		}
+		spec, err := directedLinkSpec(view.NetworkID, link, nodes[link.FromNodeID], resource)
 		if err != nil {
 			return "", nil, err
 		}
-		found := false
-		for i := range peers {
-			if peers[i].PublicKey == remote.WireGuardPublicKey {
-				peers[i].Links = append(peers[i].Links, WireGuardCounterLink{LinkID: link.ID, SpecDigest: spec})
-				found = true
-				break
-			}
-		}
-		if !found {
-			return "", nil, errors.New("WG Link peer is absent from the applied projection")
-		}
+		peers[peer].Links = append(peers[peer].Links, WireGuardCounterLink{LinkID: link.ID, SpecDigest: spec})
 	}
-	sort.Slice(peers, func(i, j int) bool { return peers[i].PublicKey < peers[j].PublicKey })
-	for i := range peers {
-		sort.Slice(peers[i].Links, func(a, b int) bool { return peers[i].Links[a].LinkID < peers[i].Links[b].LinkID })
-	}
-	return tag, peers, nil
+	return WireGuardEndpointTag, peers, nil
 }
 func verifyWireGuardCounters(value *WireGuardCounters, view DeviceView) error {
 	if value == nil {

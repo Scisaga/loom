@@ -6,9 +6,10 @@
   --globe-muted:light-dark(#6c8075,#a6baad);--globe-line:light-dark(#d7e2da,#314b3c);
   --globe-green:light-dark(#287e57,#8bc6a2);--globe-error:light-dark(#b05f50,#e49b8d);
   --globe-gray:light-dark(#8e9b93,#b7c4ba);--globe-land:light-dark(#4d9270,#79ad8c);
+  --globe-amber:light-dark(#a66a14,#ecb16d);
   --globe-sphere:light-dark(#e4ede7,#20392b);--globe-label:light-dark(#f9fbfa,#233a2b);
   position:relative;width:100%;height:620px;min-width:0;overflow:hidden;cursor:grab;
-  touch-action:pan-y pinch-zoom;background:var(--globe-bg);color:var(--globe-ink);
+  touch-action:pan-y pinch-zoom;user-select:none;-webkit-user-select:none;background:var(--globe-bg);color:var(--globe-ink);
   font:14px/1.5 "IBM Plex Sans",system-ui,sans-serif;
   background-image:linear-gradient(to right,color-mix(in srgb,var(--globe-line) 25%,transparent) 1px,transparent 1px),linear-gradient(to bottom,color-mix(in srgb,var(--globe-line) 25%,transparent) 1px,transparent 1px);
   background-size:64px 64px;background-position:center;
@@ -38,11 +39,17 @@
 .globe-dot.running {background:var(--globe-green)}
 .globe-dot.error {background:var(--globe-error);border-radius:1px}
 .globe-dot.stopped {background:transparent;border:1px solid var(--globe-gray)}
-.globe-link-key,.globe-route-key {width:18px;height:1px;flex:0 0 18px;background:var(--globe-land);opacity:.6}
-.globe-route-key {background:var(--route);height:2px;opacity:1}
+.globe-line-key {flex:none;fill:none}
+.globe-scene [data-observation-color=green] {stroke:var(--globe-green)}
+.globe-scene [data-observation-color=amber] {stroke:var(--globe-amber)}
+.globe-scene [data-observation-color=red] {stroke:var(--globe-error)}
+.globe-scene [data-observation-color=gray] {stroke:var(--globe-gray)}
+.globe-scene [data-observation-pattern=short-dashed] {stroke-dasharray:6 4}
+.globe-scene [data-observation-pattern=long-dashed] {stroke-dasharray:12 6}
+.globe-scene [data-observation-pattern=dotted] {stroke-dasharray:1 5;stroke-linecap:round}
 .globe-view-title {color:var(--globe-ink)}
 .globe-sr {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-.globe-scene .topology-earth .topology-node {pointer-events:all}
+.globe-scene .topology-earth .topology-node {pointer-events:none}
 .globe-scene .topology-earth .node-hit {r:18px;pointer-events:all}
 .globe-scene .topology-earth .topology-label {pointer-events:none}
 .globe-scene .topology-earth .node-label {font:11px/1.4 var(--font-mono);font-weight:400;fill:var(--globe-ink);stroke:none;paint-order:normal}
@@ -54,23 +61,21 @@
 .globe-scene .topology-earth .node.stopped {fill:var(--globe-bg);stroke:var(--globe-gray)}
 .globe-scene .topology-earth .node-focus {stroke:var(--globe-green);stroke-width:1}
 .globe-scene .topology-earth .topology-node[data-depth=back] > circle {opacity:.45}
-.globe-scene .topology-earth .edge-stroke {stroke:var(--globe-land);stroke-width:.8;opacity:.3}
-.globe-scene .topology-earth .edge-stroke.observation-unknown {opacity:.16}
-.globe-scene .topology-earth .edge-hit {stroke-width:18;pointer-events:stroke}
-.globe-scene .topology-earth .topology-edge[data-depth=back] .edge-stroke {opacity:.1}
-.globe-scene .topology-earth .topology-edge.is-inspected .edge-stroke {stroke:var(--globe-green);stroke-width:1.25;opacity:.8}
+.globe-scene .topology-earth .edge-stroke {stroke-width:1;opacity:.62;pointer-events:none}
+.globe-scene .topology-earth .edge-hit {stroke:transparent;stroke-width:18;pointer-events:stroke}
+.globe-scene .topology-earth .topology-edge[data-depth=back] .edge-stroke {opacity:.3}
+.globe-scene .topology-earth .topology-edge:is(.is-inspected,:focus-visible) .edge-stroke {opacity:1}
+.globe-scene .topology-earth .topology-edge.has-route .edge-stroke {stroke-width:2}
 .globe-scene .topology-earth .topology-edge.is-muted {opacity:.22}
-.globe-scene .topology-earth .route {stroke:var(--route);stroke-width:1.7;opacity:.8}
 .globe-scene .topology-earth .node.selected {stroke:var(--route);stroke-width:1.6}
 .globe-scene .topology-earth .route-ring {stroke-width:1;opacity:.35}
-.globe-scene .topology-earth marker {color:var(--route)}
-.globe-scene .topology-earth marker.observation-arrow {color:var(--globe-land)}
 .globe-scene .topology-earth .globe-empty {font-size:12px;fill:var(--globe-muted)}
 .globe-scene .topology-earth .topology-node[data-colocated=true] > .node {opacity:0}
 .globe-scene .topology-earth .globe-colocation {pointer-events:all;cursor:pointer}
 .globe-scene .topology-earth .globe-colocation circle {fill:var(--globe-label);stroke:var(--globe-gray);stroke-width:1}
 .globe-scene .topology-earth .globe-colocation .cluster-hit {fill:transparent;stroke:none;r:18px}
 .globe-scene .topology-earth .globe-colocation text {font:11px system-ui,sans-serif;fill:var(--globe-ink);stroke:none;pointer-events:none}
+.globe-scene.is-dragging .topology-earth * {pointer-events:none!important;transition:none}
 @container(max-width:600px) {
   .globe-scene {height:540px}
   .globe-corner {max-width:calc(44% - 22px)}

@@ -21,6 +21,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 type reportTransferCapture struct {
@@ -569,6 +571,31 @@ func TestReportMemberDeltaFillsOldHolesAndForksThroughPrivateTLS(t *testing.T) {
 	}
 	if !bytes.Equal(readHistory(0), readHistory(1)) {
 		t.Fatal("bounded sparse retries did not converge to the exact originals")
+	}
+	// A capacity boundary is advertised through the same private member TLS.
+	// Neither direction may refill discarded originals, and the peer's boundary
+	// cannot delete this member's independently retained history.
+	if err := peers[0].server.Runtime.Reports.withDatabase(context.Background(), true, func(tx *bolt.Tx) error {
+		removed, err := pruneReportLeaves(context.Background(), tx, 1)
+		if err == nil && removed == 0 {
+			return errors.New("fixture did not prune history")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	counts := []int{testReportCount(t, peers[0].server.Runtime.Reports), testReportCount(t, peers[1].server.Runtime.Reports)}
+	peers[0].close()
+	peers[0] = start(0)
+	for attempt := 0; attempt < 2; attempt++ {
+		for i := range peers {
+			if err := syncPeer(i, 1-i); err != nil {
+				t.Fatal("retained histories failed member reconciliation", err)
+			}
+			if testReportCount(t, peers[i].server.Runtime.Reports) != counts[i] {
+				t.Fatal("member pruning refilled local history or deleted a peer's history")
+			}
+		}
 	}
 
 }

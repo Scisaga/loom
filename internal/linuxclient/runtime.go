@@ -27,6 +27,7 @@ import (
 	"loom/internal/clientruntime"
 	"loom/internal/control"
 	"loom/internal/deviceclient"
+	"loom/protocol"
 )
 
 var errCertifiedViewChanged = errors.New("a newly accepted device view is available")
@@ -101,7 +102,7 @@ func activateServices(ctx context.Context, options Options, view control.DeviceV
 	return activateServicesWithLinkSamples(ctx, options, view, selector, routes, state, nil, nil, false)
 }
 func activateServicesWithLinkSamples(ctx context.Context, options Options, view control.DeviceView, selector Selector, routes []clientmodel.RouteCandidate, state LocalState, local []control.Observation, remote []control.DeviceLinkObservation, _ bool, onlyScopes ...string) (Activation, error) {
-	graphs, err := clientadapter.PolicyGraphs(view, clientmodel.MeasurementPolicies(state.Preference))
+	graphs, err := clientadapter.PolicyGraphs(view, clientmodel.MeasurementPolicies(state.Preference, view))
 	if err != nil {
 		return Activation{}, err
 	}
@@ -132,10 +133,13 @@ func runtimeView(store *deviceclient.Store) (*control.DeviceViewEnvelope, error)
 	return accessView(store.LKG())
 }
 func accessRuntimeConfigForCapture(view control.DeviceView, secret string, endpointExclusions []string, capture string, websites ...clientadapter.WebsiteAccess) (string, error) {
+	return accessRuntimeForCapture(view, secret, endpointExclusions, capture, nil, websites...)
+}
+func accessRuntimeForCapture(view control.DeviceView, secret string, endpointExclusions []string, capture string, ranges map[string]protocol.InternetRangeManifest, websites ...clientadapter.WebsiteAccess) (string, error) {
 	if err := validateCapture(capture); err != nil {
 		return "", err
 	}
-	config, err := clientadapter.ManagedRuntimeConfig(view, secret, websites...)
+	config, err := clientadapter.ManagedRuntimeWithRanges(view, secret, ranges, websites...)
 	if err != nil {
 		return "", err
 	}
@@ -144,7 +148,7 @@ func accessRuntimeConfigForCapture(view control.DeviceView, secret string, endpo
 		return "", err
 	}
 	if capture == "mixed" {
-		return deriveLinuxMixedRuntime(config)
+		return deriveLinuxMixedRuntime(config, view.DeviceID, slices.Contains(view.Responsibilities, "forward"))
 	}
 	// Resource DNS and transport sockets use the pinned underlay namespace.
 	// Keep their certified names: a TUN route exclusion cannot provide underlay
@@ -184,18 +188,18 @@ func nodeRuntimeConfig(view control.DeviceView, secret string, exclusions []stri
 	if capture == "tun" && len(executions) != 0 {
 		return "", errors.New("server listeners require the separate host projection")
 	}
-	return projectNodeRuntime(view, secret, exclusions, capture, executions, slices.Contains(view.Responsibilities, "access"), websites...)
+	return projectNodeRuntime(view, secret, exclusions, capture, executions, slices.Contains(view.Responsibilities, "access"), nil, websites...)
 }
-func projectNodeRuntime(view control.DeviceView, secret string, exclusions []string, capture string, executions []resourceExecution, access bool, websites ...clientadapter.WebsiteAccess) (string, error) {
+func projectNodeRuntime(view control.DeviceView, secret string, exclusions []string, capture string, executions []resourceExecution, access bool, ranges map[string]protocol.InternetRangeManifest, websites ...clientadapter.WebsiteAccess) (string, error) {
 	if err := clientadapter.ValidateOverlayUnderlay(view); err != nil {
 		return "", err
 	}
 	config := `{"inbounds":[],"outbounds":[{"tag":"reject","type":"block"}],"route":{"final":"reject","rules":[]}}`
 	var err error
 	if access {
-		config, err = accessRuntimeConfigForCapture(view, secret, exclusions, capture, websites...)
+		config, err = accessRuntimeForCapture(view, secret, exclusions, capture, ranges, websites...)
 	} else if control.HasRuntime(view) {
-		config, err = clientadapter.RuntimeSource(view, secret, false)
+		config, err = clientadapter.RuntimeSource(view, secret, false, ranges)
 		if err == nil {
 			config, err = clientadapter.WithManagedDNS(config, view.DNSServers, false)
 		}
@@ -258,7 +262,11 @@ func PreflightResources(state, executable, capture, inputPath, keyPath string) e
 	if err != nil {
 		return err
 	}
-	config, serverConfig, err := preflightProjectedConfigs(view.View, secret, capture, executions, website, keyPath)
+	ranges, err := store.InternetRangeFiles().Content(view.View)
+	if err != nil {
+		return err
+	}
+	config, serverConfig, err := preflightProjectedConfigs(view.View, secret, capture, executions, website, keyPath, ranges)
 	if err != nil {
 		return err
 	}
@@ -272,8 +280,12 @@ func PreflightResources(state, executable, capture, inputPath, keyPath string) e
 
 // Preflight keeps sender descriptions and certified DNS inputs intact. Only
 // the bounded native resource worker resolves requested transport peers.
-func preflightProjectedConfigs(view control.DeviceView, secret, capture string, executions []resourceExecution, website clientadapter.WebsiteAccess, keyPath string) (string, string, error) {
-	config, serverConfig, err := generationConfigs(view, secret, nil, capture, executions, website)
+func preflightProjectedConfigs(view control.DeviceView, secret, capture string, executions []resourceExecution, website clientadapter.WebsiteAccess, keyPath string, content ...map[string]protocol.InternetRangeManifest) (string, string, error) {
+	var ranges map[string]protocol.InternetRangeManifest
+	if len(content) != 0 {
+		ranges = content[0]
+	}
+	config, serverConfig, err := generationConfigsWithRanges(view, secret, nil, capture, executions, ranges, website)
 	if err != nil {
 		return "", "", err
 	}
@@ -290,6 +302,10 @@ func preflightProjectedConfigs(view control.DeviceView, secret, capture string, 
 }
 
 func generationConfigs(view control.DeviceView, secret string, exclusions []string, capture string, executions []resourceExecution, websites ...clientadapter.WebsiteAccess) (string, string, error) {
+	return generationConfigsWithRanges(view, secret, exclusions, capture, executions, nil, websites...)
+}
+
+func generationConfigsWithRanges(view control.DeviceView, secret string, exclusions []string, capture string, executions []resourceExecution, ranges map[string]protocol.InternetRangeManifest, websites ...clientadapter.WebsiteAccess) (string, string, error) {
 	if len(websites) > 1 {
 		return "", "", errors.New("generation requires one website execution input")
 	}
@@ -312,10 +328,10 @@ func generationConfigs(view control.DeviceView, secret string, exclusions []stri
 		capture = "mixed" // No access role means no capture process at all.
 	}
 	if capture != "tun" {
-		config, err := nodeRuntimeConfig(view, secret, exclusions, capture, executions, websites...)
+		config, err := projectNodeRuntime(view, secret, exclusions, capture, executions, slices.Contains(view.Responsibilities, "access"), ranges, websites...)
 		return config, "", err
 	}
-	config, err := nodeRuntimeConfig(view, secret, exclusions, capture, nil, websites...)
+	config, err := projectNodeRuntime(view, secret, exclusions, capture, nil, true, ranges, websites...)
 	if err != nil {
 		return "", "", err
 	}
@@ -325,7 +341,7 @@ func generationConfigs(view control.DeviceView, secret string, exclusions []stri
 		ownsResources = ownsResources || resource.OwnerNodeID == view.DeviceID
 	}
 	if ownsResources {
-		server, err = projectNodeRuntime(view, secret, nil, "mixed", executions, false)
+		server, err = projectNodeRuntime(view, secret, nil, "mixed", executions, false, ranges)
 		if err != nil {
 			return "", "", err
 		}
@@ -379,6 +395,16 @@ func refreshCertifiedView(ctx context.Context, store *deviceclient.Store, log io
 		return !sameView(), true, nil
 	}
 	if err != nil {
+		if errors.Is(err, deviceclient.ErrInternetRangeContentUnavailable) {
+			recorded, persistErr := store.SaveRangeAuthority(envelope)
+			if persistErr != nil {
+				return false, false, errors.Join(errCertifiedPersistence, persistErr)
+			}
+			if recorded {
+				fmt.Fprintln(log, "authenticated permission change accepted; waiting for complete range content")
+				return true, false, nil
+			}
+		}
 		if ctx.Err() == nil {
 			fmt.Fprintln(log, "private configuration refresh unavailable; retaining the accepted view")
 		}
@@ -388,10 +414,11 @@ func refreshCertifiedView(ctx context.Context, store *deviceclient.Store, log io
 	return changed, true, err
 }
 func selectionReport(ctx context.Context, lkg control.DeviceViewEnvelope, activation Activation, at time.Time, components []control.ComponentReadback, readback control.RuntimeReadback, links []control.Observation, counters *control.WireGuardCounters) (control.DeviceReport, error) {
-	preference, err := clientadapter.ReportedPolicyID(lkg.View, activation.State.Preference)
-	if err != nil {
+	var report control.DeviceReport
+	if err := clientadapter.SetReportedChoices(&report, lkg.View, activation.State.Preference); err != nil {
 		return control.DeviceReport{}, err
 	}
+	var err error
 	selections := []control.ReportSelection{}
 	complete := readback.State == "running" && readback.AppliedViewDigest == lkg.ViewDigest
 	if complete {
@@ -407,7 +434,7 @@ func selectionReport(ctx context.Context, lkg control.DeviceViewEnvelope, activa
 	}
 	// Only an actual authenticated target sample becomes a wire observation.
 	// Targetless old caches and custom diagnostics grant no business health.
-	execution, err := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(activation.State.Preference))
+	execution, err := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(activation.State.Preference, lkg.View))
 	if err != nil {
 		return control.DeviceReport{}, err
 	}
@@ -441,12 +468,11 @@ func selectionReport(ctx context.Context, lkg control.DeviceViewEnvelope, activa
 	if err != nil {
 		return control.DeviceReport{}, err
 	}
-	localNetworks, _ := collectLocalNetworks(ctx, lkg.View)
-	lanChoices, err := clientadapter.ReportedLANPolicyIDs(lkg.View, activation.State.Preference)
-	if err != nil {
-		return control.DeviceReport{}, err
-	}
-	return control.DeviceReport{LANPolicyIDs: lanChoices, ReportedAt: at.UnixMilli(), ViewDigest: lkg.ViewDigest, NetworkGeneration: activation.State.NetworkGeneration, PolicyID: preference, LocalNetworks: localNetworks, WireGuardCounters: counters, Selections: selections, Observations: observations, Components: components, Runtime: readback}, nil
+	report.LocalNetworks, _ = collectLocalNetworks(ctx, lkg.View)
+	report.ReportedAt, report.ViewDigest, report.NetworkGeneration = at.UnixMilli(), lkg.ViewDigest, activation.State.NetworkGeneration
+	report.WireGuardCounters, report.Selections, report.Observations = counters, selections, observations
+	report.Components, report.Runtime = components, readback
+	return report, nil
 }
 func runtimeStatus(lkg *control.DeviceViewEnvelope, activation Activation, reported bool, readback control.RuntimeReadback) Status {
 	value := Status{Schema: 3, DeviceID: lkg.View.DeviceID, ViewDigest: lkg.ViewDigest, FactFrontier: lkg.FactFrontier, Preference: activation.State.Preference, NetworkGeneration: activation.State.NetworkGeneration, Selections: activation.Selections, Observations: activation.State.Observations, Runtime: readback.State, Reported: reported}
@@ -516,7 +542,7 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 	}
 	var routes []clientmodel.RouteCandidate
 	if hasAccess {
-		routes, _, err = clientadapter.AccessProjection(lkg.View, clientmodel.MeasurementPolicies(store.Preference()))
+		routes, err = clientadapter.AccessCandidates(lkg.View, clientmodel.MeasurementPolicies(store.Preference(), lkg.View))
 		if err != nil {
 			return err
 		}
@@ -557,7 +583,11 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 	if err != nil {
 		return err
 	}
-	config, serverConfig, err := generationConfigs(lkg.View, secret, exclusions, options.Capture, executions, website)
+	ranges, err := store.InternetRangeFiles().Content(lkg.View)
+	if err != nil {
+		return err
+	}
+	config, serverConfig, err := generationConfigsWithRanges(lkg.View, secret, exclusions, options.Capture, executions, ranges, website)
 	if err != nil {
 		return err
 	}
@@ -914,6 +944,10 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 		if err != nil {
 			return false, err
 		}
+		currentRanges, err := store.InternetRangeFiles().Content(current.View)
+		if err != nil {
+			return false, err
+		}
 		nextExecutions, err := prepareResourceExecutions(current.View, options.ResourceInputs, options.Now())
 		if err != nil {
 			return false, err
@@ -947,7 +981,7 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 					}
 				}
 			}
-			authConfig, authServer, err := rebuildReceivingConfigs(current.View, options, secret, exclusions, authExecutions, website, connected, localNetworks, authWG, prepared)
+			authConfig, authServer, err := rebuildReceivingConfigs(current.View, options, secret, exclusions, authExecutions, website, connected, localNetworks, authWG, prepared, currentRanges)
 			if err != nil {
 				return false, err
 			}
@@ -968,7 +1002,7 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 				return false, err
 			}
 		}
-		nextConfig, nextServer, err := rebuildReceivingConfigs(current.View, options, secret, exclusions, nextExecutions, website, connected, localNetworks, nextWG, prepared)
+		nextConfig, nextServer, err := rebuildReceivingConfigs(current.View, options, secret, exclusions, nextExecutions, website, connected, localNetworks, nextWG, prepared, currentRanges)
 		if err != nil {
 			return false, err
 		}
@@ -1170,6 +1204,8 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 		return applied, err
 	}
 	generationContext := ctx
+	portForwarders := udpForwarders{}
+	defer func() { retErr = errors.Join(retErr, portForwarders.reconcile(ctx, options, nil)) }()
 	update := func(periodic bool) (retErr error) {
 		workContext, stopWork := context.WithCancel(diagnosticContext)
 		workMu.Lock()
@@ -1207,8 +1243,16 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 			if _, err := loadLocalStateForView(options.LocalState, generation, current, lkg, store.Preference()); err != nil {
 				return err
 			}
+			nodeMeasurements = remeasureWGPeerLinks(nodeMeasurements, lkg.View, current.View)
 		}
 		lkg = current
+		forwarding, forwardingErr := desiredUDPForwarding(executions, options.ResourceInputs)
+		if err := portForwarders.reconcile(ctx, options, forwarding.listeners); err != nil || forwardingErr != nil {
+			fmt.Fprintln(options.Log, "Alternate UDP forwarding remains unverified")
+			if errors.Is(err, errRuntimeCleanup) {
+				return err
+			}
+		}
 		generation, err := options.Generation()
 		if err != nil {
 			return err
@@ -1232,8 +1276,8 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 		local.NativeObservations = nativeObservations
 		var onlyScopes []string
 		if lastPreference.Schema == 3 && !lastPreference.Equal(local.Preference) {
-			onlyScopes = clientmodel.ChangedSelectorScopes(lastPreference, local.Preference)
-			if _, err := clientadapter.RejectSelections(ctx, selector, onlyScopes); err != nil {
+			onlyScopes = clientmodel.ChangedSelectorScopes(lastPreference, local.Preference, lkg.View)
+			if _, err := clientadapter.RejectSelections(ctx, selector, onlyScopes, local.Preference); err != nil {
 				return err
 			}
 		}
@@ -1257,12 +1301,12 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 			}
 		}
 		currentIDs := []string{}
-		execution, err := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(local.Preference))
+		execution, err := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(local.Preference, lkg.View))
 		if err != nil {
 			return err
 		}
 		if hasAccess {
-			routes, err = clientadapter.AccessCandidates(lkg.View, clientmodel.MeasurementPolicies(local.Preference))
+			routes, err = clientadapter.AccessCandidates(lkg.View, clientmodel.MeasurementPolicies(local.Preference, lkg.View))
 			if err != nil {
 				return err
 			}
@@ -1512,6 +1556,17 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 			}
 		}
 		readback = permissionReadback(lkg, readback)
+		if readback.Resources != nil {
+			for i := range *readback.Resources {
+				value := &(*readback.Resources)[i]
+				ports := forwarding.readback(value.ResourceID, portForwarders)
+				if value.PublicKey != "" {
+					value.WireGuardUDPPorts = ports
+				} else {
+					value.Hysteria2UDPPorts = ports
+				}
+			}
+		}
 		status := runtimeStatus(lkg, activation, false, readback)
 		status.PossiblePermissionRestoration = store.PossiblePermissionRestoration()
 		if err := WriteStatus(options.Status, status); err != nil {
@@ -1685,6 +1740,7 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 			if _, err := loadLocalStateForView(options.LocalState, generation, current, lkg, store.Preference()); err != nil {
 				return err
 			}
+			nodeMeasurements = remeasureWGPeerLinks(nodeMeasurements, lkg.View, current.View)
 			lkg = current
 		}
 		if refreshAgain {
@@ -1730,11 +1786,6 @@ func reportStoppedRuntime(ctx context.Context, store *deviceclient.Store, option
 	if err != nil {
 		return err
 	}
-	preference, err := clientadapter.ReportedPolicyID(store.LKG().View, status.Preference)
-	if err != nil {
-		fmt.Fprintln(options.Log, "final stopped report preference unavailable")
-		return nil
-	}
 	// Keep the existing individual private-request bound and the installed
 	// service's stop deadline. The old producer's canceled context still carries
 	// its authenticated endpoint dialer, but cannot cancel this last request.
@@ -1743,10 +1794,14 @@ func reportStoppedRuntime(ctx context.Context, store *deviceclient.Store, option
 	components, _ := linuxComponentReadbacks(pending, 0)
 	attempt := &runtimeReportAttempt{status: status, report: control.DeviceReport{
 		ViewDigest: status.ViewDigest, ReportedAt: options.Now().UnixMilli(),
-		NetworkGeneration: status.NetworkGeneration, PolicyID: preference,
-		Selections: []control.ReportSelection{}, Observations: []control.Observation{},
+		NetworkGeneration: status.NetworkGeneration,
+		Selections:        []control.ReportSelection{}, Observations: []control.Observation{},
 		Components: components, Runtime: control.RuntimeReadback{State: "stopped"},
 	}}
+	if err := clientadapter.SetReportedChoices(&attempt.report, store.LKG().View, status.Preference); err != nil {
+		fmt.Fprintln(options.Log, "final stopped report preference unavailable")
+		return nil
+	}
 	err = deviceclient.Report(pending, store, attempt.report)
 	if err != nil {
 		fmt.Fprintln(options.Log, "final stopped report was not acknowledged")
@@ -1762,10 +1817,10 @@ func waitForRepair(ctx context.Context, store *deviceclient.Store, options Optio
 			return err
 		}
 		pending, cancel := context.WithTimeout(ctx, 20*time.Second)
-		preference, prefErr := clientadapter.ReportedPolicyID(store.LKG().View, status.Preference)
-		if prefErr == nil {
-			diagnostic := safeRuntimeFailure(failure)
-			_ = deviceclient.Report(pending, store, control.DeviceReport{ReportedAt: options.Now().UnixMilli(), NetworkGeneration: status.NetworkGeneration, PolicyID: preference, Selections: []control.ReportSelection{}, Observations: []control.Observation{}, Components: components, Runtime: control.RuntimeReadback{State: "error", ErrorCode: diagnostic.operation + "_" + diagnostic.class}})
+		diagnostic := safeRuntimeFailure(failure)
+		report := control.DeviceReport{ReportedAt: options.Now().UnixMilli(), NetworkGeneration: status.NetworkGeneration, Selections: []control.ReportSelection{}, Observations: []control.Observation{}, Components: components, Runtime: control.RuntimeReadback{State: "error", ErrorCode: diagnostic.operation + "_" + diagnostic.class}}
+		if clientadapter.SetReportedChoices(&report, store.LKG().View, status.Preference) == nil {
+			_ = deviceclient.Report(pending, store, report)
 		}
 		cancel()
 		timer := time.NewTimer(options.RefreshPoll)
@@ -1782,6 +1837,11 @@ func waitForRepair(ctx context.Context, store *deviceclient.Store, options Optio
 		changed, err := certifiedViewChanged(ctx, store, options.Log)
 		if err != nil || changed || reloadRequested {
 			return err
+		}
+		if errors.Is(failure, deviceclient.ErrInternetRangeContentUnavailable) {
+			if _, err := store.InternetRangeFiles().Content(store.LKG().View); err == nil {
+				return nil
+			}
 		}
 	}
 }

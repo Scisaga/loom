@@ -9,12 +9,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 
@@ -175,10 +175,6 @@ else:sys.exit(5)
 
 func TestWGRecoveryChecksIdentityAndIndependentManagement(t *testing.T) {
 	f := recoveryTargetFixture(t)
-	nodes, local, err := f.executor.WGPortMappings()
-	if err != nil || local != "" || len(nodes) != 1 || nodes[0].ID != "demo-node" {
-		t.Fatal("strict selected mappings changed", err)
-	}
 	if err := f.executor.WGPortCheck(context.Background(), "demo-node", f.envelope.View); err != nil {
 		t.Fatal("independent authenticated management failed", err)
 	}
@@ -202,7 +198,7 @@ func TestWGRecoveryChecksIdentityAndIndependentManagement(t *testing.T) {
 	if err := os.Chmod(filepath.Join(f.root, "deploy.yaml"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.executor.WGPortMappings(); err == nil {
+	if err := f.executor.WGPortCheck(context.Background(), "demo-node", f.envelope.View); err == nil {
 		t.Fatal("deployment input protection was skipped")
 	}
 }
@@ -212,7 +208,7 @@ func TestWGRecoveryOccupiedRequiresCurrentNativeKeyAndActualListener(t *testing.
 		t.Skip("existing WireGuard public-key utility unavailable")
 	}
 	f := recoveryTargetFixture(t)
-	ports, err := f.executor.WGPortOccupied(context.Background(), "demo-node", f.resource)
+	ports, err := targetPortOccupancy(f)
 	if err != nil || !reflect.DeepEqual(ports, []int{40003, 50000}) {
 		t.Fatal("live native or connected UDP readback failed", ports, err)
 	}
@@ -231,7 +227,7 @@ func TestWGRecoveryOccupiedRequiresCurrentNativeKeyAndActualListener(t *testing.
 			mutate(config["endpoints"].([]any)[0].(map[string]any))
 			body, _ := json.Marshal(config)
 			os.WriteFile(path, body, 0600)
-			if _, err := f.executor.WGPortOccupied(context.Background(), "demo-node", f.resource); err == nil || strings.Contains(err.Error(), "private_key") {
+			if _, err := targetPortOccupancy(f); err == nil || strings.Contains(err.Error(), "private_key") {
 				t.Fatal("mismatched native execution accepted or private content escaped", err)
 			}
 		})
@@ -249,7 +245,7 @@ func TestWGRecoveryDeliversSignedBytesThroughOrdinarySyncAndAlwaysRemovesTempora
 		if fail {
 			t.Setenv("DEMO_SYNC_FAIL", "1")
 		}
-		err := f.executor.WGPortDeliver(context.Background(), "demo-node", f.envelope, "")
+		err := f.executor.WGPortDeliver(context.Background(), "demo-node", f.envelope)
 		if fail != (err != nil) || err != nil && strings.Contains(err.Error(), "private error") {
 			t.Fatal("sync outcome or private error boundary changed", err)
 		}
@@ -264,84 +260,26 @@ func TestWGRecoveryDeliversSignedBytesThroughOrdinarySyncAndAlwaysRemovesTempora
 	}
 	bad := f.envelope
 	bad.Signature = strings.Repeat("A", len(bad.Signature))
-	if err := f.executor.WGPortDeliver(context.Background(), "demo-node", bad, ""); err == nil {
+	if err := f.executor.WGPortDeliver(context.Background(), "demo-node", bad); err == nil {
 		t.Fatal("tampered envelope reached the target")
 	}
-	if err := f.executor.WGPortDeliver(context.Background(), "demo-other", f.envelope, ""); err == nil {
+	if err := f.executor.WGPortDeliver(context.Background(), "demo-other", f.envelope); err == nil {
 		t.Fatal("another device received the signed View")
 	}
 }
 
-func recoveryListenerEnvelope(t *testing.T, f recoveryTarget) control.DeviceViewEnvelope {
-	t.Helper()
-	next := f.envelope
-	next.View.WireGuardPublicKey = *f.resource.Authentication.PublicKey
-	resource := f.resource
-	resource.DialPort++
-	next.View.Resources = []control.TransportResource{resource}
-	next.FactFrontier = []control.FactFrontier{{KeyID: next.IssuerKeyID, Sequence: 1, TipMaterialID: control.ReleaseDigest([]byte("demo-listener-forward-fact"))}}
-	seed := sha256.Sum256([]byte("demo-recovery-control"))
-	value, err := control.SignDeviceViewEnvelope(next, ed25519.NewKeyFromSeed(seed[:]))
+func targetPortOccupancy(f recoveryTarget) ([]int, error) {
+	script, err := control.WGRecoveryOccupiedScript(f.resource, netip.MustParseAddrPort("192.0.2.1:50000"))
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	return value
-}
-
-func TestWGRecoveryOwnerUsesProtectedLocalInputPreflightAndHotReload(t *testing.T) {
-	for _, fail := range []bool{false, true} {
-		t.Run(fmt.Sprint("preflight-failure-", fail), func(t *testing.T) {
-			f := recoveryTargetFixture(t)
-			next := recoveryListenerEnvelope(t, f)
-			before, err := os.ReadFile(filepath.Join(f.root, "state/resources.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if fail {
-				t.Setenv("DEMO_PREFLIGHT_FAIL", "1")
-			}
-			err = f.executor.WGPortDeliver(context.Background(), "demo-node", next, f.resource.ID)
-			if (err != nil) != fail {
-				t.Fatal("owner listener delivery result changed", err)
-			}
-			after, _ := os.ReadFile(filepath.Join(f.root, "state/resources.json"))
-			_, reloadErr := os.Stat(filepath.Join(f.root, "reload.json"))
-			if fail {
-				if !bytes.Equal(before, after) || !os.IsNotExist(reloadErr) {
-					t.Fatal("failed preflight changed local input or signaled the running client")
-				}
-			} else {
-				if !bytes.Contains(after, []byte(`"listen_port":50001`)) || reloadErr != nil {
-					t.Fatal("public-to-local translation did not reach exact input and the existing HUP entry")
-				}
-				// Exact retry preserves the input bytes and only asks the ordinary
-				// runtime to reconcile; it never restarts another resource/process.
-				if err := f.executor.WGPortDeliver(context.Background(), "demo-node", next, f.resource.ID); err != nil {
-					t.Fatal(err)
-				}
-				retried, _ := os.ReadFile(filepath.Join(f.root, "state/resources.json"))
-				if !bytes.Equal(after, retried) {
-					t.Fatal("same recovery changed already applied local input")
-				}
-			}
-			var preflight struct {
-				Args []string `json:"args"`
-			}
-			body, _ := os.ReadFile(filepath.Join(f.root, "preflight.json"))
-			if json.Unmarshal(body, &preflight) != nil {
-				t.Fatal("normal preflight was not invoked")
-			}
-			if !slices.Contains(preflight.Args, "-wireguard-private-key") {
-				t.Fatal("preflight lost the running node's original key reference")
-			}
-			for _, pattern := range []string{"state/.wg-port-view-*", "state/.wg-listen-*"} {
-				left, _ := filepath.Glob(filepath.Join(f.root, pattern))
-				if len(left) != 0 {
-					t.Fatal("temporary recovery material survived")
-				}
-			}
-		})
+	body, err := f.executor.Run(context.Background(), "demo-node", control.WGRecoveryPythonCommand(script))
+	if err != nil {
+		return nil, err
 	}
+	var ports []int
+	err = json.Unmarshal(body, &ports)
+	return ports, err
 }
 
 func TestWGRecoveryDoesNotCountConnectedSendSocketAsPublicListener(t *testing.T) {
@@ -353,7 +291,7 @@ func TestWGRecoveryDoesNotCountConnectedSendSocketAsPublicListener(t *testing.T)
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf 'ESTAB 0 0 192.0.2.1:50000 192.0.2.9:51820 users:((\"sing-box\",pid=1234,fd=4))\\n'\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.executor.WGPortOccupied(context.Background(), "demo-node", f.resource); err == nil {
+	if _, err := targetPortOccupancy(f); err == nil {
 		t.Fatal("connected auxiliary sender socket proved a public listener")
 	}
 }
