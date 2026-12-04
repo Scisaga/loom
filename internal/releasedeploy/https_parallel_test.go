@@ -9,8 +9,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"loom/internal/control"
 )
 
 func TestHTTPSArtifactsOverlapWithinBoundAndDrainBeforeResult(t *testing.T) {
@@ -18,23 +16,23 @@ func TestHTTPSArtifactsOverlapWithinBoundAndDrainBeforeResult(t *testing.T) {
 		t.Run(fmt.Sprint("corrupted=", corrupted), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			entries := []control.ReleaseEntry{}
-			bodies := map[string]string{}
+			probes := []httpsProbe{}
+			byDigest := map[string]httpsProbe{}
 			for i := range 5 {
-				body := fmt.Sprintf("demo immutable artifact %d", i)
-				artifact := demoPublicArtifact(body)
-				entries = append(entries, control.ReleaseEntry{Artifact: artifact})
-				bodies[strings.TrimPrefix(artifact.Digest, "sha256:")] = body
+				probe := demoHTTPSProbe(fmt.Sprintf("demo immutable artifact %d", i))
+				probes = append(probes, probe)
+				byDigest[strings.TrimPrefix(probe.artifact.Digest, "sha256:")] = probe
 			}
-			started := make(chan struct{}, len(entries))
+			started := make(chan struct{}, len(probes))
 			firstReleased, restReleased := make(chan struct{}), make(chan struct{})
 			var active, maximum, closed, requests atomic.Int64
 			var rootVerified atomic.Bool
 			client := &http.Client{Transport: demoHTTP(func(request *http.Request) (*http.Response, error) {
-				body := bodies[strings.TrimPrefix(request.URL.Path, "/bin/")]
-				if body == "" {
+				probe, ok := byDigest[strings.TrimPrefix(request.URL.Path, "/bin/")]
+				if !ok {
 					return nil, fmt.Errorf("unexpected artifact path")
 				}
+				body := string(probe.sample)
 				current := active.Add(1)
 				for old := maximum.Load(); current > old && !maximum.CompareAndSwap(old, current); old = maximum.Load() {
 				}
@@ -46,19 +44,19 @@ func TestHTTPSArtifactsOverlapWithinBoundAndDrainBeforeResult(t *testing.T) {
 					}
 				}
 				started <- struct{}{}
-				return &http.Response{StatusCode: http.StatusOK, Body: &artifactBarrierBody{
+				return demoRangeResponse(probe, &artifactBarrierBody{
 					Reader: strings.NewReader(body), ctx: request.Context(), gate: gate,
 					active: &active, closed: &closed,
-				}}, nil
+				}), nil
 			})}
 			finished := make(chan struct{})
 			var result error
 			go func() {
-				result = verifyHTTPS(ctx, client, []string{"https://demo.example/"}, control.ReleaseSet{Catalog: control.ReleaseCatalog{Entries: entries}}, func(value Result) {
+				result = verifyHTTPS(ctx, client, []string{"https://demo.example/"}, probes, func(value Result) {
 					if value.Operation == "https" && value.Verified {
 						rootVerified.Store(true)
 					}
-				}, nil)
+				})
 				close(finished)
 			}()
 			defer func() { cancel(); <-finished }()

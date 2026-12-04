@@ -3,7 +3,7 @@
 [设计入口](../README.md) · [客户端视觉审查](client-ui-visual-review.md) · [Web 投影](web-ui-projection.md)
 
 Web 章节记录按明确需求和现行模型制定的目标原型。Android 以 Compose 界面为底稿，
-合入已确认的扫码添加、配置选择和逐 Service 策略。Windows 原型对照当前发布的 Win32 界面。
+合入已确认的扫码添加、配置选择和逐 Service 策略。Windows 原型以已审查的 Win32 布局为底稿。
 已有实现和原生截图用于核对布局与差距。
 互联网 Service 详情展示可分页的路由范围和独立 Probe URLs。客户端独立启用范围及全网兜底，
 每个启用项选择一条获授 Policy。
@@ -41,11 +41,27 @@ domain、wire、persistent 的可逆性仍由各自核心模型规定；SVG 只�
 后续更新两端原型时，各保留一组可直接打开的深色示例。深浅稿共用同一场景和布局，由
 [深色示例生成器](../../scripts/generate_client_dark_prototypes.py)从浅色 SVG 生成。已发布客户端的配色以各自原生截图为准。
 
+## 固定出口的当前路径
+
+连接页按服务显示固定出口、活跃路径数与逐路的有效下行和上行。Android 平板和 Windows 使用业务观测的浅底圆角条目，
+小号线框图标和短箭头显示节点顺序，上下行并排分列。Windows 通过「详细信息」在同一面板展开逐路连接数和补发字节。
+Android 手机将直达或所经中继、首跳协议放在左侧，上下行流量在右侧分两行。固定出口在服务名下显示一次。
+「流量详情」显示完整节点链、逐路连接数、有效流量、补发字节和该服务的选择与业务回读时间。
+路径文字使用常规字重，蓝紫色标出活跃路径数、上下行读数和流量详情入口。路径较多时沿列表继续展示，
+活跃路径在前，行内顺序按稳定的路径身份排列。默认候选有自己的选择回读时间，按网址取得的 HTTPS 探测结果列在业务观测区。
+
+示例中四条路径均到 `demo-intl-exit`，分别显示直达与经三个不同中继的实际流量。有效回读没有活跃业务时显示「暂无活跃业务」，
+缺失或过期的回读显示「路径状态未知」。[多路径会话回读](../core/current-contract.md#固定受管出口的多路径会话)
+
+[Android 手机 PNG](../../clients/android/app/src/screenshotTestDebug/reference/io/github/scisaga/loom/HomeScreenshotTestKt/connectionFixedPaths_connection-fixed-paths_19522f27_0.png) ·
+[Android 平板 PNG](../../clients/android/app/src/screenshotTestDebug/reference/io/github/scisaga/loom/HomeScreenshotTestKt/connectionFixedPathsTablet_connection-fixed-paths-tablet_be5ea333_0.png) ·
+[Windows PNG](../../clients/windows/testdata/ui-golden/connected.png) · [Windows 展开详情 PNG](../../clients/windows/testdata/ui-golden/path-expanded.png)
+
 ## Windows 原生界面与原型对照
 
-第 170 代签名目录沿用的六款 Windows 应用源码为 `2a37b731`。2026-11-26 使用对应 Win32 控件在 Windows 11 x64 VM 重绘九个场景，画面为 96 DPI 的 `876×614 DIP` 客户区。当前 SVG 在该布局上同步工作区的服务策略控件样式。
+第 191 代 Windows 应用源码为 `cabf5675`。下表的九张原生参考由 Windows 11 x64 VM 的 Win32 渲染器生成，画面为 96 DPI 的 `876×614 DIP` 客户区。连接页、固定 TUN 和展开详情三个场景使用同一组示例路径。
 
-SVG 由 [Windows 原型生成器](../../scripts/generate_windows_prototypes.py) 读取固定示例和项目标志生成。九个原生基准场景和服务策略展开态均有浅色稿。首次添加配置、已连接、策略菜单、导入失败和重命名另有深色稿。最近的原生复绘中，空态、加入草稿、未加入、导入失败和滚动底部与基准字节一致，连接、固定 TUN、路径详情和重命名场景有显示变化。
+SVG 由 [Windows 原型生成器](../../scripts/generate_windows_prototypes.py) 读取固定示例和项目标志生成。九个原生基准场景和服务策略展开态均有浅色稿。首次添加配置、已连接、路径详情、策略菜单、导入失败和重命名另有深色稿。
 
 | 场景 | 已批准的原生基准 | 当前 SVG | 画面与操作 |
 |---|---|---|---|
@@ -53,16 +69,16 @@ SVG 由 [Windows 原型生成器](../../scripts/generate_windows_prototypes.py) 
 | `join-draft` | [PNG](../../clients/windows/testdata/ui-golden/join-draft.png) | [SVG](../../assets/client/windows/join-draft.svg) | 填写名称并选择邀请文件或粘贴二维码。邀请就绪后可「加入并保存」，提交成功后新配置进入列表并保持断开。 |
 | `join-empty` | [PNG](../../clients/windows/testdata/ui-golden/join-empty.png) | [SVG](../../assets/client/windows/join-empty.svg) | 已存在的条目缺加入身份或完整配置。主按钮选择邀请文件，另一份已连接配置继续运行。 |
 | `join-error` | [PNG](../../clients/windows/testdata/ui-golden/join-error.png) | [浅色](../../assets/client/windows/join-error.svg) · [深色](../../assets/client/windows/join-error-dark.svg) | 所选行及主体显示「导入失败」，主按钮为「重新选择…」，另可粘贴二维码。 |
-| `connected` | [PNG](../../clients/windows/testdata/ui-golden/connected.png) | [浅色](../../assets/client/windows/connected.svg) · [深色](../../assets/client/windows/connected-dark.svg) | 显示设备标识、断开操作、一个服务策略下拉菜单，以及各服务的路径和观测状态。 |
-| `service-policy-picker` | — | [浅色](../../assets/client/windows/service-policy-picker.svg) · [深色](../../assets/client/windows/service-policy-picker-dark.svg) | 展开列表覆盖「当前选路」上方区域。点击连接页 SVG 中的下拉控件可在同一配色内展开和收起。 |
-| `fixed-tun` | [PNG](../../clients/windows/testdata/ui-golden/fixed-tun.png) | [SVG](../../assets/client/windows/fixed-tun.svg) | 共用下拉显示固定出口策略。已连接状态下方显示 TUN 和本地代理提示。 |
-| `path-expanded` | [PNG](../../clients/windows/testdata/ui-golden/path-expanded.png) | [SVG](../../assets/client/windows/path-expanded.svg) | 「详细信息」展开所有服务。各行显示业务目标、样本依据、选路说明和 selector 回读时间。右栏向下滚动可继续阅读。 |
+| `connected` | [PNG](../../clients/windows/testdata/ui-golden/connected.png) | [浅色](../../assets/client/windows/connected.svg) · [深色](../../assets/client/windows/connected-dark.svg) | 显示连接操作和服务策略。当前路径逐行显示同一固定出口的实际路径。 |
+| `service-policy-picker` | — | [浅色](../../assets/client/windows/service-policy-picker.svg) · [深色](../../assets/client/windows/service-policy-picker-dark.svg) | 展开列表覆盖「当前路径」上方区域。点击连接页 SVG 中的下拉控件可在同一配色内展开和收起。 |
+| `fixed-tun` | [PNG](../../clients/windows/testdata/ui-golden/fixed-tun.png) | [SVG](../../assets/client/windows/fixed-tun.svg) | 显示固定出口策略、同出口的多条业务路径，以及 TUN 和本地代理提示。 |
+| `path-expanded` | [PNG](../../clients/windows/testdata/ui-golden/path-expanded.png) | [浅色](../../assets/client/windows/path-expanded.svg) · [深色](../../assets/client/windows/path-expanded-dark.svg) | 「详细信息」展开逐路的有效字节、补发和连接数。默认候选及独立的探测证据位于其下。 |
 | `profile-rename` | [PNG](../../clients/windows/testdata/ui-golden/profile-rename.png) | [浅色](../../assets/client/windows/profile-rename.svg) · [深色](../../assets/client/windows/profile-rename-dark.svg) | 双击配置名在侧栏原位编辑，窗口标题继续显示已连接的配置名。 |
 | `viewport-bottom` | [PNG](../../clients/windows/testdata/ui-golden/viewport-bottom.png) | [SVG](../../assets/client/windows/viewport-bottom.svg) | 主区滚动到底时显示第 3 项的下半部分及完整的第 4 至 7 项，侧栏和标题栏固定。 |
 
 ### 服务策略交互
 
-选中已加入的配置后，「服务策略」位于设备标识下方和「当前选路」上方。收起时显示一个策略选项，展开后列出「服务 / 策略」选项，键入可筛选。列表覆盖下方区域，路径面板保持原位置。
+选中已加入的配置后，「服务策略」位于设备标识下方和「当前路径」上方。收起时显示一个策略选项，展开后列出「服务 / 策略」选项，键入可筛选。列表覆盖下方区域，路径面板保持原位置。
 下拉框使用面板底色与中性灰描边，右端单列显示 12 DIP 宽的箭头。焦点描边使用蓝紫色，展开时箭头朝上。
 选择一项只更新它所属服务，已启用的服务在菜单中提供「停用」。停用后保留已保存的策略，其他服务的选择和启用状态继续生效。
 获授相应策略时，国内和国际服务可以在同一连接启用，并可同时启用一个空范围全网兜底。路径区根据客户端的实际选择和观测展示各服务结果。
@@ -75,8 +91,8 @@ SVG 由 [Windows 原型生成器](../../scripts/generate_windows_prototypes.py) 
 侧栏原位重命名框高 24 DIP，圆角半径为 4 DIP，左内边距为 8 DIP。输入文字沿配置名称行垂直居中，各配置的状态文字以距本行顶部 46 DIP 处为中心。
 正文按钮和输入框高 32 DIP，固定 TUN 说明增加 24 DIP，后续策略和选路区随内容顺延。
 
-路径节点使用 34 DIP 外圈，节点间为 1 DIP 中性连线。观测摘要与状态标签沿固定列对齐，每条路径在同一面板内展开说明。
-右侧滚动视口自标题栏下方裁切内容，末尾 24 DIP 随面板一起滚动。当前 SVG 以原生客户区回读为准，系统滚动条、外框与阴影随 Windows 桌面呈现。
+同一服务的活跃路径在一个固定出口下逐行显示。每行使用 34 DIP 高的浅底圆角条目，小号线框图标和短箭头放在路径列内，逐路详情在同一面板内分列展开。
+右侧滚动视口自标题栏下方裁切内容，末尾 24 DIP 随面板一起滚动。系统滚动条、外框与阴影随 Windows 桌面呈现。
 
 ### 原生验收边界
 
@@ -85,9 +101,9 @@ SVG 是可编辑的当前界面对照。原生基准仍由 `portableGUI` 和 `WM
 
 ## Android 原型
 
-[打开原型索引](../../assets/client/android/index.html)。浅色稿含 17 张手机图与两张横屏平板图，使用 Loom A、Loom B 示例配置。
-[深色模式](../../assets/client/android/index.html#dark)收录待连接、已连接、配置选择、查看另一份配置、服务策略和横屏平板诊断六个场景。
-手机图通常为 412×915，服务策略图以 412×1091 展示纵排策略组及下方的签名配置。平板连接图以 1280×1166
+[打开原型索引](../../assets/client/android/index.html)。浅色稿涵盖手机和横屏平板，使用 Loom A、Loom B 示例配置。
+[深色模式](../../assets/client/android/index.html#dark)收录待连接、手机和平板连接页、手机流量详情、配置选择、查看另一份配置、服务策略和横屏平板诊断。
+手机图通常为 412×915，服务策略图以 412×1091 展示纵排策略组及下方的签名配置。平板连接图以 1280×1065
 画布展示超出 800dp 视口的完整内容，平板诊断图为 1280×800。
 新增配置按扫码优先流程绘制。索引保留主要画面和状态，读取、绑定、拉取、自动重试和断开清理等短暂进度归入对应流程。
 已加入时，「检查更新」和「导入签名配置」所在面板位于「服务策略」下方。
@@ -99,7 +115,8 @@ SVG 是可编辑的当前界面对照。原生基准仍由 `portableGUI` 和 `WM
 | 继续加入 | [已有配置待加入](../../assets/client/android/configuration-not-joined.svg)可在所选配置下扫码或导入邀请。 |
 | 处理错误 | [待加入事务](../../assets/client/android/configuration-join-error.svg)支持安全重试或确认放弃；[配置更新错误](../../assets/client/android/configuration-update-error.svg)提供重新检查和签名配置导入 |
 | 建立连接 | [多配置待连接](../../assets/client/android/connection-ready.svg)、[单配置连接中](../../assets/client/android/connection-single-starting.svg)和[已连接及路径](../../assets/client/android/connection-connected-auto.svg)。另有[策略待选](../../assets/client/android/connection-connected-waiting.svg)与[连接失败](../../assets/client/android/connection-error.svg) |
-| 平板路径 | [横屏平板](../../assets/client/android/connection-connected-tablet.svg)在左栏平铺配置，每行用开关直接连接、切换或停用。右栏依次展开所有服务的路径与回读信息，随后汇总业务观测，收起操作排在最后一条观测之后。两栏的分隔线贯穿各自卡片。 |
+| 手机流量详情 | [浅色](../../assets/client/android/connection-connected-auto.svg#path-flow-details) · [深色](../../assets/client/android/connection-connected-auto-dark.svg#path-flow-details)。从固定出口右侧打开详情，返回当前路径。 |
+| 平板路径 | [浅色](../../assets/client/android/connection-connected-tablet.svg) · [深色](../../assets/client/android/connection-connected-tablet-dark.svg)。左栏按配置提供连接开关，右栏按服务展开固定出口、实际路径和默认候选，随后显示业务观测。收起操作排在最后一条观测之后。 |
 | 选择与管理配置 | [选择配置](../../assets/client/android/profile-picker.svg)与 VPN 当前连接独立；[浏览另一份配置](../../assets/client/android/connection-profile-viewed.svg)后可发起切换；[更多操作](../../assets/client/android/profile-menu.svg)提供重命名和删除 |
 | 服务策略 | [逐服务选择、启停和重建连接](../../assets/client/android/configuration-policy-selected.svg)展示国内与国际站点各自的纵向单选按钮组。停用和重建操作带图标并排，与策略组左缘对齐。 |
 | 手机诊断 | [手机诊断](../../assets/client/android/diagnostics-connected.svg)逐网址显示观测，同日的采样与有效期共用 UTC 日期，TCP 建连和信任边界依次排列。 |

@@ -3,11 +3,10 @@
 package releasedeploy
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,7 +44,6 @@ type Result struct {
 	DistributionRoot  int             `json:"distribution_root,omitempty"`
 	Artifact          int             `json:"artifact,omitempty"`
 	ReadBytes         int64           `json:"read_bytes,omitempty"`
-	Attempt           int             `json:"attempt,omitempty"`
 	Operation         string          `json:"operation"`
 	Verified          bool            `json:"verified,omitempty"`
 	CoordinatesDiffer bool            `json:"ssh_coordinates_differ,omitempty"`
@@ -249,6 +247,10 @@ func Publish(ctx context.Context, o Options) error {
 	if err != nil {
 		return errors.New("selected signed files cannot be read back")
 	}
+	probes, err := sourceHTTPSProbes(store, set)
+	if err != nil {
+		return err
+	}
 	o.emit(Result{Operation: "source", Verified: true})
 	inputs, err := o.Inputs(ctx)
 	if err != nil {
@@ -351,8 +353,7 @@ func Publish(ctx context.Context, o Options) error {
 	}); err != nil {
 		return err
 	}
-	retained := retainedPublicArtifacts(store.ProjectionSource(), all)
-	if err = verifyHTTPS(ctx, o.HTTP, inputs.DistributionURLs, set, o.emit, retained); err != nil {
+	if err = verifyHTTPS(ctx, o.HTTP, inputs.DistributionURLs, probes, o.emit); err != nil {
 		return err
 	}
 	o.emit(Result{Operation: "https", Verified: true})
@@ -405,96 +406,60 @@ func catalogReadback(body []byte, set control.ReleaseSet) bool {
 	return json.Unmarshal(body, &value) == nil && value.Catalog == set.ID && value.Generation == set.Catalog.Generation && reflect.DeepEqual(value.Entries, set.Catalog.Entries)
 }
 
-// The source independently authenticates old catalog metadata. Missing or
-// invalid metadata provides no reuse; it cannot prevent full verification.
-func retainedPublicArtifacts(source control.ReleaseSource, targets []target) map[control.ReleaseArtifact]bool {
-	var retained map[control.ReleaseArtifact]bool
-	seen := map[string]bool{}
-	for _, target := range targets {
-		if target.previous == "" {
-			return nil
-		}
-		if seen[target.previous] {
-			continue
-		}
-		set, err := source.ReadCatalog(target.previous)
-		if err != nil {
-			return nil
-		}
-		seen[target.previous] = true
-		entries := map[control.ReleaseArtifact]bool{}
-		for _, entry := range set.Catalog.Entries {
-			entries[entry.Artifact] = true
-		}
-		if retained == nil {
-			retained = entries
-		} else {
-			for artifact := range retained {
-				if !entries[artifact] {
-					delete(retained, artifact)
-				}
-			}
-		}
-	}
-	return retained
+const httpsProbeBytes = 1024
+
+type httpsProbe struct {
+	artifact control.ReleaseArtifact
+	offset   int64
+	sample   []byte
 }
 
-func verifyHTTPS(ctx context.Context, client *http.Client, bases []string, set control.ReleaseSet, observe func(Result), retained map[control.ReleaseArtifact]bool) error {
+func sourceHTTPSProbes(store *clientrelease.Store, set control.ReleaseSet) ([]httpsProbe, error) {
+	probes := make([]httpsProbe, 0, len(set.Catalog.Entries))
+	for _, entry := range set.Catalog.Entries {
+		probe := httpsProbe{artifact: entry.Artifact, sample: make([]byte, min(httpsProbeBytes, int64(entry.Artifact.Size)))}
+		probe.offset = (int64(probe.artifact.Size) - int64(len(probe.sample))) / 2
+		if err := store.ReadArtifactRange(probe.artifact, probe.offset, probe.sample); err != nil {
+			return nil, errors.New("selected signed files cannot supply the HTTPS sample")
+		}
+		probes = append(probes, probe)
+	}
+	sort.Slice(probes, func(i, j int) bool { return probes[i].artifact.Digest < probes[j].artifact.Digest })
+	return probes, nil
+}
+
+func verifyHTTPS(ctx context.Context, client *http.Client, bases []string, probes []httpsProbe, observe func(Result)) error {
 	// Do not follow redirects, use process proxy settings, or accept transparent
 	// decompression as an exact artifact readback. Those are caller transport rules.
 	copy := *client
 	copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	entries := append([]control.ReleaseEntry{}, set.Catalog.Entries...)
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Artifact.Digest < entries[j].Artifact.Digest })
 	return parallelByNode(ctx, bases, func(i int) error {
 		base := bases[i]
 		observe(Result{DistributionRoot: i + 1, Operation: "https"})
 		verify := func(j int) error {
-			entry := entries[j]
-			method, operation := http.MethodGet, "https_artifact"
-			if retained[entry.Artifact] {
-				method, operation = http.MethodHead, "https_metadata"
-			}
-			observe(Result{DistributionRoot: i + 1, Artifact: j + 1, Operation: operation})
-			url, err := control.DistributionURL(base, entry.Artifact.Digest)
+			probe := probes[j]
+			observe(Result{DistributionRoot: i + 1, Artifact: j + 1, Operation: "https_range"})
+			url, err := control.DistributionURL(base, probe.artifact.Digest)
 			if err != nil {
 				return err
 			}
-			request, err := http.NewRequestWithContext(ctx, method, url, nil)
+			size, err := verifyHTTPSProbe(ctx, &copy, url, probe)
 			if err != nil {
-				return err
+				return fmt.Errorf("HTTPS root %d artifact %d range unconfirmed after %d bytes: %w; pointers were not advanced by this invocation", i+1, j+1, size, err)
 			}
-			response, err := copy.Do(request)
-			if err != nil {
-				return fmt.Errorf("HTTPS root %d artifact %d connection unconfirmed", i+1, j+1)
-			}
-			if method == http.MethodHead {
-				closeErr := response.Body.Close()
-				if response.StatusCode != http.StatusOK || response.Uncompressed || response.Header.Get("Content-Encoding") != "" || response.ContentLength != int64(entry.Artifact.Size) || closeErr != nil {
-					return fmt.Errorf("HTTPS root %d artifact %d existing path metadata unconfirmed; pointers were not advanced by this invocation", i+1, j+1)
-				}
-				observe(Result{DistributionRoot: i + 1, Artifact: j + 1, Operation: operation, Verified: true})
-				return nil
-			}
-			size, err := verifyArtifactBody(ctx, &copy, url, entry.Artifact, response, func(attempt int, size int64) {
-				observe(Result{DistributionRoot: i + 1, Artifact: j + 1, Operation: "https_artifact_resume", ReadBytes: size, Attempt: attempt})
-			})
-			if err != nil {
-				return fmt.Errorf("HTTPS root %d artifact %d body unconfirmed after %d of %d bytes: %w; pointers were not advanced by this invocation", i+1, j+1, size, entry.Artifact.Size, err)
-			}
-			observe(Result{DistributionRoot: i + 1, Artifact: j + 1, Operation: "https_artifact", ReadBytes: size, Verified: true})
+			observe(Result{DistributionRoot: i + 1, Artifact: j + 1, Operation: "https_range", ReadBytes: size, Verified: true})
 			return nil
 		}
 		// Entries are immutable independent reads. Keep every started result and
 		// wait for all bodies to close before the publication can advance.
-		jobs := make(chan int, len(entries))
-		for j := range entries {
+		jobs := make(chan int, len(probes))
+		for j := range probes {
 			jobs <- j
 		}
 		close(jobs)
-		errorsByArtifact := make([]error, len(entries))
+		errorsByArtifact := make([]error, len(probes))
 		var workers sync.WaitGroup
-		for range min(4, len(entries)) {
+		for range min(4, len(probes)) {
 			workers.Add(1)
 			go func() {
 				defer workers.Done()
@@ -516,62 +481,34 @@ func verifyHTTPS(ctx context.Context, client *http.Client, bases []string, set c
 	})
 }
 
-// A resumed prefix has no authority of its own. Only the complete signed length
-// and digest can verify this body; all progress disappears when this call ends.
-func verifyArtifactBody(ctx context.Context, client *http.Client, url string, artifact control.ReleaseArtifact, response *http.Response, retry func(int, int64)) (int64, error) {
-	hash := sha256.New()
-	want, size := int64(artifact.Size), int64(0)
-	for attempt := 1; attempt <= 3; attempt++ {
-		valid := !response.Uncompressed && response.Header.Get("Content-Encoding") == ""
-		switch response.StatusCode {
-		case http.StatusOK:
-			// Range support is optional. A full response starts a new hash.
-			hash.Reset()
-			size = 0
-		case http.StatusPartialContent:
-			valid = valid && size > 0 && response.Header.Get("Content-Range") == fmt.Sprintf("bytes %d-%d/%d", size, want-1, want) && response.ContentLength == want-size
-		default:
-			valid = false
-		}
-		if !valid {
-			response.Body.Close()
-			return size, errors.New("unexpected status, encoding or content range")
-		}
-		read, readErr := io.Copy(hash, io.LimitReader(response.Body, want-size+1))
-		size += read
-		closeErr := response.Body.Close()
-		if err := ctx.Err(); err != nil {
-			return size, err
-		}
-		if closeErr != nil || size > want {
-			return size, errors.New("body closure or length mismatch")
-		}
-		if readErr == nil && size == want {
-			if "sha256:"+hex.EncodeToString(hash.Sum(nil)) != artifact.Digest {
-				return size, errors.New("complete body digest mismatch")
-			}
-			return size, nil
-		}
-		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-			return size, readErr
-		}
-		if attempt == 3 || size >= want {
-			return size, errors.New("incomplete body exhausted bounded reconnects")
-		}
-		retry(attempt+1, size)
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			return size, err
-		}
-		if size > 0 {
-			request.Header.Set("Range", fmt.Sprintf("bytes=%d-", size))
-		}
-		response, err = client.Do(request)
-		if err != nil {
-			return size, err
-		}
+func verifyHTTPSProbe(ctx context.Context, client *http.Client, url string, probe httpsProbe) (int64, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, err
 	}
-	panic("unreachable")
+	want := int64(len(probe.sample))
+	end := probe.offset + want - 1
+	request.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", probe.offset, end))
+	request.Header.Set("Accept-Encoding", "identity")
+	response, err := client.Do(request)
+	if err != nil {
+		return 0, errors.New("connection unconfirmed")
+	}
+	ranges := response.Header.Values("Content-Range")
+	if response.StatusCode != http.StatusPartialContent || response.Uncompressed || response.Header.Get("Content-Encoding") != "" ||
+		response.ContentLength != want || len(ranges) != 1 || ranges[0] != fmt.Sprintf("bytes %d-%d/%d", probe.offset, end, probe.artifact.Size) {
+		response.Body.Close()
+		return 0, errors.New("unexpected status, encoding, length or content range")
+	}
+	read, readErr := io.ReadAll(io.LimitReader(response.Body, want+1))
+	closeErr := response.Body.Close()
+	if err := errors.Join(readErr, closeErr, ctx.Err()); err != nil {
+		return int64(len(read)), err
+	}
+	if !bytes.Equal(read, probe.sample) {
+		return int64(len(read)), errors.New("range body differs from the authenticated source")
+	}
+	return int64(len(read)), nil
 }
 
 // parallelByNode waits for all workers, including on failure. A failed node does

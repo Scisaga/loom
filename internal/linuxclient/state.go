@@ -21,6 +21,7 @@ import (
 	"loom/internal/clientadapter"
 	"loom/internal/clientmodel"
 	"loom/internal/control"
+	"loom/protocol"
 )
 
 const localStateSchema = 3
@@ -49,6 +50,7 @@ type SelectionStatus = clientadapter.SelectionStatus
 // Status is a deletable readback projection. It is written under /run by the
 // service and never used as authority on the next start.
 type Status struct {
+	Multipath                     *protocol.MultipathReadback           `json:"multipath,omitempty"`
 	MeasurementUsage              *clientadapter.MeasurementUsage       `json:"measurement_usage,omitempty"`
 	NativeMeasurements            *clientadapter.NativeMeasurementUsage `json:"native_measurements,omitempty"`
 	NativeMeasurementsUnavailable bool                                  `json:"native_measurements_unavailable,omitempty"`
@@ -297,6 +299,9 @@ func (status Status) validate() error {
 	}
 	if status.NativeMeasurements != nil && !status.NativeMeasurements.Valid() {
 		return errors.New("invalid native measurement usage snapshot")
+	}
+	if status.Multipath != nil && (status.Runtime != "running" || status.Multipath.Validate() != nil) {
+		return errors.New("invalid Linux multipath status")
 	}
 	if status.Schema != 3 || status.DeviceID == "" || control.ValidateDigest(status.ViewDigest) != nil || status.FactFrontier == nil ||
 		status.Preference.Validate() != nil || status.NetworkGeneration == "" ||

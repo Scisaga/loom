@@ -140,6 +140,30 @@ func (store *Store) ReadCatalog(id string) (control.ReleaseSet, error) {
 	return store.readCatalog(root, id)
 }
 
+// ReadArtifactRange reads a sample for comparison with a public download path.
+// Publication verifies the complete source and target artifacts independently.
+func (store *Store) ReadArtifactRange(artifact control.ReleaseArtifact, offset int64, sample []byte) error {
+	if artifact.Validate() != nil || uint64(artifact.Size) > maxPackageBytes || offset < 0 || len(sample) == 0 || offset > int64(artifact.Size)-int64(len(sample)) {
+		return errors.New("invalid release artifact sample coordinates")
+	}
+	root, err := os.OpenRoot(store.root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	file, err := openFile(root, digestPath("bin", artifact.Digest, ""), int64(artifact.Size))
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || info.Size() != int64(artifact.Size) {
+		return errors.New("release source differs from its signed size")
+	}
+	_, err = file.ReadAt(sample, offset)
+	return err
+}
+
 func (store *Store) readSignedCatalog(root *os.Root, id string) (control.ReleaseSet, error) {
 	var zero control.ReleaseSet
 	if control.ValidateDigest(id) != nil {

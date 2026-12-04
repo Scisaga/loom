@@ -4,17 +4,22 @@
 
 <h1 align="center">Loom</h1>
 
-<p align="center">基于 WireGuard 和 sing-box 的组网与选路工具。</p>
+<p align="center">基于 WireGuard、Hysteria2 和 sing-box 的组网与选路工具。</p>
 
 Loom 的控制、Enrollment、客户端运行和界面以[同一套设计](docs/README.md)为准。
 正式业务链的实施与验收进度见[实施状态](docs/progress.md)。
+
+第 191 代签名目录提供 Android 0.5.42（版本码 51）和 Windows 安装版 0.13.191。
+Windows 安装版、Portable TUN 和 Portable Mixed 均提供 x64 与 ARM64 包。
+[下载页](https://control.loom/releases) · [发布与验收记录](docs/progress.md#android-和-windows-固定出口路径界面发布)
 
 ## 产品模型
 
 Loom 管理可组合承担 `access`、`forward`、`internet_egress`、`control` 职责的节点，以及不受管的目标地址。
 最终出口是路径上的位置，不是节点类型。
-客户端当前选择一条获授权的互联网 Policy，由它唯一确定 Service；Service 保存探测网址及可选的目标限制。
-access 自动选入口，forward 在相同 Policy 与最终出口约束内继续选路；一跳直达与同出口中继可以同时存在。
+客户端可以启用多个获授的互联网 Service，每项选择一条获授的 Policy。Service 管理显式的流量范围和独立的探测网址，
+每台设备最多启用一个空范围兜底服务。access 自动选入口，forward 在相同 Policy 与最终出口约束内继续选路。
+固定出口允许经 WG 或 Hy2 一跳直达，也允许通过不同中继到达同一出口。连接可分配到不同路径，单条连接也可使用多条路径。
 授权配置与当前可用性分开：实际 transport 或业务结果才产生 `available / unavailable / unknown`。
 认证的 `.loom` 精确记录提供私有名称；有 `forward` 职责的节点可在 control 授权后共享等长虚拟前缀映射的局域网。
 
@@ -31,9 +36,8 @@ Android 和 Windows 提供原生页面、配置选择与实际路径显示。界
 [服务管理](assets/control-center/05-services.svg)统一包含互联网与[局域网服务](assets/control-center/05-services-lan.svg)，
 [策略管理](assets/control-center/06-policies.svg)为一个固定服务定义可复用的访问规则；
 [添加设备](assets/control-center/02-nodes-add-ssh.svg)先多选角色：纯 access 使用[二维码](assets/control-center/02-nodes-add-qr.svg)，
-含其他角色使用 SSH 或 [sh 脚本](assets/control-center/02-nodes-add-script.svg)；包含 access 时只选择策略，
-服务及规则由策略派生。设备可获授多条 Policy；客户端当前互联网只选择一条。设备详情修改可选集合，不替客户端选当前策略，也不修改共享规则。
-完整规则在策略页[创建](assets/control-center/06-policies-new.svg)、复制或编辑。
+含其他角色使用 SSH 或 [sh 脚本](assets/control-center/02-nodes-add-script.svg)。包含 access 时可授权策略集合，
+客户端按服务启用并选择策略。设备详情管理可选集合，共享规则在策略页[创建](assets/control-center/06-policies-new.svg)、复制或编辑。
 [统一设备详情](assets/control-center/02-nodes-detail.svg)按组合角色展示服务权限、当前路径、转发资源、
 共享 LAN 和重新添加入口，并保留独立的 RX／TX 历史；缺失观测以空档或 `unknown` 表示。
 添加后分别显示 [SSH 执行结果](assets/control-center/02-nodes-add-ssh-result.svg)、
@@ -54,15 +58,23 @@ Android 和 Windows 提供原生页面、配置选择与实际路径显示。界
 |---|---|
 | ![Loom 拓扑页面基线](assets/control-center/03-topology.svg) | ![Loom Service 设计资产，字段待按当前模型修订](assets/control-center/05-services.svg) |
 
-Windows 原生界面保留多配置侧栏、路径和详细信息；策略控件须按当前一条 Policy 的目标修订，
-不能因旧 Direct/Auto/固定出口截图而保留旧偏好模型。三种交付形态是
-Portable Mixed、Portable TUN 和 Installed；当前发行签名与实体机验收状态见[状态文档](docs/progress.md)。
+### 客户端当前路径
+
+连接页按服务展示固定出口、活跃路径数和逐路有效流量。Android 手机在路径条目右侧分两行显示下行和上行，
+平板与 Windows 将上下行并排分列。流量读数使用蓝紫色和常规字重。连接数、补发字节和完整节点链可在详情查看。
+
+Windows 支持在同一面板展开详情。示例图由原生客户端使用四条合成路径渲染。
 
 <p align="center">
-  <img src="clients/windows/testdata/ui-golden/connected.png" width="900" alt="Loom Windows 客户端界面基准">
+  <img src="clients/windows/testdata/ui-golden/connected.png" width="876" alt="Loom Windows 当前路径，四条线路分别显示下行和上行">
 </p>
 
-<p align="center"><sub>Windows · 同机测试 VM 的合成场景；图片不是生产连接证据。</sub></p>
+[Windows 路径详情](clients/windows/testdata/ui-golden/path-expanded.png) · [Android 与 Windows 原生场景](docs/clients/prototype-review.md#固定出口的当前路径)
+
+<p align="center">
+  <img src="clients/android/app/src/screenshotTestDebug/reference/io/github/scisaga/loom/HomeScreenshotTestKt/connectionFixedPaths_connection-fixed-paths_19522f27_0.png" width="300" alt="Loom Android 手机当前路径，上下行分两行显示">
+  <img src="clients/android/app/src/screenshotTestDebug/reference/io/github/scisaga/loom/HomeScreenshotTestKt/connectionFixedPathsTablet_connection-fixed-paths-tablet_be5ea333_0.png" width="640" alt="Loom Android 平板当前路径，分列显示四条线路的上下行">
+</p>
 
 两端的可编辑原型按原生布局整理。浅色使用暖白，深色使用石墨灰，主操作和选中项使用从蓝紫色 `#6061B6` 派生的配色。Loom 图标保留品牌紫，Windows 外框另表达目标圆角。
 Windows 连接页可对照[浅色稿](assets/client/windows/connected.svg)与[深色稿](assets/client/windows/connected-dark.svg)。

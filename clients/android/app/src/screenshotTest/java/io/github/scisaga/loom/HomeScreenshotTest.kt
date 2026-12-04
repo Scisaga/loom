@@ -142,6 +142,53 @@ fun connectionConnectedAuto() {
 }
 
 @PreviewTest
+@Preview(name = "connection-fixed-paths", widthDp = 412, heightDp = 915, locale = "zh-rCN", fontScale = 1.0f)
+@Composable
+fun connectionFixedPaths() {
+    FixedExitConnection(wide = false)
+}
+
+@PreviewTest
+@Preview(name = "connection-fixed-paths-tablet", widthDp = 1280, heightDp = 800, locale = "zh-rCN", fontScale = 1.0f)
+@Composable
+fun connectionFixedPathsTablet() {
+    FixedExitConnection(wide = true)
+}
+
+@Composable
+private fun FixedExitConnection(wide: Boolean) {
+    val domestic = "internet:demo-web"
+    val international = "internet:demo-api"
+    val exit = "demo-intl-exit"
+    val policy = "demo-api-fixed"
+    val route = connectedRoute.copy(
+        services = connectedRoute.services.map { it.copy(scopedInternet = true) },
+        fixedExits = mapOf(domestic to "demo-exit", international to exit),
+        currentPaths = listOf(
+            demoPaths[0].copy(service = domestic, serverChain = listOf("demo-exit")),
+            demoPaths[1].copy(service = international, serverChain = listOf(exit), finalExit = exit),
+        ),
+    )
+    val traffic = PathTrafficSnapshot(
+        at = Instant.parse("2030-01-01T00:00:20Z"),
+        paths = listOf(
+            ObservedPathTraffic("demo-api", policy, exit, listOf(exit), "WG", 19_293_798uL, 696_320uL, 0uL, 1),
+            ObservedPathTraffic("demo-api", policy, exit, listOf("demo-relay-a", exit), "Hy2", 11_219_763uL, 430_080uL, 65_536uL, 1),
+            ObservedPathTraffic("demo-api", policy, exit, listOf("demo-relay-b", exit), "WG", 6_501_171uL, 163_840uL, 0uL, 1),
+            ObservedPathTraffic("demo-api", policy, exit, listOf("demo-relay-c", exit), "Hy2", 3_984_589uL, 90_112uL, 16_384uL, 1),
+        ),
+    )
+    val profiles = if (wide) multipleProfiles else singleProfile
+    val state = homeState(HomeTab.CONNECTION, status = connectedStatus, profiles = profiles,
+        join = readyEnrollment, route = route).copy(
+        wideWindow = wide,
+        pathTraffic = traffic,
+        connectableProfiles = profiles.profiles.map(ConnectionProfile::id).toSet(),
+    )
+    LoomTheme { LoomHomeScreen(state) }
+}
+
+@PreviewTest
 @Preview(name = "connection-error", widthDp = 412, heightDp = 915, locale = "zh-rCN", fontScale = 1.0f)
 @Composable
 fun connectionError() {

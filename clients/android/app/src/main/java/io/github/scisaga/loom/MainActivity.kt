@@ -80,6 +80,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.scisaga.loom.enrollment.EnrollmentManager
 import io.github.scisaga.loom.enrollment.EnrollmentPhase
@@ -401,6 +404,28 @@ private fun LoomHomeRoute(
     val diagnosticsOwner = status.activeProfileId.takeIf {
         status.phase == ConnectionPhase.CONNECTED && it == activeRouteId
     }.orEmpty()
+    val trafficOwner = diagnosticsOwner.takeIf {
+        selectedTab == HomeTab.CONNECTION && activeRoute.running && activeRoute.fixedExits.isNotEmpty()
+    }.orEmpty()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var pathTraffic by remember(trafficOwner, status.viewDigest, activeRoute.networkGeneration) {
+        mutableStateOf<PathTrafficSnapshot?>(null)
+    }
+    LaunchedEffect(lifecycle, trafficOwner, status.viewDigest, activeRoute.networkGeneration) {
+        if (trafficOwner.isEmpty() || activeRoute.networkGeneration.isEmpty()) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            try {
+                while (true) {
+                    pathTraffic = withContext(Dispatchers.IO) {
+                        routeManager.currentPathTraffic(trafficOwner, status.viewDigest, activeRoute.networkGeneration)
+                    }
+                    delay(5_000)
+                }
+            } finally {
+                pathTraffic = null
+            }
+        }
+    }
     var diagnostics by remember(selectedTab, diagnosticsOwner, status.viewDigest) { mutableStateOf(DiagnosticsUiState()) }
     var scanProfileId by remember { mutableStateOf<String?>(null) }
     var profileSheet by remember { mutableStateOf(false) }
@@ -439,7 +464,10 @@ private fun LoomHomeRoute(
                 .getOrDefault("组件版本未知")
             try {
                 val usage = JSONObject(routeManager.measurementUsage(diagnosticsOwner).decodeToString())
-                DiagnosticsUiState(versions, projectDiagnosticMeasurements(usage))
+                val multipathBody = routeManager.multipathReadback(diagnosticsOwner)
+                val multipath = multipathBody.takeIf { it.isNotEmpty() }
+                    ?.let { projectDiagnosticMultipath(JSONObject(it.decodeToString())) }
+                DiagnosticsUiState(versions, projectDiagnosticMeasurements(usage), multipath = multipath)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -457,6 +485,7 @@ private fun LoomHomeRoute(
                 activeRoute = activeRoute,
                 notificationsAllowed = notificationsAllowed,
                 diagnostics = diagnostics,
+                pathTraffic = pathTraffic,
                 selectedTab = selectedTab,
                 evidenceTime = evidenceTime,
                 scanning = scanProfileId != null,
@@ -916,6 +945,8 @@ internal fun CurrentPathCard(
     profileId: String,
     profileName: String,
     evidenceTime: Instant = Instant.EPOCH,
+    pathTraffic: PathTrafficSnapshot? = null,
+    onOpenTraffic: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showingDetails by rememberSaveable(profileId) { mutableStateOf(true) }
@@ -926,6 +957,7 @@ internal fun CurrentPathCard(
         emptyList()
     }
     val showEvidence = running || route.businessEvidence.isNotEmpty()
+    val hasFixedPaths = running && route.fixedExits.isNotEmpty()
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = RoundedCornerShape(16.dp),
@@ -939,21 +971,21 @@ internal fun CurrentPathCard(
                 Row(Modifier.fillMaxWidth().then(inset), verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("当前路径", color = MaterialTheme.colorScheme.onSurface, fontSize = if (wide) 20.sp else 17.sp, fontWeight = FontWeight.Bold)
+                        Text("当前路径", color = MaterialTheme.colorScheme.onSurface, fontSize = if (wide) 20.sp else 17.sp)
                         if (wide && running && profileName.isNotBlank()) {
                             Text(profileName, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.testTag("path-profile-name"))
                         }
                     }
                     Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, shape = RoundedCornerShape(20.dp)) {
                         Text(if (running) "当前连接" else "未连接", color = if (running) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
                     }
                 }
                 if (!wide && running && profileName.isNotBlank()) {
                     Text(profileName, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = inset.testTag("path-profile-name"))
                 }
-                if (wide) {
+                if (wide || hasFixedPaths) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 } else if (showEvidence) {
                     BusinessEvidenceRows(route.businessEvidence, running, evidenceTime, modifier = inset)
@@ -964,23 +996,26 @@ internal fun CurrentPathCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = inset,
                     )
                     showingDetails -> {
-                        if (!wide) HorizontalDivider(divider, color = MaterialTheme.colorScheme.outlineVariant)
+                        if (!wide && !hasFixedPaths) HorizontalDivider(divider, color = MaterialTheme.colorScheme.outlineVariant)
                         Column(Modifier.fillMaxWidth().testTag("route-details-inline"),
                             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("路径详情", color = MaterialTheme.colorScheme.onSurface, fontSize = if (wide) 16.sp else 14.sp,
-                                fontWeight = FontWeight.Bold, modifier = inset)
+                            if (!hasFixedPaths) Text("路径详情", color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = if (wide) 16.sp else 14.sp, modifier = inset)
                             serviceScopes.forEachIndexed { index, scope ->
                                 key(scope) {
                                     if (index > 0) HorizontalDivider(divider, color = MaterialTheme.colorScheme.outlineVariant)
                                     Column(Modifier.fillMaxWidth().then(inset).testTag("route-detail-$scope"),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text(displayRouteService(scope), color = MaterialTheme.colorScheme.onSurface, fontSize = if (wide) 14.sp else 15.sp,
-                                            fontWeight = FontWeight.Bold)
+                                        verticalArrangement = Arrangement.spacedBy(if (scope in route.fixedExits && wide) 6.dp else 8.dp)) {
                                         val path = paths[scope]
-                                        if (path == null) {
-                                            Text("该服务当前没有已选路径", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                                        if (scope in route.fixedExits) {
+                                            FixedExitPaths(scope, route, pathTraffic, path, wide) { onOpenTraffic(scope) }
                                         } else {
-                                            RouteDetail(path, wide)
+                                            Text(displayRouteService(scope), color = MaterialTheme.colorScheme.onSurface, fontSize = if (wide) 14.sp else 15.sp)
+                                            if (path == null) {
+                                                Text("该服务当前没有已选路径", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                                            } else {
+                                                RouteDetail(path, wide)
+                                            }
                                         }
                                     }
                                 }
@@ -1008,9 +1043,9 @@ internal fun CurrentPathCard(
                         ) { Text("查看 ${serviceScopes.size} 项详情") }
                     }
                 }
-                if (wide && showEvidence) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    BusinessEvidenceRows(route.businessEvidence, running, evidenceTime, wide = true, modifier = inset)
+                if ((wide || hasFixedPaths) && showEvidence) {
+                    HorizontalDivider(divider, color = MaterialTheme.colorScheme.outlineVariant)
+                    BusinessEvidenceRows(route.businessEvidence, running, evidenceTime, wide = wide, modifier = inset)
                 }
                 if (showingDetails && serviceScopes.isNotEmpty()) {
                     if (wide) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

@@ -997,13 +997,20 @@ class LoomVpnService : VpnService(), PlatformInterface {
                             profileID, networkGenerationIdentity(selected.network), isCurrent,
                         )
                         if (refreshLocalNetwork || generationChanged && profile.requiresUnderlayReadback) {
-                            lifecycle.withLock {
-                                if (!isCurrent()) return@withLock
-                                // Refresh website exclusions and LAN conflict boundaries
-                                // before replacing capture on this physical network.
-                                startTunnelLocked(profileID)
+                            val retained = lifecycle.withLock {
+                                if (!isCurrent()) return@withLock false
+                                val next = runCatching {
+                                    EnrollmentManager.get(this@LoomVpnService).prepareRuntimeProfile(profileID)
+                                }.getOrNull()
+                                // Keep the same TUN and app connections when the
+                                // website exclusions and LAN boundaries agree.
+                                if (next?.viewDigest == owner.profile.viewDigest && next.config == owner.profile.config) {
+                                    return@withLock true
+                                }
+                                if (isCurrent()) startTunnelLocked(profileID)
+                                false
                             }
-                            return@runCatching
+                            if (!retained) return@runCatching
                         }
                         if (generationChanged) {
                             val apply = lifecycle.withLock {

@@ -13,6 +13,7 @@ type TargetRegistration struct {
 	Connection Connection
 	Host       string
 	Port       uint16
+	Datagram   *DatagramBinding
 }
 
 const registrationPrefix = "!loom-exec3!"
@@ -22,6 +23,9 @@ func (value TargetRegistration) Marshal(maxNodes int) (string, error) {
 		return "", errors.New("invalid registered transport binding")
 	}
 	request := Request{Operation: ResolveTarget, PolicyID: value.Connection.PolicyID, Context: &value.Connection.Path, Host: value.Host, Port: value.Port}
+	if value.Datagram != nil {
+		request.SetDatagram(*value.Datagram)
+	}
 	body, err := request.Marshal(maxNodes)
 	if err != nil {
 		return "", err
@@ -48,8 +52,12 @@ func UnmarshalRegistration(key string, maxNodes int) (TargetRegistration, error)
 	if err != nil {
 		return TargetRegistration{}, err
 	}
-	if request.Operation != ResolveTarget || request.Nonce != [16]byte{} {
+	if (request.Operation != ResolveTarget && request.Operation != BindDatagram) || request.Nonce != [16]byte{} || request.SessionID != 0 {
 		return TargetRegistration{}, errors.New("registered target has an invalid execution purpose")
 	}
-	return TargetRegistration{Principal: principal, Connection: Connection{PolicyID: request.PolicyID, Path: *request.Context}, Host: request.Host, Port: request.Port}, nil
+	value := TargetRegistration{Principal: principal, Connection: Connection{PolicyID: request.PolicyID, Path: *request.Context}, Host: request.Host, Port: request.Port}
+	if request.Operation == BindDatagram {
+		value.Datagram = &DatagramBinding{Identity: *request.Stream, Token: request.PathToken}
+	}
+	return value, nil
 }

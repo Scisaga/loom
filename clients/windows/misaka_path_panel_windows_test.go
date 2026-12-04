@@ -3,10 +3,36 @@
 package main
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"unsafe"
 )
+
+func TestGUICurrentPathsShowFourRowsAndExpandTrafficColumns(t *testing.T) {
+	app := newProfileGUITestWindow(t)
+	setFixedExitPathFixture(app)
+	row := &app.paths[0]
+	app.renderControls()
+	width := app.misakaContentEnd() - app.scale(200)
+	summary := app.misakaObservedPaths(*row, width)
+	if len(summary.rows) != 4 || summary.upX <= summary.downX || summary.retryX != 0 ||
+		!strings.Contains(app.skin.pathsText, "有效上行 680 KiB") || strings.Contains(app.skin.pathsText, "补发") {
+		t.Fatal("collapsed view does not display the two directional byte counts")
+	}
+	if os.Getenv("LOOM_UI_CAPTURE_DIR") != "" {
+		captureProfileGUIVisualScenario(t, app, "observed-paths")
+	}
+	procSendMessage.Call(app.hwnd, portableWMCommand, portableControlPathDetails, app.controls.pathsDetailsButton)
+	details := app.misakaObservedPaths(*row, width)
+	if !app.pathsExpanded || details.retryX <= details.upX || details.connectionsX >= details.downX ||
+		!strings.Contains(app.skin.pathsText, "补发 64 KiB") {
+		t.Fatal("detail control does not expose the per-path extra columns")
+	}
+	if os.Getenv("LOOM_UI_CAPTURE_DIR") != "" {
+		captureProfileGUIVisualScenario(t, app, "observed-paths-expanded")
+	}
+}
 
 // §7.3.3：实际像素应是连续面板与细分隔线，不能残留两张卡片之间的背景空隙。
 func TestGUIMisakaPathsShareOnePanel(t *testing.T) {

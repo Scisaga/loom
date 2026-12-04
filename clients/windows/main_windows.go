@@ -34,6 +34,7 @@ import (
 	"loom/internal/control"
 	"loom/internal/deviceclient"
 	"loom/internal/version"
+	"loom/protocol"
 )
 
 const serviceName = "LoomClient"
@@ -262,6 +263,7 @@ type windowsRuntimeStatus struct {
 	BlockedScopes        []string                        `json:"blocked_scopes,omitempty"`
 	Observations         []clientmodel.Observation       `json:"observations"`
 	ResourceObservations []control.Observation           `json:"resource_observations,omitempty"`
+	Multipath            *protocol.MultipathReadback     `json:"multipath,omitempty"`
 	Reported             bool                            `json:"reported"`
 	SelectorReadAt       string                          `json:"selector_read_at"`
 }
@@ -270,17 +272,16 @@ func windowsRuntimeStatusPath(root string) string {
 	return filepath.Join(root, "runtime", "status.json")
 }
 
-func writeWindowsRuntimeStatus(root string, lkg *control.DeviceViewEnvelope, activation clientadapter.Activation, reported bool, selectorReadAt time.Time, runtime ...control.RuntimeReadback) error {
-	status := windowsRuntimeStatus{Schema: 3, NetworkGeneration: activation.State.NetworkGeneration, DeviceID: lkg.View.DeviceID, ViewDigest: lkg.ViewDigest, RuntimeState: "running",
+func writeWindowsRuntimeStatus(root string, lkg *control.DeviceViewEnvelope, activation clientadapter.Activation, reported bool, selectorReadAt time.Time, runtime control.RuntimeReadback, multipath *protocol.MultipathReadback) error {
+	status := windowsRuntimeStatus{Schema: 3, NetworkGeneration: activation.State.NetworkGeneration, DeviceID: lkg.View.DeviceID, ViewDigest: lkg.ViewDigest, RuntimeState: runtime.State,
 		Preference: activation.State.Preference, Selections: activation.Selections, BlockedScopes: activation.BlockedScopes,
 		Observations: activation.State.Observations, ResourceObservations: activation.State.ResourceObservations, Reported: reported,
 		SelectorReadAt: selectorReadAt.UTC().Format(time.RFC3339Nano)}
-	if len(runtime) != 0 {
-		status.RuntimeState = runtime[0].State
-	}
 	if status.RuntimeState != "running" {
 		status.Selections, status.BlockedScopes = []clientadapter.SelectionStatus{}, nil
 		status.Observations, status.ResourceObservations = []clientmodel.Observation{}, nil
+	} else {
+		status.Multipath = multipath
 	}
 	body, err := json.MarshalIndent(status, "", "  ")
 	if err != nil {
@@ -703,6 +704,20 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 	readback := func() control.RuntimeReadback {
 		return windowsResourceReadback(lkg.ViewDigest, permissionCurrent, resourcesReady)
 	}
+	type observedPaths struct {
+		view, generation string
+		preference       clientmodel.Preference
+		value            *protocol.MultipathReadback
+	}
+	var latestPaths *observedPaths
+	writeStatus := func(active clientadapter.Activation, reported bool, at time.Time) error {
+		var paths *protocol.MultipathReadback
+		if latest := latestPaths; latest != nil && latest.view == lkg.ViewDigest && latest.generation == active.State.NetworkGeneration &&
+			latest.preference.Equal(active.State.Preference) {
+			paths = latest.value
+		}
+		return writeWindowsRuntimeStatus(root, lkg, active, reported, at, readback(), paths)
+	}
 	generation, err := windowsNetworkGeneration()
 	if err != nil {
 		return err
@@ -726,7 +741,7 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 	} else if !windowsActivationApplied(activation, routes, clientmodel.SelectorScopes(lkg.View)...) {
 		return activationErr
 	}
-	if err := writeWindowsRuntimeStatus(root, lkg, activation, false, selectorReadAt, readback()); err != nil {
+	if err := writeStatus(activation, false, selectorReadAt); err != nil {
 		return err
 	}
 	diagnosticContext, err := clientadapter.WithNativeDiagnostic(ctx, string(config), nil)
@@ -758,7 +773,7 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 			next, err := clientadapter.Activate(diagnosticContext, selector, routes, active.State, targets, time.Now, clientmodel.SelectorScopes(lkg.View)...)
 			if errors.Is(err, clientadapter.ErrResourcesNotReady) {
 				resourcesReady = false
-				return writeWindowsRuntimeStatus(root, lkg, *active, false, selectorReadAt, readback())
+				return writeStatus(*active, false, selectorReadAt)
 			}
 			if !windowsActivationApplied(next, routes, clientmodel.SelectorScopes(lkg.View)...) {
 				return errors.Join(err, errors.New("Windows progressive selector application was not confirmed"))
@@ -775,7 +790,7 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 				}
 				resourcesReady = ready && resourceErr == nil
 			}
-			return writeWindowsRuntimeStatus(root, lkg, *active, false, selectorReadAt, readback())
+			return writeStatus(*active, false, selectorReadAt)
 		}
 		recovery := &clientadapter.TCPRecoveryInput{Selector: selector, Routes: routes, State: active.State}
 		recovery.Progress = func(batch []clientmodel.Observation) error {
@@ -832,14 +847,14 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 		next, err := activateWindowsServices(diagnosticContext, selector, lkg.View, routes, active.State, false)
 		if errors.Is(err, clientadapter.ErrResourcesNotReady) {
 			resourcesReady = false
-			return writeWindowsRuntimeStatus(root, lkg, *active, false, selectorReadAt, readback())
+			return writeStatus(*active, false, selectorReadAt)
 		}
 		if !windowsActivationApplied(next, routes, clientmodel.SelectorScopes(lkg.View)...) {
 			return errors.Join(err, errors.New("Windows replacement selection was not confirmed"))
 		}
 		*active = next
 		selectorReadAt = time.Now()
-		return writeWindowsRuntimeStatus(root, lkg, *active, false, selectorReadAt, readback())
+		return writeStatus(*active, false, selectorReadAt)
 	}
 	// Only this goroutine applies runtime changes. Private workers accept
 	// authentication and send temporary notifications/snapshots, never selectors.
@@ -904,6 +919,8 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 				return errWindowsConfigurationPending
 			}
 			report.WireGuardCounters, _ = clientadapter.ObserveWireGuardCounters(attempt, current.View, time.Now)
+			multipath, _ := clientadapter.ObserveMultipath(attempt)
+			clientadapter.SetMultipathReport(&report, current.View, multipath)
 			return deviceclient.Report(attempt, store, report)
 		})
 	}()
@@ -981,7 +998,7 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 			if captureErr == nil && windowsReportMatches(result.attempt, lkg.ViewDigest, current.facts) {
 				lastReportAt, lastFacts, lastReportedView = time.Now(), result.attempt.facts, result.attempt.report.ViewDigest
 				reported := current.facts == windowsRuntimeFactsDigest(activation, componentReadbacks, readback())
-				if err := writeWindowsRuntimeStatus(root, lkg, activation, reported, selectorReadAt, readback()); err != nil {
+				if err := writeStatus(activation, reported, selectorReadAt); err != nil {
 					return err
 				}
 			}
@@ -1016,6 +1033,15 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 			} else {
 				next.State = refreshed
 			}
+			var traffic *protocol.MultipathReadback
+			if nextErr == nil || errors.Is(nextErr, clientmodel.ErrNoUsableCandidate) {
+				for _, scope := range clientmodel.SelectorScopes(lkg.View) {
+					if _, fixed := windowsFixedPolicy(lkg.View, next.State.Preference.PolicyForScope(scope)); fixed {
+						traffic, _ = clientadapter.ObserveMultipath(workContext)
+						break
+					}
+				}
+			}
 			cancel()
 			workMu.Lock()
 			cancelWork = nil
@@ -1042,11 +1068,21 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 				continue
 			}
 			activation = next
-			if !needsRouting {
+			pathChanged := traffic != nil && (latestPaths == nil || latestPaths.view != lkg.ViewDigest || latestPaths.generation != generation ||
+				!latestPaths.preference.Equal(activation.State.Preference) || traffic.ObservedAt-latestPaths.value.ObservedAt >= 30_000 ||
+				!reflect.DeepEqual(traffic.Paths, latestPaths.value.Paths))
+			if pathChanged {
+				latestPaths = &observedPaths{view: lkg.ViewDigest, generation: generation, preference: activation.State.Preference, value: traffic}
+			}
+			if !needsRouting && !pathChanged {
 				continue
 			}
-			selectorReadAt = time.Now()
-			if err := writeWindowsRuntimeStatus(root, lkg, activation, false, selectorReadAt, readback()); err != nil {
+			if needsRouting {
+				selectorReadAt = time.Now()
+			}
+			reported := !needsRouting && lastReportedView == lkg.ViewDigest &&
+				lastFacts == windowsRuntimeFactsDigest(activation, componentReadbacks, readback())
+			if err := writeStatus(activation, reported, selectorReadAt); err != nil {
 				return err
 			}
 			continue
@@ -1165,7 +1201,7 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 					activation = next
 				}
 				selectorReadAt = time.Now()
-				if err := writeWindowsRuntimeStatus(root, lkg, activation, false, selectorReadAt, readback()); err != nil {
+				if err := writeStatus(activation, false, selectorReadAt); err != nil {
 					return err
 				}
 			}
@@ -1201,7 +1237,7 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 			if nextErr != nil {
 				log.Printf("Windows candidate refresh completed with unavailable outcome: %v", nextErr)
 			}
-			return writeWindowsRuntimeStatus(root, lkg, activation, time.Since(lastReportAt) < 60*time.Second && lastReportedView == lkg.ViewDigest && lastFacts == windowsRuntimeFactsDigest(activation, componentReadbacks, readback()), selectorReadAt, readback())
+			return writeStatus(activation, time.Since(lastReportAt) < 60*time.Second && lastReportedView == lkg.ViewDigest && lastFacts == windowsRuntimeFactsDigest(activation, componentReadbacks, readback()), selectorReadAt)
 		}()
 		workCancel()
 		workMu.Lock()

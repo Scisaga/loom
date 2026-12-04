@@ -259,9 +259,12 @@ class EnrollmentManager private constructor(context: Context) {
                     val components = Loomcore.androidRuntimeComponents(appContext.packageCodePath, BuildConfig.LOOM_SOURCE_COMMIT, Libbox.version())
                     val addresses = readLocalInterfaceAddresses()
                     val observedAt = reportTimestamp(capturedAt)
+                    val multipath = if (runtime.optString("state") == "running")
+                        RouteManager.get(appContext).multipathReadback(profileId, routing.networkGeneration)
+                    else byteArrayOf()
                     val request = Loomcore.newAndroidReportRequest(
                         reserved, routing.preference, routing.resourceObservations, routing.observations, routing.selections, runtimeBytes,
-                        components, addresses, routing.networkGeneration, observedAt,
+                        components, addresses, multipath, routing.networkGeneration, observedAt,
                     )
                     val binding = request.reportBinding()?.takeIf { it.isNotEmpty() }
                         ?.toString(Charsets.UTF_8)

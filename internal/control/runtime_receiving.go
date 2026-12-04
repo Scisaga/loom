@@ -87,6 +87,10 @@ func executionPolicyProjection(view DeviceExecution, policy NetworkPolicy) (map[
 	}
 	local := containsString(policyExitNodes(view, policy.ID), view.DeviceID) && (service.Kind == "internet" && containsString(view.Responsibilities, "internet_egress") && policy.permitsLocalEgress(view.DeviceID) || service.Kind == "local_network" && containsString(view.Responsibilities, "forward") && policy.EntryScope.Allows(view.DeviceID))
 	value := map[string]any{"policy": hop, "forward_outbound": forward, "egress_outbound": egress, "public_internet": service.Kind == "internet", "allow_direct": service.Kind == "internet" && policy.AllowDirect != nil && *policy.AllowDirect, "local_egress": local}
+	if service.Kind == "internet" && value["allow_direct"] == false && policy.ExitScope != nil &&
+		policy.ExitScope.Mode == "only" && len(policy.ExitScope.NodeIDs) == 1 && containsString(hop.Exits, policy.ExitScope.NodeIDs[0]) {
+		value["fixed_exit"] = policy.ExitScope.NodeIDs[0]
+	}
 	if service.HasInternetScope() {
 		value["range_scoped"] = true
 	}

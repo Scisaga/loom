@@ -14,6 +14,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -40,6 +44,7 @@ internal data class HomeUiState(
     val selectedTab: HomeTab,
     val evidenceTime: Instant,
     val diagnostics: DiagnosticsUiState = DiagnosticsUiState(),
+    val pathTraffic: PathTrafficSnapshot? = null,
     val scanning: Boolean = false,
     val activePermissionRestorationWarning: Boolean = false,
     val wideWindow: Boolean = false,
@@ -80,6 +85,9 @@ internal fun LoomHomeScreen(state: HomeUiState, actions: HomeUiActions = HomeUiA
     val connectionScroll = rememberScrollState()
     val configurationScroll = rememberScrollState()
     val diagnosticsScroll = rememberScrollState()
+    var trafficScope by rememberSaveable(status.activeProfileId, status.viewDigest, status.phase, state.activeRoute.fixedExits) {
+        mutableStateOf("")
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -111,7 +119,10 @@ internal fun LoomHomeScreen(state: HomeUiState, actions: HomeUiActions = HomeUiA
                 )
             }
             when (state.selectedTab) {
-                HomeTab.CONNECTION -> if (state.wideWindow && viewedProfile != null) {
+                HomeTab.CONNECTION -> if (!state.wideWindow && trafficScope in state.activeRoute.fixedExits &&
+                    status.phase == ConnectionPhase.CONNECTED && state.activeRoute.running) {
+                    PathTrafficPage(trafficScope, state.activeRoute, state.pathTraffic, { trafficScope = "" }, Modifier.weight(1f))
+                } else if (state.wideWindow && viewedProfile != null) {
                     TabletConnectionPage(state, actions, activeProfile, connectionScroll, Modifier.weight(1f))
                 } else HomePage(
                     title = "连接",
@@ -151,6 +162,8 @@ internal fun LoomHomeScreen(state: HomeUiState, actions: HomeUiActions = HomeUiA
                             profileId = activeProfile?.id.orEmpty(),
                             profileName = activeProfile?.name.orEmpty(),
                             evidenceTime = state.evidenceTime,
+                            pathTraffic = state.pathTraffic,
+                            onOpenTraffic = { trafficScope = it },
                         )
                     }
                 }

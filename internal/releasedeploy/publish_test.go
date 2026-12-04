@@ -10,6 +10,7 @@ import (
 	"flag"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -201,23 +202,28 @@ func TestReviewedAllTargetsRequireIdentityHTTPAndConditionalReadback(t *testing.
 	badHTTP := false
 	transport.httpComplete = func() bool { return httpCalls.Load() == int64(len(set.Catalog.Entries)*len(inputs.DistributionURLs)) }
 	client := &http.Client{Transport: demoHTTP(func(request *http.Request) (*http.Response, error) {
-		httpCalls.Add(1)
+		if request.Method != http.MethodGet || request.Header.Get("Range") == "" {
+			return nil, errors.New("publisher requested more than a range")
+		}
 		name := strings.TrimPrefix(request.URL.Path, "/bin/")
 		file, err := os.Open(filepath.Join(*reviewedStore, "bin", name))
 		if err != nil {
 			return nil, err
 		}
-		info, err := file.Stat()
-		if err != nil {
-			file.Close()
-			return nil, err
+		defer file.Close()
+		recorder := httptest.NewRecorder()
+		http.ServeContent(recorder, request, name, time.Time{}, file)
+		response := recorder.Result()
+		if response.StatusCode != http.StatusPartialContent || response.ContentLength > httpsProbeBytes {
+			response.Body.Close()
+			return nil, errors.New("publisher requested an invalid sample range")
 		}
-		var body io.ReadCloser = file
 		if badHTTP {
-			file.Close()
-			body = io.NopCloser(strings.NewReader("demo wrong bytes"))
+			response.Body.Close()
+			response.Body = io.NopCloser(strings.NewReader(strings.Repeat("x", int(response.ContentLength))))
 		}
-		return &http.Response{StatusCode: http.StatusOK, Body: body, ContentLength: info.Size(), Header: http.Header{}}, nil
+		httpCalls.Add(1)
+		return response, nil
 	})}
 	events := []Result{}
 	options := Options{Config: config, ReloadConfig: func() (localconfig.Config, error) { return config, nil }, Inputs: func(context.Context) (control.ReleaseDeploymentInputs, error) { return inputs, nil }, Transport: transport, Source: *reviewedStore, Catalog: set.ID, PublicKey: key, HTTP: client, Observe: func(r Result) { events = append(events, r) }}

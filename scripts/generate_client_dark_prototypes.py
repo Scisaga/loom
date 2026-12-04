@@ -35,9 +35,9 @@ PALETTE = {
 LIGHT = {role: light for role, (light, _) in PALETTE.items()}
 DARK_PAINT = {light: dark for light, dark in PALETTE.values() if light != "#FFFFFF"}
 SAMPLES = {
-    "android": ("connection-ready", "connection-connected-auto", "profile-picker",
+    "android": ("connection-ready", "connection-connected-auto", "connection-connected-tablet", "profile-picker",
                 "connection-profile-viewed", "configuration-policy-selected", "diagnostics-connected-tablet"),
-    "windows": ("connected", "service-policy-picker", "profiles-empty", "join-error", "profile-rename"),
+    "windows": ("connected", "path-expanded", "service-policy-picker", "profiles-empty", "join-error", "profile-rename"),
 }
 CSS_PAINT = re.compile(r"(\b(?:fill|stroke|color)\s*:\s*)(#[0-9A-Fa-f]{6})\b")
 

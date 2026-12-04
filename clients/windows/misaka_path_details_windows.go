@@ -31,8 +31,14 @@ type misakaParagraphMetrics struct {
 
 // §7.2：测量与绘制共用 DirectWrite 格式和可用宽度，不能按字符数猜测正常换行。
 func (c *misakaCanvas) measureParagraph(text string, width, size int32, weights ...int32) (int32, error) {
+	metrics, err := c.measurePathText(text, width, size, weights...)
+	return max(1, int32(math.Ceil(float64(metrics.height)))), err
+}
+
+func (c *misakaCanvas) measurePathText(text string, width, size int32, weights ...int32) (misakaParagraphMetrics, error) {
+	var metrics misakaParagraphMetrics
 	if c == nil || c.closed || width <= 0 {
-		return 0, errors.New("[§7.2] 段落测量缺少有效画布或宽度")
+		return metrics, errors.New("[§7.2] 段落测量缺少有效画布或宽度")
 	}
 	previousError := c.err
 	defer func() { c.err = previousError }()
@@ -42,11 +48,11 @@ func (c *misakaCanvas) measureParagraph(text string, width, size int32, weights 
 	}
 	format := c.textFormat(misakaTextStyle{size: size, weight: weight, wrap: true, cjk: misakaTextHasCJK(text)})
 	if format == nil {
-		return 0, c.err
+		return metrics, c.err
 	}
 	characters, err := windows.UTF16FromString(text)
 	if err != nil {
-		return 0, err
+		return metrics, err
 	}
 	var layout *misakaCOMObject
 	args := misakaTextLayoutArgs{factory: c.writeFactory, text: &characters[0], length: uintptr(len(characters) - 1), format: format,
@@ -55,13 +61,12 @@ func (c *misakaCanvas) measureParagraph(text string, width, size int32, weights 
 	runtime.KeepAlive(characters)
 	defer misakaRelease(layout)
 	if err := misakaHRESULT("[§7.2] 创建详情段落测量", hr); err != nil {
-		return 0, err
+		return metrics, err
 	}
-	var metrics misakaParagraphMetrics
 	if err := misakaHRESULT("[§7.2] 读取详情段落高度", misakaCOMCall(layout, 60, uintptr(unsafe.Pointer(&metrics)))); err != nil {
-		return 0, err
+		return metrics, err
 	}
-	return max(1, int32(math.Ceil(float64(metrics.height)))), nil
+	return metrics, nil
 }
 
 func (app *portableGUI) misakaDetailParagraphHeight(text string, width, size int32, weight ...int32) int32 {

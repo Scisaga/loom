@@ -97,7 +97,7 @@ func (app *portableGUI) paintMisakaContent(c *misakaCanvas, snapshot portableGUI
 		c.Text("服务策略", misakaRect(main, s(240)+hint, s(72), s(32)), s(14), 500, colors.text, 0)
 		top := s(296) + hint
 		c.Fill(misakaRect(main, top, end-main, s(48)+app.misakaPathsHeight()+s(16)), colors.surface, s(12))
-		c.Text("当前选路", misakaRect(main+s(16), top, s(140), s(48)), s(14), 500, colors.text, 0)
+		c.Text("当前路径", misakaRect(main+s(16), top, s(140), s(48)), s(14), 400, colors.text, 0)
 		c.Fill(misakaRect(main, top+s(48)-s(1), end-main, s(1)), colors.divider, 0)
 	}
 }
@@ -425,11 +425,15 @@ func paintMisakaCheck(c *misakaCanvas, x, y int32, scale func(int32) int32, colo
 }
 
 func paintMisakaPathNode(c *misakaCanvas, x, y int32, index, count int, scale func(int32) int32, colors *misakaPalette) {
-	ink, fill := colors.muted, colors.sidebar
 	cx, cy := float32(x), float32(y)
 	outer, inner := float32(scale(34))/2, float32(scale(32))/2
 	c.Ellipse(cx, cy, outer, outer, colors.divider)
-	c.Ellipse(cx, cy, inner, inner, fill)
+	c.Ellipse(cx, cy, inner, inner, colors.sidebar)
+	paintMisakaPathGlyph(c, x, y, index, count, scale, colors.muted, colors.sidebar)
+}
+
+func paintMisakaPathGlyph(c *misakaCanvas, x, y int32, index, count int, scale func(int32) int32, ink, fill uint32) {
+	cx, cy := float32(x), float32(y)
 	stroke := max(int32(1), scale(1))
 	if index == count-1 {
 		// §1：目标地址使用地址球面符号，不把它绘成服务器。
@@ -563,6 +567,11 @@ func (app *portableGUI) drawMisakaPath(item *portableDrawItem) {
 	c.Fill(r, colors.surface, 0)
 	if !last {
 		c.Fill(misakaRect(r.left, r.bottom-s(1), r.right-r.left, s(1)), colors.divider, 0)
+	}
+	if row.Observed != nil {
+		app.paintMisakaObservedPaths(row, r)
+		app.finishMisakaPaint(item.dc)
+		return
 	}
 	color := colors.muted
 	if row.Health == "部分失败" {

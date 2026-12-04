@@ -172,6 +172,7 @@ internal class SelectorClient(
     }
 
     suspend fun readNativeObservations(): ByteArray = requestRaw("GET", "/loom/tcp-observations", null)
+    suspend fun readMultipath(): ByteArray = requestRaw("GET", "/loom/multipath", null)
 
     suspend fun readResourceDiagnostics(): ByteArray = requestRaw("GET", "/loom/resources", null)
 

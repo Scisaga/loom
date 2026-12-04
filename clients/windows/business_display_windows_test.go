@@ -10,6 +10,7 @@ import (
 
 	"loom/internal/clientmodel"
 	"loom/internal/control"
+	"loom/protocol"
 )
 
 func TestWindowsBusinessDisplayKeepsTargetsTimesAndFailureScope(t *testing.T) {
@@ -68,5 +69,32 @@ func TestWindowsBusinessDisplayKeepsTargetsTimesAndFailureScope(t *testing.T) {
 	other.Observations = append(slices.Clone(status.Observations), conflict)
 	if strings.Contains(windowsBusinessDetails(view, other, control.AccessSelectorScope, candidate, now), "https://web.example/ · 可用") {
 		t.Fatal("same-time conflict chose a winner")
+	}
+}
+
+func TestWindowsCurrentPathsShowDirectionalBytesForCurrentPolicy(t *testing.T) {
+	now := time.Date(2030, 1, 1, 0, 0, 20, 0, time.UTC)
+	view := control.DeviceView{DeviceID: "demo-client", Responsibilities: []string{"access"}, PolicyIDs: []string{"demo-policy"},
+		Services: []control.Service{{ID: "demo-internet", Kind: "internet"}},
+		Policies: []control.NetworkPolicy{{ID: "demo-policy", ServiceID: "demo-internet", Action: "allow",
+			EntryScope: control.PolicyScope{Mode: "any", NodeIDs: []string{}}, ExitScope: &control.PolicyScope{Mode: "only", NodeIDs: []string{"demo-exit"}}}},
+		Resources: []control.TransportResource{{ID: "demo-wg", Kind: "wireguard", OwnerNodeID: "demo-relay", AccessEnabled: true}},
+	}
+	status := windowsRuntimeStatus{RuntimeState: "running", Preference: clientmodel.Preference{Schema: 3, PolicyID: "demo-policy"},
+		Multipath: &protocol.MultipathReadback{ObservedAt: now.UnixMilli(), Paths: []protocol.MultipathPath{
+			{ServiceID: "demo-internet", PolicyID: "demo-policy", FinalExit: "demo-exit", FirstResource: "demo-wg",
+				Nodes: []string{"demo-relay", "demo-exit"}, State: "active", Download: "1900", Upload: "20", Reinjected: "0", Connections: 1},
+			{ServiceID: "demo-other-service", PolicyID: "demo-policy", FinalExit: "demo-exit", FirstResource: "demo-wg",
+				Nodes: []string{"demo-relay", "demo-exit"}, State: "active", Download: "99", Upload: "0", Reinjected: "0", Connections: 1},
+		}},
+	}
+	paths := windowsObservedPaths(view, status, control.AccessSelectorScope, now)
+	detail := formatWindowsPaths([]windowsPathDisplay{{Service: "demo-internet", Observed: paths}}, false)
+	if len(paths.Rows) != 1 || !strings.Contains(detail, "本机 › demo-relay › demo-exit") ||
+		!strings.Contains(detail, "有效下行 1.9 KiB") || !strings.Contains(detail, "有效上行 20 B") {
+		t.Fatal("Windows path summary did not use the selected service and Policy's observed bytes", detail)
+	}
+	if expired := windowsObservedPaths(view, status, control.AccessSelectorScope, now.Add(time.Minute)); expired.statusLabel() != "路径状态未知" || len(expired.Rows) != 0 {
+		t.Fatal("old path bytes were presented as current", expired)
 	}
 }

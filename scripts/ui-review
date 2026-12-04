@@ -23,6 +23,8 @@ readonly -a android_scenes=(
   connection-disconnected-unjoined
   connection-error
   connection-empty
+  connection-fixed-paths
+  connection-fixed-paths-tablet
   diagnostics-connected
   notification-warning
   profile-picker
@@ -75,7 +77,7 @@ write_android_metadata() {
   local commit
   commit=$(git -C "$repo_root" rev-parse HEAD)
   install -d "$review_root/android"
-  printf '{\n  "renderer": "Compose Layoutlib alpha16",\n  "viewport": "412x915dp",\n  "locale": "zh-rCN",\n  "font_scale": "1.0",\n  "source_commit": "%s"\n}\n' "$commit" \
+  printf '{\n  "renderer": "Compose Layoutlib alpha16",\n  "viewport": "412x915dp / 1280x800dp",\n  "locale": "zh-rCN",\n  "font_scale": "1.0",\n  "source_commit": "%s"\n}\n' "$commit" \
     >"$review_root/android/metadata.json"
 }
 

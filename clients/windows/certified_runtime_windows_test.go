@@ -51,7 +51,7 @@ func TestWindowsRuntimeReadyRequiresSelectorStatusWithoutBusinessSuccess(t *test
 		Selections: []clientadapter.SelectionStatus{{Scope: "service:demo-service", CandidateID: "demo-route", State: "unknown"}},
 	}
 	readAt := time.Date(2030, 1, 1, 0, 0, 20, 0, time.UTC)
-	if err := writeWindowsRuntimeStatus(root, lkg, activation, false, readAt); err != nil {
+	if err := writeWindowsRuntimeStatus(root, lkg, activation, false, readAt, control.RuntimeReadback{State: "running"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	status, err := readWindowsRuntimeStatus(root)

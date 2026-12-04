@@ -44,7 +44,29 @@ internal data class DiagnosticsUiState(
     val components: String = "正在检查…",
     val measurements: DiagnosticMeasurements? = null,
     val measurementError: String? = null,
+    val multipath: List<Pair<String, String>>? = null,
 )
+
+internal fun projectDiagnosticMultipath(value: JSONObject): List<Pair<String, String>> {
+    val paths = value.optJSONArray("paths") ?: return emptyList()
+    return (0 until paths.length()).mapNotNull { index ->
+        val path = paths.optJSONObject(index) ?: return@mapNotNull null
+        val nodes = path.optJSONArray("nodes") ?: return@mapNotNull null
+        val chain = (0 until nodes.length()).map { nodes.getString(it) }.joinToString(" → ")
+        val state = when (path.optString("state")) {
+            "active" -> "使用中"
+            "idle" -> "空闲后释放"
+            "no_gain" -> "收益不足"
+            "path_failed" -> "线路中断"
+            else -> "已关闭"
+        }
+        val up = path.optString("upload", "0")
+        val down = path.optString("download", "0")
+        val retry = path.optString("reinjected", "0")
+        val count = path.optInt("connections")
+        "$chain · ${path.optString("first_resource")}" to "下行 $down B · 上行 $up B · 补发 $retry B · $count 条连接 · $state"
+    }
+}
 
 internal data class DiagnosticMeasurements(
     val flights: List<Pair<String, Long>>,
@@ -239,6 +261,17 @@ private fun DiagnosticTrustBoundary(diagnostics: DiagnosticsUiState, wide: Boole
             if (dials == null) Text("未知", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp)
         }
         if (dials != null) Text(dials, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, lineHeight = 18.sp)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Text("固定出口业务路径", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        val paths = diagnostics.multipath
+        if (paths.isNullOrEmpty()) {
+            Text(if (paths == null) "未回读" else "当前窗口无业务数据", fontSize = 12.sp)
+        } else {
+            paths.forEach { (path, counts) ->
+                Text(path, fontSize = 13.sp)
+                Text(counts, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            }
+        }
         if (wide) Text(version, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
     }
 }

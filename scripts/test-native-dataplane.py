@@ -23,12 +23,13 @@ MODULES = (
 )
 TEST_GROUPS = (
     ("execution-and-transports", ".", (
-        "./common/loomprotocol", "./common/execution", "./common/sourcepool",
+        "./common/loomprotocol", "./common/execution", "./common/multipath", "./common/sourcepool",
         "./protocol/wireguard", "./protocol/hysteria2", "./protocol/group",
-        "./transport/wireguard", "./experimental/clashapi")),
+        "./transport/wireguard", "./experimental/clashapi", "./route")),
     ("quic", ".loom-sing-quic", ("./hysteria2",)),
     ("quic-congestion", ".loom-quic-go", ("./internal/ackhandler",)),
     ("wireguard", ".loom-wireguard", ("./conn", "./device")),
+    ("pause", ".loom-sing", ("./service/pause",)),
     ("gvisor", ".loom-sing-tun", (
         "-run=^TestGVisor(UDPForwarderPreservesFragmentedPayload|LazyConn.*)$", ".")),
 )

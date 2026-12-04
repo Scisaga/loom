@@ -2,6 +2,8 @@
 // are public UI projections and never persistence or authority inputs.
 package control
 
+import "loom/protocol"
+
 type Device struct {
 	WireGuardPublicKey string              `json:"wireguard_public_key,omitempty"`
 	ExpectedComponents []ComponentReadback `json:"expected_components"`
@@ -38,21 +40,22 @@ type Device struct {
 }
 
 type DeviceEvidence struct {
-	ServicePolicyIDs          *map[string]string    `json:"service_policy_ids,omitempty"`
-	EnabledInternetServiceIDs *[]string             `json:"enabled_internet_service_ids,omitempty"`
-	Freshness                 string                `json:"freshness"`
-	CurrentUntil              int64                 `json:"current_until,omitempty"`
-	LocalNetworks             *[]LocalNetworkPrefix `json:"local_networks,omitempty"`
-	PolicyID                  string                `json:"policy_id,omitempty"`
-	LANPolicyIDs              map[string]string     `json:"lan_policy_ids,omitempty"`
-	ReportedAt                string                `json:"reported_at"`
-	ReportSequence            U64                   `json:"report_sequence"`
-	ViewDigest                string                `json:"view_digest"`
-	NetworkGeneration         string                `json:"network_generation"`
-	Selections                []ReportSelection     `json:"selections,omitempty"`
-	Runtime                   *RuntimeReadback      `json:"runtime,omitempty"`
-	Components                []ComponentReadback   `json:"components,omitempty"`
-	Measurements              []WebObservation      `json:"measurements,omitempty"`
+	Multipath                 *protocol.MultipathReadback `json:"multipath,omitempty"`
+	ServicePolicyIDs          *map[string]string          `json:"service_policy_ids,omitempty"`
+	EnabledInternetServiceIDs *[]string                   `json:"enabled_internet_service_ids,omitempty"`
+	Freshness                 string                      `json:"freshness"`
+	CurrentUntil              int64                       `json:"current_until,omitempty"`
+	LocalNetworks             *[]LocalNetworkPrefix       `json:"local_networks,omitempty"`
+	PolicyID                  string                      `json:"policy_id,omitempty"`
+	LANPolicyIDs              map[string]string           `json:"lan_policy_ids,omitempty"`
+	ReportedAt                string                      `json:"reported_at"`
+	ReportSequence            U64                         `json:"report_sequence"`
+	ViewDigest                string                      `json:"view_digest"`
+	NetworkGeneration         string                      `json:"network_generation"`
+	Selections                []ReportSelection           `json:"selections,omitempty"`
+	Runtime                   *RuntimeReadback            `json:"runtime,omitempty"`
+	Components                []ComponentReadback         `json:"components,omitempty"`
+	Measurements              []WebObservation            `json:"measurements,omitempty"`
 }
 
 // WebObservation preserves the reported sample and adds only its display bound.

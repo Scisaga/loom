@@ -15,6 +15,8 @@ import io.github.scisaga.loom.security.EncryptedStore
 import io.github.scisaga.loom.vpn.ProbeResult
 import io.github.scisaga.loom.vpn.LoomVpnService
 import io.github.scisaga.loomcore.Loomcore
+import io.github.scisaga.loom.PathTrafficSnapshot
+import io.github.scisaga.loom.projectPathTraffic
 import io.github.scisaga.loomcore.AndroidRouteInputs
 import io.github.scisaga.loomcore.AndroidDeviceRequest
 import io.github.scisaga.loomcore.AndroidMeasurementObserver
@@ -73,6 +75,8 @@ data class RouteStatus(
     val businessEvidence: List<RouteBusinessStatus> = emptyList(),
     val running: Boolean = false,
     val scopesWithoutPath: List<String> = emptyList(),
+    internal val fixedExits: Map<String, String> = emptyMap(),
+    internal val networkGeneration: String = "",
     internal val presentation: RoutePresentation? = null,
 )
 
@@ -617,6 +621,41 @@ class RouteManager private constructor(context: Context) {
             running != null && synchronized(profiles) { profiles[profileId] }?.runningProfile === running
         }
         return Loomcore.androidMeasurementUsage(if (current) resources else byteArrayOf())
+    }
+
+    internal suspend fun multipathReadback(profileId: String, generation: String? = null): ByteArray {
+        val running = operation.withLock {
+            val state = synchronized(profiles) { profiles[profileId] }
+            state?.runningProfile?.takeIf { generation == null || state?.generation == generation }
+        } ?: return byteArrayOf()
+        val body = try {
+            SelectorClient(running.selectorConfig).readMultipath()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            return byteArrayOf()
+        }
+        return operation.withLock {
+            val state = synchronized(profiles) { profiles[profileId] }
+            if (state != null && state.runningProfile === running && (generation == null || state.generation == generation)) body else byteArrayOf()
+        }
+    }
+
+    internal suspend fun currentPathTraffic(profileId: String, viewDigest: String, generation: String): PathTrafficSnapshot? {
+        val running = operation.withLock {
+            val state = synchronized(profiles) { profiles[profileId] }
+            state?.runningProfile?.takeIf { it.viewDigest == viewDigest && state.generation == generation }
+        } ?: return null
+        val body = multipathReadback(profileId, generation)
+        if (body.isEmpty()) return null
+        return operation.withLock {
+            val state = synchronized(profiles) { profiles[profileId] }
+            if (state?.runningProfile !== running || state.generation != generation) return@withLock null
+            runCatching {
+                projectPathTraffic(JSONObject(body.decodeToString()), Instant.now(),
+                    running.nodeID, running.routeCatalog.transportByResource)
+            }.getOrNull()
+        }
     }
 
     private fun hasInitialSelectionLocked(profileId: String, profile: ManagedProfile): Boolean {
@@ -1409,6 +1448,7 @@ class RouteManager private constructor(context: Context) {
             observationDetail = observation,
             currentPaths = currentPaths,
             running = running,
+            networkGeneration = runtime.generation,
             presentation = RoutePresentation(profile?.routeCatalog, (if (running) runtime.runningProfile else runtime.availableProfile)?.routeCatalog,
                 route.choices, route.enabledInternetServices, hidden,
                 route.selectors.filter { runtime.actual[it.selector] == it.candidate }.associate { it.selector to it.candidate },
@@ -1468,7 +1508,12 @@ internal data class RouteCatalog(
     val allowedPoliciesByService by lazy {
         policyRows.filter { it.optString("action") == "allow" }.groupBy { it.optString("service_id") }
     }
-    val candidateScopes by lazy { JSONArray(routes).objects().associate { it.getString("id") to "access" } }
+    private val routeRows by lazy { JSONArray(routes).objects() }
+    val candidateScopes by lazy { routeRows.associate { it.getString("id") to "access" } }
+    val transportByResource by lazy {
+        routeRows.filter { it.optString("first_resource_id").isNotEmpty() }
+            .associate { it.getString("first_resource_id") to it.getString("transport") }
+    }
 }
 
 /** An immutable snapshot for visible UI readers. The VPN worker only consumes the core status. */
@@ -1488,6 +1533,7 @@ data class RoutePresentation internal constructor(
     internal fun render(status: RouteStatus, now: Instant): RouteStatus {
         val visibilityNow = now.toEpochMilli()
         val selectedScopes = linkedSetOf<String>()
+        val fixedExits = linkedMapOf<String, String>()
         val services = profile?.serviceRows.orEmpty().map { service ->
             val id = service.getString("id")
             val current=choices[id].orEmpty()
@@ -1499,17 +1545,26 @@ data class RoutePresentation internal constructor(
                 policyID == current || (hidden[policyID] ?: 0L) <= visibilityNow
             }.map { ServicePolicyOption(it.getString("id"), it.getString("name")) }
             if (status.running && enabled && options.any { it.id == current }) {
-                selectedScopes += when {
+                val scope = when {
                     kind == "local_network" -> "local_network:$id"
                     scopedInternet -> "internet:$id"
                     else -> "access"
+                }
+                selectedScopes += scope
+                if (kind == "internet") {
+                    val policy = profile?.allowedPoliciesByService?.get(id)?.firstOrNull { it.optString("id") == current }
+                    val exit = policy?.optJSONObject("exit_scope")
+                    val nodes = exit?.optJSONArray("node_ids")
+                    if (policy?.optBoolean("allow_direct") == false && exit?.optString("mode") == "only" && nodes?.length() == 1) {
+                        fixedExits[scope] = nodes.getString(0)
+                    }
                 }
             }
             ServicePolicyStatus(id, service.getString("name"), current, options, scopedInternet, enabled)
         }.filter { it.options.isNotEmpty() }
         return status.copy(available = status.available && services.isNotEmpty(), services = services,
             scopesWithoutPath = (selectedScopes - status.currentPaths.mapTo(hashSetOf(), RoutePathStatus::service)).toList(),
-            businessEvidence = businessEvidence(status.running, now), presentation = null)
+            businessEvidence = businessEvidence(status.running, now), fixedExits = fixedExits, presentation = null)
     }
 
     private val parsedSamples by lazy {

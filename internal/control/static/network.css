@@ -628,6 +628,10 @@ main {max-width:1586px;padding:28px 24px 24px}
 .paths-readbacks small {display:block;color:var(--dim);font-size:12px;overflow-wrap:anywhere}
 .paths-readbacks [data-end-to-end] {font-size:23px}
 .paths-readbacks a {margin-left:auto;color:var(--ok);font-size:12px}
+.paths-multipath .panel-heading {height:auto;min-height:42px;padding:9px 24px;gap:8px 16px;flex-wrap:wrap}
+.paths-multipath .panel-heading small,.paths-multipath td small {display:block;color:var(--dim);font-size:12px}
+.network-page .paths-multipath :is(th,td) {padding:8px 24px}
+.paths-multipath td:not(:first-child) {white-space:nowrap;font-variant-numeric:tabular-nums}
 .paths-tabs {gap:12px;padding:8px 20px 0;margin:0;align-items:stretch}
 .paths-tabs a {padding:0 8px;min-height:36px;display:flex;align-items:center}
 .paths-tabs .selected {background:transparent;border:0;border-bottom:2px solid var(--ok);border-radius:0;color:var(--ok)}

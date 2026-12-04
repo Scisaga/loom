@@ -44,7 +44,7 @@ func TestGUIMisakaChineseUsesSystemYaHeiInCanvasAndInputs(t *testing.T) {
 	if err := c.Begin(dc, bounds, 96); err != nil {
 		t.Fatal(err)
 	}
-	for _, label := range []string{"Loom", "当前选路", "demo 配置"} {
+	for _, label := range []string{"Loom", "当前路径", "demo 配置"} {
 		c.Text(label, bounds, 14, 400, misakaLight.text, 0)
 	}
 	if err := c.End(); err != nil {

@@ -61,6 +61,7 @@ internal fun TabletConnectionPage(
                     profileId = activeProfile?.id.orEmpty(),
                     profileName = activeProfile?.name.orEmpty(),
                     evidenceTime = state.evidenceTime,
+                    pathTraffic = state.pathTraffic,
                     modifier = Modifier.weight(1f),
                 )
             }

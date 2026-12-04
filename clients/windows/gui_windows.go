@@ -64,7 +64,7 @@ func (s portableGUISnapshot) equal(other portableGUISnapshot) bool {
 		s.detail == other.detail && s.hostname == other.hostname &&
 		s.routeSelected == other.routeSelected && s.routeBusy == other.routeBusy &&
 		s.routeDetail == other.routeDetail && equalRouteOptions(s.routeOptions, other.routeOptions) &&
-		slices.Equal(s.paths, other.paths) && slices.Equal(s.profiles, other.profiles) &&
+		equalWindowsPaths(s.paths, other.paths) && slices.Equal(s.profiles, other.profiles) &&
 		s.profilesReady == other.profilesReady && s.selectedProfile == other.selectedProfile &&
 		s.profileName == other.profileName && s.activeProfile == other.activeProfile && s.activeProfileName == other.activeProfileName &&
 		equalProfileDraft(s.profileDraft, other.profileDraft)

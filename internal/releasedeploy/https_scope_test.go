@@ -2,114 +2,114 @@ package releasedeploy
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"loom/internal/control"
 )
 
-type demoCatalogSource map[string]control.ReleaseSet
-
-func (source demoCatalogSource) Read() (control.ReleaseSet, error) {
-	return control.ReleaseSet{}, errors.New("no implicit current")
-}
-func (source demoCatalogSource) ReadCatalog(id string) (control.ReleaseSet, error) {
-	set, ok := source[id]
-	if !ok {
-		return control.ReleaseSet{}, errors.New("original metadata unavailable")
+func demoHTTPSProbe(body string) httpsProbe {
+	length := min(httpsProbeBytes, len(body))
+	offset := (len(body) - length) / 2
+	return httpsProbe{
+		artifact: control.ReleaseArtifact{
+			Name: "demo-package.zip", Digest: control.ReleaseDigest([]byte(body)), Size: control.U64(len(body)), Audience: "public", MediaType: "application/zip",
+		},
+		offset: int64(offset), sample: []byte(body[offset : offset+length]),
 	}
-	return set, nil
-}
-func (source demoCatalogSource) Open(context.Context, string, control.ReleaseArtifact) (io.ReadCloser, error) {
-	return nil, errors.New("metadata comparison must not open an artifact")
 }
 
-func demoPublicArtifact(body string) control.ReleaseArtifact {
-	return control.ReleaseArtifact{Name: "demo-package.zip", Digest: control.ReleaseDigest([]byte(body)), Size: control.U64(len(body)), Audience: "public", MediaType: "application/zip"}
+func demoRangeResponse(probe httpsProbe, body io.ReadCloser) *http.Response {
+	header := http.Header{}
+	header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", probe.offset, probe.offset+int64(len(probe.sample))-1, probe.artifact.Size))
+	return &http.Response{
+		StatusCode: http.StatusPartialContent, ContentLength: int64(len(probe.sample)), Header: header, Body: body,
+	}
 }
 
-func TestRetainedPublicArtifactsRequireEveryPreviousCatalog(t *testing.T) {
-	shared, oldOnly := demoPublicArtifact("demo-shared"), demoPublicArtifact("demo-old-only")
-	a, b := control.ReleaseDigest([]byte("demo-a")), control.ReleaseDigest([]byte("demo-b"))
-	source := demoCatalogSource{
-		a: {ID: a, Catalog: control.ReleaseCatalog{Entries: []control.ReleaseEntry{{Artifact: shared}, {Artifact: oldOnly}}}},
-		b: {ID: b, Catalog: control.ReleaseCatalog{Entries: []control.ReleaseEntry{{Artifact: shared}}}},
-	}
-	retained := retainedPublicArtifacts(source, []target{{previous: a}, {previous: b}})
-	if len(retained) != 1 || !retained[shared] {
-		t.Fatal("reuse did not take the intersection of actual old catalogs")
-	}
-	for _, prior := range []string{"", control.ReleaseDigest([]byte("demo-missing"))} {
-		if len(retainedPublicArtifacts(source, []target{{previous: a}, {previous: prior}})) != 0 {
-			t.Fatal("missing or unauthenticated old catalog reduced HTTPS verification")
+func TestHTTPSChecksOnlyTheRequestedRange(t *testing.T) {
+	body := strings.Repeat("a", 2048) + strings.Repeat("b", 1024) + strings.Repeat("c", 2048)
+	probe := demoHTTPSProbe(body)
+	var requested, verified, read atomic.Int64
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested.Add(1)
+		if r.Method != http.MethodGet || r.Header.Get("Range") != "bytes=2048-3071" || r.Header.Get("Accept-Encoding") != "identity" ||
+			r.URL.Path != "/bin/"+strings.TrimPrefix(probe.artifact.Digest, "sha256:") || r.URL.RawQuery != "" {
+			t.Errorf("unexpected HTTPS path or sample request")
 		}
-	}
-	changed := shared
-	changed.Size++
-	source[b] = control.ReleaseSet{ID: b, Catalog: control.ReleaseCatalog{Entries: []control.ReleaseEntry{{Artifact: changed}}}}
-	if len(retainedPublicArtifacts(source, []target{{previous: a}, {previous: b}})) != 0 {
-		t.Fatal("different artifact coordinates were reused")
+		http.ServeContent(w, r, probe.artifact.Name, time.Time{}, strings.NewReader(body))
+	}))
+	defer server.Close()
+	err := verifyHTTPS(context.Background(), server.Client(), []string{server.URL + "/"}, []httpsProbe{probe}, func(result Result) {
+		if result.Operation == "https_range" && result.Verified {
+			verified.Add(1)
+			read.Add(result.ReadBytes)
+		}
+	})
+	if err != nil || requested.Load() != 1 || verified.Load() != 1 || read.Load() != 1024 {
+		t.Fatal("HTTPS did not verify just the expected sample", err, requested.Load(), verified.Load(), read.Load())
 	}
 }
 
-func TestHTTPSDownloadsOnlyChangedBodiesAndRejectsMissingEvidence(t *testing.T) {
-	oldText, newText := "demo old package", "demo new package"
-	old, fresh := demoPublicArtifact(oldText), demoPublicArtifact(newText)
-	set := control.ReleaseSet{Catalog: control.ReleaseCatalog{Entries: []control.ReleaseEntry{{Artifact: old}, {Artifact: fresh}}}}
-	for _, mode := range []string{"cold", "mixed", "unchanged", "bad-metadata", "bad-body"} {
+func TestHTTPSRejectsWrongRangeOrSampleWithoutDownloadingPackages(t *testing.T) {
+	probe := demoHTTPSProbe(strings.Repeat("demo package body", 256))
+	for _, mode := range []string{"full", "redirect", "encoding", "offset", "total", "duplicate-range", "length", "wrong-bytes", "short", "extra"} {
 		t.Run(mode, func(t *testing.T) {
-			retained := map[control.ReleaseArtifact]bool{}
-			if mode != "cold" {
-				retained[old] = true
-			}
-			if mode == "unchanged" {
-				retained[fresh] = true
-			}
-			var gets, heads, verifiedBytes, closed atomic.Int64
+			var checked, closed, reads atomic.Int64
 			client := &http.Client{Transport: demoHTTP(func(request *http.Request) (*http.Response, error) {
-				text, artifact := newText, fresh
-				if strings.HasSuffix(request.URL.Path, strings.TrimPrefix(old.Digest, "sha256:")) {
-					text, artifact = oldText, old
+				checked.Add(1)
+				body := string(probe.sample)
+				response := demoRangeResponse(probe, nil)
+				switch mode {
+				case "full":
+					response.StatusCode = http.StatusOK
+					response.ContentLength = int64(probe.artifact.Size)
+				case "redirect":
+					response.StatusCode = http.StatusFound
+					response.Header.Set("Location", "https://other.example/")
+				case "encoding":
+					response.Header.Set("Content-Encoding", "gzip")
+				case "offset":
+					response.Header.Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(body)-1, probe.artifact.Size))
+				case "total":
+					response.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", probe.offset, probe.offset+int64(len(body))-1, probe.artifact.Size+1))
+				case "duplicate-range":
+					response.Header.Add("Content-Range", response.Header.Get("Content-Range"))
+				case "length":
+					response.ContentLength--
+				case "wrong-bytes":
+					body = strings.Repeat("x", len(body))
+				case "short":
+					body = body[:len(body)-1]
+				case "extra":
+					body += "x"
 				}
-				size := int64(artifact.Size)
-				if request.Method == http.MethodHead {
-					heads.Add(1)
-					text = ""
-					if mode == "bad-metadata" && artifact == old {
-						size++
-					}
-				} else {
-					gets.Add(1)
-					if mode == "bad-body" && artifact == fresh {
-						text = strings.Repeat("x", len(text))
-					}
-				}
-				return &http.Response{StatusCode: http.StatusOK, ContentLength: size, Header: http.Header{},
-					Body: &closedBody{Reader: strings.NewReader(text), closed: &closed}}, nil
+				response.Body = &closedBody{Reader: &countedTransfer{Reader: strings.NewReader(body), count: &reads}, closed: &closed}
+				return response, nil
 			})}
-			err := verifyHTTPS(context.Background(), client, []string{"https://a.example/", "https://b.example/"}, set, func(result Result) {
+			err := verifyHTTPS(context.Background(), client, []string{"https://demo.example/"}, []httpsProbe{probe}, func(result Result) {
 				if result.Verified {
-					verifiedBytes.Add(result.ReadBytes)
+					t.Error("invalid response marked verified")
 				}
-			}, retained)
-			if (err != nil) != (mode == "bad-metadata" || mode == "bad-body") || closed.Load() != gets.Load()+heads.Load() {
-				t.Fatal("HTTPS scope accepted wrong evidence or retained a connection", err)
+			})
+			if err == nil || checked.Load() != 1 || closed.Load() != 1 {
+				t.Fatal("invalid response was accepted, retried, or left open", err)
 			}
-			if err != nil {
-				return
-			}
-			wantGets, wantBytes := int64(2), int64(2*len(newText))
-			if mode == "cold" {
-				wantGets, wantBytes = 4, int64(2*(len(newText)+len(oldText)))
-			} else if mode == "unchanged" {
-				wantGets, wantBytes = 0, 0
-			}
-			if gets.Load() != wantGets || heads.Load() != 4-wantGets || verifiedBytes.Load() != wantBytes {
-				t.Fatal("unchanged body was downloaded or changed body was not fully verified", gets.Load(), heads.Load(), verifiedBytes.Load())
+			switch mode {
+			case "wrong-bytes", "short", "extra":
+				if reads.Load() == 0 || reads.Load() > httpsProbeBytes+1 {
+					t.Fatal("invalid sample read beyond the probe bound", reads.Load())
+				}
+			default:
+				if reads.Load() != 0 {
+					t.Fatal("the publisher read the body after rejecting the headers", reads.Load())
+				}
 			}
 		})
 	}

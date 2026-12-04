@@ -453,7 +453,7 @@ type androidSelection struct {
 
 const androidReportTimeLayout = "2006-01-02T15:04:05.000Z"
 
-func androidReport(state deviceclient.State, preferenceBody, resourceBody, observationsBody, selectionsBody, runtimeBody, componentsBody, interfaceAddresses []byte, generation, reportedAt string) (control.DeviceReport, error) {
+func androidReport(state deviceclient.State, preferenceBody, resourceBody, observationsBody, selectionsBody, runtimeBody, componentsBody, interfaceAddresses []byte, generation, reportedAt string, multipath ...[]byte) (control.DeviceReport, error) {
 	if state.LKG == nil || state.ReportSequence == 0 {
 		return control.DeviceReport{}, errors.New("Android report sequence has not been reserved")
 	}
@@ -569,17 +569,22 @@ func androidReport(state deviceclient.State, preferenceBody, resourceBody, obser
 	}
 	connected, _ := androidConnectedIPv4Prefixes(interfaceAddresses)
 	report.LocalNetworks = clientadapter.UnderlayNetworkReport(connected)
+	if len(multipath) > 0 && len(multipath[0]) > 0 {
+		if value, err := clientadapter.DecodeMultipathReadback(multipath[0]); err == nil {
+			clientadapter.SetMultipathReport(&report, state.LKG.View, value)
+		}
+	}
 	return control.SignDeviceReport(report, (&androidIdentity{state: state}).PrivateKey())
 }
 
 // Kotlin commits ReserveAndroidReportSequence before creating this call. Its
 // cancellation burns that sequence; it never writes identity or retries a number.
-func NewAndroidReportRequest(stateBody, preferenceBody, resourceBody, observationsBody, selectionsBody, runtimeBody, componentsBody, interfaceAddresses []byte, networkGeneration, reportedAt string) (*AndroidDeviceRequest, error) {
+func NewAndroidReportRequest(stateBody, preferenceBody, resourceBody, observationsBody, selectionsBody, runtimeBody, componentsBody, interfaceAddresses, multipath []byte, networkGeneration, reportedAt string) (*AndroidDeviceRequest, error) {
 	state, err := decodeState(stateBody)
 	if err != nil {
 		return nil, err
 	}
-	report, err := androidReport(state, preferenceBody, resourceBody, observationsBody, selectionsBody, runtimeBody, componentsBody, interfaceAddresses, networkGeneration, reportedAt)
+	report, err := androidReport(state, preferenceBody, resourceBody, observationsBody, selectionsBody, runtimeBody, componentsBody, interfaceAddresses, networkGeneration, reportedAt, multipath)
 	if err != nil {
 		return nil, err
 	}

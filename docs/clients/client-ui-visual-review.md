@@ -70,10 +70,13 @@ Windows 原生截图场景集中复用生产 `portableGUI`、真实 Win32 控件
 
 ## 场景集合与环境
 
-当前 Android 原生基准有十二个场景，固定为中文、浅色、`fontScale=1.0`、`412×915dp`：
+当前 Android 原生基准有十四个场景，固定为中文、浅色和 `fontScale=1.0`。手机使用 `412×915dp`，
+横屏平板使用 `1280×800dp`。
 
 - `connection-disconnected-unjoined`
 - `connection-connected-auto`
+- `connection-fixed-paths`
+- `connection-fixed-paths-tablet`
 - `connection-business-failed`
 - `connection-error`
 - `connection-empty`
@@ -97,9 +100,8 @@ Windows 原生截图场景集中复用生产 `portableGUI`、真实 Win32 控件
 - `viewport-bottom`
 - `fixed-tun`
 
-当前文件集合共二十一项；历史整组批准和严格复验覆盖当时的十九项（Android 十项、Windows 九项），
-不能将那份记录扩展成后来全部场景的验收。新增场景的批准、渲染和实际覆盖须分别核对，
-本轮文档审计只核对文件集合，没有重录或重新执行原生渲染。十九项历史证据见
+当前文件集合共二十三项。固定出口的手机、平板及 Windows 连接场景展示同一最终出口的逐路上下行。
+较早的整组批准和严格复验覆盖当时的十九项（Android 十项、Windows 九项）。历史证据见
 `deploy/evidence/2026-10-13-ui-baselines/result.json` 与[场景对照](prototype-review.md)。
 这不是目标场景数量上限，也不替代实际业务或实体终验；不得复制 SVG 充当 PNG 基准。
 

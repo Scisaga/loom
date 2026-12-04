@@ -142,7 +142,7 @@ private fun VerticalRouteChain(nodes: List<ChainNode>, edges: List<ChainEdge>) {
     }
 }
 
-private enum class RouteNodeType { PHONE, SERVER, TARGET }
+internal enum class RouteNodeType { PHONE, SERVER, TARGET }
 
 @Composable
 private fun RouteNode(label: String, detail: String, type: RouteNodeType, tag: String) {
@@ -183,10 +183,10 @@ private fun RouteEdge(label: String, detail: String, tag: String) {
 }
 
 @Composable
-private fun RouteNodeIcon(type: RouteNodeType) {
+internal fun RouteNodeIcon(type: RouteNodeType, modifier: Modifier = Modifier.size(32.dp)) {
     val color = MaterialTheme.colorScheme.onSurface
     Canvas(
-        Modifier.size(32.dp).semantics {
+        modifier.semantics {
             contentDescription = when (type) {
                 RouteNodeType.PHONE -> "本机图标"
                 RouteNodeType.SERVER -> "服务器图标"

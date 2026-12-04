@@ -1590,6 +1590,11 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 			return err
 		}
 		status = runtimeStatus(lkg, activation, false, readback)
+		if readback.State == "running" {
+			multipath, _ := clientadapter.ObserveMultipath(diagnosticContext)
+			clientadapter.SetMultipathReport(&report, lkg.View, multipath)
+			status.Multipath = report.Multipath
+		}
 		status.PossiblePermissionRestoration = store.PossiblePermissionRestoration()
 		if err := WriteStatus(options.Status, status); err != nil {
 			return err

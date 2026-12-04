@@ -464,6 +464,9 @@ func verifyReportViewFields(report DeviceReport, view DeviceView) error {
 	if err := verifyWireGuardCounters(report.WireGuardCounters, view); err != nil {
 		return err
 	}
+	if report.Multipath != nil && len(MultipathPathsForView(view, report.Multipath.Paths)) != len(report.Multipath.Paths) {
+		return errors.New("multipath observation is outside the authenticated view")
+	}
 	if report.Preference != nil || report.PolicyChoices != nil {
 		return errors.New("historical routing preferences cannot enter current reports")
 	}

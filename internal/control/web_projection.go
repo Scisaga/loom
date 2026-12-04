@@ -248,6 +248,9 @@ func projectWebObservations(snapshot *WebSnapshot, reports []DeviceReport, measu
 			runtime := report.Runtime
 			device.Evidence = &DeviceEvidence{Freshness: freshness, CurrentUntil: until, ReportedAt: device.LastReportAt, ReportSequence: report.ReportSequence, ViewDigest: report.ViewDigest, NetworkGeneration: report.NetworkGeneration, Selections: append([]ReportSelection{}, report.Selections...), Runtime: &runtime, Components: append([]ComponentReadback{}, report.Components...)}
 			device.Evidence.Measurements = append([]WebObservation{}, measurements[device.ID]...)
+			if freshness == "current" {
+				device.Evidence.Multipath = report.Multipath
+			}
 			device.Evidence.PolicyID = report.PolicyID
 			device.Evidence.LANPolicyIDs = report.LANPolicyIDs
 			device.Evidence.ServicePolicyIDs, device.Evidence.EnabledInternetServiceIDs = report.ServicePolicyIDs, report.EnabledInternetServiceIDs

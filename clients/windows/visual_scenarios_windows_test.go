@@ -5,8 +5,6 @@ package main
 import (
 	"os"
 	"testing"
-
-	"loom/internal/clientmodel"
 )
 
 // TestGUIVisualScenarios renders only synthetic state through the production Win32 UI.
@@ -17,6 +15,8 @@ func TestGUIVisualScenarios(t *testing.T) {
 	}
 	t.Run("connected", func(t *testing.T) {
 		app := newProfileGUITestWindow(t)
+		setFixedExitPathFixture(app)
+		app.renderControls()
 		captureProfileGUIVisualScenario(t, app, "connected")
 	})
 	t.Run("profiles-empty", func(t *testing.T) {
@@ -28,6 +28,8 @@ func TestGUIVisualScenarios(t *testing.T) {
 	})
 	t.Run("path-expanded", func(t *testing.T) {
 		app := newProfileGUITestWindow(t)
+		setFixedExitPathFixture(app)
+		app.renderControls()
 		procSendMessage.Call(app.hwnd, portableWMCommand, portableControlPathDetails, app.controls.pathsDetailsButton)
 		captureProfileGUIVisualScenario(t, app, "path-expanded")
 	})
@@ -67,16 +69,26 @@ func TestGUIVisualScenarios(t *testing.T) {
 	})
 	t.Run("fixed-tun", func(t *testing.T) {
 		app := newProfileGUITestWindow(t)
-		app.routeOptions = append(app.routeOptions, portableRouteOption{
-			Label:      "国内站点 / 最优出口 ✓",
-			Preference: clientmodel.Preference{Schema: 3, PolicyID: "demo-policy"},
-		})
-		app.routeSelected = 1
+		setFixedExitPathFixture(app)
 		app.paths = app.paths[:1]
 		app.detail = "系统 TUN 已启用；本地 HTTP/SOCKS 代理：127.0.0.1:1080。"
 		app.renderControls()
 		captureProfileGUIVisualScenario(t, app, "fixed-tun")
 	})
+}
+
+func setFixedExitPathFixture(app *portableGUI) {
+	app.routeOptions[0].Label = "境外 API / 固定出口 demo-intl-exit ✓"
+	app.paths[0], app.paths[1] = app.paths[1], app.paths[0]
+	row := &app.paths[0]
+	row.Chain = "本机 → demo-intl-exit → 目标"
+	row.SelectorReadAt = "2030-01-01T00:00:19Z"
+	row.Observed = &windowsFixedPaths{Exit: "demo-intl-exit", At: 1893456020000, Rows: []windowsObservedPath{
+		{FirstHop: "WG 直达", Chain: "demo-intl-exit", Down: "18.4 MiB", Up: "680 KiB", Reinjected: "0 B", Connections: 1},
+		{FirstHop: "Hy2 首跳", Chain: "demo-relay-a › demo-intl-exit", Down: "10.7 MiB", Up: "420 KiB", Reinjected: "64 KiB", Connections: 1},
+		{FirstHop: "WG 首跳", Chain: "demo-relay-b › demo-intl-exit", Down: "6.2 MiB", Up: "160 KiB", Reinjected: "0 B", Connections: 1},
+		{FirstHop: "Hy2 首跳", Chain: "demo-relay-c › demo-intl-exit", Down: "3.8 MiB", Up: "88 KiB", Reinjected: "16 KiB", Connections: 1},
+	}}
 }
 
 func configureVisualEmptyProfile(app *portableGUI, state portableGUIState, detail string) {

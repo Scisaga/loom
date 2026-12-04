@@ -414,26 +414,27 @@ func ValidateReportObservations(observations []Observation, networkGeneration st
 }
 
 type DeviceReport struct {
-	ServicePolicyIDs          *map[string]string    `json:"service_policy_ids,omitempty"`
-	EnabledInternetServiceIDs *[]string             `json:"enabled_internet_service_ids,omitempty"`
-	LANPolicyIDs              map[string]string     `json:"lan_policy_ids,omitempty"`
-	PolicyID                  string                `json:"policy_id,omitempty"`
-	WireGuardCounters         *WireGuardCounters    `json:"wireguard_counters,omitempty"`
-	Schema                    int                   `json:"schema"`
-	NetworkID                 string                `json:"network_id"`
-	DeviceID                  string                `json:"device_id"`
-	ReportSequence            U64                   `json:"report_sequence"`
-	ViewDigest                string                `json:"view_digest"`
-	NetworkGeneration         string                `json:"network_generation"`
-	ReportedAt                int64                 `json:"reported_at"`
-	Selections                []ReportSelection     `json:"selections"`
-	Preference                *ReportPreference     `json:"preference,omitempty"`
-	PolicyChoices             *[]PolicyChoice       `json:"policy_choices,omitempty"`
-	LocalNetworks             *[]LocalNetworkPrefix `json:"local_networks,omitempty"`
-	Observations              []Observation         `json:"observations"`
-	Runtime                   RuntimeReadback       `json:"runtime"`
-	Components                []ComponentReadback   `json:"components"`
-	Signature                 string                `json:"signature"`
+	ServicePolicyIDs          *map[string]string          `json:"service_policy_ids,omitempty"`
+	EnabledInternetServiceIDs *[]string                   `json:"enabled_internet_service_ids,omitempty"`
+	LANPolicyIDs              map[string]string           `json:"lan_policy_ids,omitempty"`
+	PolicyID                  string                      `json:"policy_id,omitempty"`
+	WireGuardCounters         *WireGuardCounters          `json:"wireguard_counters,omitempty"`
+	Multipath                 *protocol.MultipathReadback `json:"multipath,omitempty"`
+	Schema                    int                         `json:"schema"`
+	NetworkID                 string                      `json:"network_id"`
+	DeviceID                  string                      `json:"device_id"`
+	ReportSequence            U64                         `json:"report_sequence"`
+	ViewDigest                string                      `json:"view_digest"`
+	NetworkGeneration         string                      `json:"network_generation"`
+	ReportedAt                int64                       `json:"reported_at"`
+	Selections                []ReportSelection           `json:"selections"`
+	Preference                *ReportPreference           `json:"preference,omitempty"`
+	PolicyChoices             *[]PolicyChoice             `json:"policy_choices,omitempty"`
+	LocalNetworks             *[]LocalNetworkPrefix       `json:"local_networks,omitempty"`
+	Observations              []Observation               `json:"observations"`
+	Runtime                   RuntimeReadback             `json:"runtime"`
+	Components                []ComponentReadback         `json:"components"`
+	Signature                 string                      `json:"signature"`
 }
 
 func (report DeviceReport) unsigned() map[string]any {
@@ -450,6 +451,9 @@ func (report DeviceReport) unsigned() map[string]any {
 	}
 	if report.WireGuardCounters != nil {
 		value["wireguard_counters"] = *report.WireGuardCounters
+	}
+	if report.Multipath != nil {
+		value["multipath"] = *report.Multipath
 	}
 	if report.Preference != nil {
 		value["preference"] = *report.Preference
@@ -472,6 +476,17 @@ func (report DeviceReport) validateFields() error {
 	}
 	if report.WireGuardCounters != nil && (report.WireGuardCounters.Validate() != nil || report.Runtime.State != "running" || report.Runtime.AppliedViewDigest != report.ViewDigest) {
 		return errors.New("WG counters require the actual applied running instance")
+	}
+	if report.Multipath != nil {
+		if report.Multipath.Validate() != nil || report.Multipath.ObservedAt > report.ReportedAt ||
+			report.Runtime.State != "running" || report.Runtime.AppliedViewDigest != report.ViewDigest {
+			return errors.New("multipath observation requires the actual running View")
+		}
+		for _, path := range report.Multipath.Paths {
+			if report.SelectedPolicy(path.ServiceID) != path.PolicyID {
+				return errors.New("multipath path is outside the reported Service choice")
+			}
+		}
 	}
 	if report.Preference != nil && report.Preference.Validate() != nil {
 		return errors.New("device report preference is invalid")

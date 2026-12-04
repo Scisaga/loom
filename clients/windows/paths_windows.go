@@ -7,10 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,21 +26,120 @@ import (
 // populated row now comes from selector readback plus real transport/business
 // outcomes in the deletable runtime status projection.
 type windowsPathDisplay struct {
-	Service            string `json:"service"`
-	Candidate          string `json:"candidate,omitempty"`
-	Chain              string `json:"chain"`
-	Health             string `json:"health"`
-	MeasurementSummary string `json:"measurement_summary,omitempty"`
-	Comparison         string `json:"comparison,omitempty"`
-	SelectedQuality    string `json:"selected_quality"`
-	BestQuality        string `json:"best_quality"`
-	Reason             string `json:"reason"`
-	DecisionScope      string `json:"decision_scope,omitempty"`
-	UpdatedAt          string `json:"updated_at,omitempty"`
-	LinkLabels         string `json:"link_labels,omitempty"`
-	LinkDetails        string `json:"link_details,omitempty"`
-	BusinessDetails    string `json:"business_details,omitempty"`
-	SelectorReadAt     string `json:"selector_read_at,omitempty"`
+	Service            string             `json:"service"`
+	Candidate          string             `json:"candidate,omitempty"`
+	Chain              string             `json:"chain"`
+	Health             string             `json:"health"`
+	MeasurementSummary string             `json:"measurement_summary,omitempty"`
+	Comparison         string             `json:"comparison,omitempty"`
+	SelectedQuality    string             `json:"selected_quality"`
+	BestQuality        string             `json:"best_quality"`
+	Reason             string             `json:"reason"`
+	DecisionScope      string             `json:"decision_scope,omitempty"`
+	UpdatedAt          string             `json:"updated_at,omitempty"`
+	LinkLabels         string             `json:"link_labels,omitempty"`
+	LinkDetails        string             `json:"link_details,omitempty"`
+	BusinessDetails    string             `json:"business_details,omitempty"`
+	SelectorReadAt     string             `json:"selector_read_at,omitempty"`
+	Observed           *windowsFixedPaths `json:"observed,omitempty"`
+}
+
+type windowsFixedPaths struct {
+	Exit string
+	At   int64
+	Rows []windowsObservedPath
+}
+
+type windowsObservedPath struct {
+	FirstHop, Chain, Down, Up, Reinjected string
+	Connections                           uint32
+}
+
+func equalWindowsPaths(a, b []windowsPathDisplay) bool {
+	return slices.EqualFunc(a, b, func(left, right windowsPathDisplay) bool {
+		paths, otherPaths := left.Observed, right.Observed
+		left.Observed, right.Observed = nil, nil
+		if left != right || (paths == nil) != (otherPaths == nil) {
+			return false
+		}
+		return paths == nil || paths.Exit == otherPaths.Exit && paths.At == otherPaths.At && slices.Equal(paths.Rows, otherPaths.Rows)
+	})
+}
+
+func windowsFixedPolicy(view control.DeviceView, policyID string) (control.NetworkPolicy, bool) {
+	for _, policy := range view.Policies {
+		if policy.ID != policyID || !slices.Contains(view.PolicyIDs, policy.ID) || policy.Action != "allow" ||
+			policy.AllowDirect != nil && *policy.AllowDirect || policy.ExitScope == nil || policy.ExitScope.Mode != "only" ||
+			len(policy.ExitScope.NodeIDs) != 1 || policy.ExitScope.NodeIDs[0] == view.DeviceID {
+			continue
+		}
+		for _, service := range view.Services {
+			if service.ID == policy.ServiceID && service.Kind == "internet" {
+				return policy, true
+			}
+		}
+	}
+	return control.NetworkPolicy{}, false
+}
+
+func windowsObservedPaths(view control.DeviceView, status windowsRuntimeStatus, scope string, now time.Time) *windowsFixedPaths {
+	policy, fixed := windowsFixedPolicy(view, status.Preference.PolicyForScope(scope))
+	if !fixed {
+		return nil
+	}
+	result := &windowsFixedPaths{Exit: policy.ExitScope.NodeIDs[0]}
+	snapshot := status.Multipath
+	if status.RuntimeState != "running" || snapshot == nil || snapshot.ObservedAt <= 0 ||
+		snapshot.ObservedAt > now.UnixMilli() || now.UnixMilli()-snapshot.ObservedAt >= 60_000 {
+		return result
+	}
+	result.At = snapshot.ObservedAt
+	resources := make(map[string]string, len(view.Resources))
+	for _, resource := range view.Resources {
+		resources[resource.ID] = resource.Kind
+	}
+	for _, path := range control.MultipathPathsForView(view, snapshot.Paths) {
+		if path.PolicyID != policy.ID || path.ServiceID != policy.ServiceID || path.State != "active" {
+			continue
+		}
+		nodes := path.Nodes
+		kind := map[string]string{"wireguard": "WG", "hysteria2": "Hy2"}[resources[path.FirstResource]]
+		firstHop := kind + " 首跳"
+		if nodes[0] == view.DeviceID {
+			firstHop, nodes = "本机转发", nodes[1:]
+		} else if len(nodes) == 1 {
+			firstHop = kind + " 直达"
+		}
+		result.Rows = append(result.Rows, windowsObservedPath{FirstHop: firstHop, Chain: strings.Join(nodes, " › "),
+			Down: windowsPathByteCount(path.Download), Up: windowsPathByteCount(path.Upload),
+			Reinjected: windowsPathByteCount(path.Reinjected), Connections: path.Connections})
+	}
+	return result
+}
+
+func windowsPathByteCount(count string) string {
+	bytes, _ := strconv.ParseUint(count, 10, 64)
+	if bytes < 1024 {
+		return count + " B"
+	}
+	size := float64(bytes) / 1024
+	for _, unit := range []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"} {
+		if size < 1024 || unit == "EiB" {
+			return strings.TrimSuffix(fmt.Sprintf("%.1f", size), ".0") + " " + unit
+		}
+		size /= 1024
+	}
+	return count + " B"
+}
+
+func (paths *windowsFixedPaths) statusLabel() string {
+	if len(paths.Rows) != 0 {
+		return fmt.Sprintf("%d 条路径使用中", len(paths.Rows))
+	}
+	if paths.At == 0 {
+		return "路径状态未知"
+	}
+	return "暂无活跃业务"
 }
 
 // Business text is a one-way projection of the original authorized samples.
@@ -85,7 +186,7 @@ func windowsBusinessDetails(view control.DeviceView, status windowsRuntimeStatus
 			"业务采样："+windowsDetailTime(sample.ObservedAt)+" · 有效至："+windowsDetailTime(sample.ValidUntil))
 	}
 	if len(lines) == 0 {
-		return "业务目标：未知（没有当前授权探测目标）"
+		lines = append(lines, "业务目标：未知（没有当前授权探测目标）")
 	}
 	return strings.Join(lines, "\n")
 }
@@ -118,7 +219,7 @@ func readWindowsRuntimeStatus(root string) (windowsRuntimeStatus, error) {
 		return status, err
 	}
 	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) || status.Schema != 3 {
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) || status.Schema != 3 || status.Multipath != nil && status.Multipath.Validate() != nil {
 		return windowsRuntimeStatus{}, errors.New("Windows runtime status is invalid")
 	}
 	return status, nil
@@ -178,6 +279,9 @@ func (app *portableGUI) watchCurrentPaths(ctx context.Context, sequence uint64) 
 		}
 		var rows []windowsPathDisplay
 		if err == nil {
+			if !preference.Equal(status.Preference) {
+				status.Multipath = nil
+			}
 			now := time.Now()
 			byID := map[string]string{}
 			if lkg != nil {
@@ -220,11 +324,13 @@ func (app *portableGUI) watchCurrentPaths(ctx context.Context, sequence uint64) 
 				rows = append(rows, windowsPathDisplay{Service: selection.Scope, Candidate: selection.CandidateID,
 					Chain: byID[selection.CandidateID], Health: health, MeasurementSummary: summary, SelectedQuality: selected,
 					BestQuality: "当前 selector 候选", Reason: "selector 回读为当前候选", UpdatedAt: updated,
-					BusinessDetails: windowsBusinessDetails(lkg.View, status, selection.Scope, selection.CandidateID, now), SelectorReadAt: status.SelectorReadAt})
+					BusinessDetails: windowsBusinessDetails(lkg.View, status, selection.Scope, selection.CandidateID, now), SelectorReadAt: status.SelectorReadAt,
+					Observed: windowsObservedPaths(lkg.View, status, selection.Scope, now)})
 			}
 			for _, scope := range status.BlockedScopes {
 				rows = append(rows, windowsPathDisplay{Service: scope, Chain: "暂无可用路径", Health: "不可用", MeasurementSummary: "当前偏好下没有可用候选", Reason: "该服务 selector 已拒绝；其他服务继续运行",
-					BusinessDetails: windowsBusinessDetails(lkg.View, status, scope, "", now), SelectorReadAt: status.SelectorReadAt})
+					BusinessDetails: windowsBusinessDetails(lkg.View, status, scope, "", now), SelectorReadAt: status.SelectorReadAt,
+					Observed: windowsObservedPaths(lkg.View, status, scope, now)})
 			}
 
 		}
@@ -233,7 +339,7 @@ func (app *portableGUI) watchCurrentPaths(ctx context.Context, sequence uint64) 
 			app.mu.Unlock()
 			return
 		}
-		changed := !slices.Equal(app.paths, rows)
+		changed := !equalWindowsPaths(app.paths, rows)
 		if changed {
 			app.paths = slices.Clone(rows)
 		}
@@ -265,6 +371,15 @@ func formatWindowsPaths(rows []windowsPathDisplay, details bool) string {
 	var lines []string
 	for _, row := range rows {
 		line := row.Service + "：" + row.Chain + "（" + row.Health + "）"
+		if paths := row.Observed; paths != nil {
+			line = strings.TrimPrefix(row.Service, "internet:") + "　固定出口 " + paths.Exit + "　" + paths.statusLabel()
+			for _, path := range paths.Rows {
+				line += "\r\n" + path.FirstHop + "　本机 › " + path.Chain + "　有效下行 " + path.Down + "　有效上行 " + path.Up
+				if details {
+					line += fmt.Sprintf("　%d 条连接　补发 %s", path.Connections, path.Reinjected)
+				}
+			}
+		}
 		if details {
 			line += "\r\n候选：" + row.Candidate + "\r\n依据：" + row.Reason
 			if row.BusinessDetails != "" {

@@ -85,7 +85,7 @@ func TestNativeMultiForwardSocketBridge(t *testing.T) {
 	}
 	_ = target.SetDeadline(time.Now().Add(5 * time.Second))
 	var delay atomic.Int64
-	udp := StartNativeMultiForwardUDPBridge(t, ctx, a, b, "127.0.0.1:0", target.LocalAddr().String(), &delay)
+	udp := StartNativeMultiForwardUDPBridge(t, ctx, a, b, "127.0.0.1:0", target.LocalAddr().String(), &delay, 0)
 	var clients []*net.UDPConn
 	for i := 0; i < 2; i++ {
 		client, err := a.DialUDP(udp.Address)
@@ -507,14 +507,14 @@ func nativeMultiForwardOuterPins() (pins []*os.File, retErr error) {
 			}
 		}
 	}()
-	for _, kind := range []string{"user", "net", "mnt"} {
+	for offset, kind := range []string{"user", "net", "mnt"} {
 		pin, err := os.Open("/proc/self/ns/" + kind)
 		if err != nil {
 			return pins, err
 		}
 		pins = append(pins, pin)
 		current, err := pin.Stat()
-		initial, initialErr := os.Stat("/proc/1/ns/" + kind)
+		initial, initialErr := initialNamespaceInfo(kind, offset)
 		if err != nil || initialErr != nil || os.SameFile(current, initial) {
 			return pins, errors.New("socket fixture requires separate outer user, network and mount namespaces")
 		}
@@ -826,8 +826,8 @@ type nativeMultiForwardBridge struct {
 	filename    string
 }
 
-func (b *nativeMultiForwardBridge) pause(ctx context.Context, delay *atomic.Int64) bool {
-	timer := time.NewTimer(time.Duration(delay.Load()))
+func (b *nativeMultiForwardBridge) pause(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
@@ -873,7 +873,7 @@ func (b *nativeMultiForwardBridge) Close(t *testing.T) {
 
 // P belongs to the source namespace; Q is the owner's unmodified native
 // listener. Each source tuple gets one stable Q-side socket in the owner netns.
-func StartNativeMultiForwardUDPBridge(t *testing.T, ctx context.Context, source, owner *nativeMultiForwardNS, publicAddress, localAddress string, delay *atomic.Int64) *nativeMultiForwardBridge {
+func StartNativeMultiForwardUDPBridge(t *testing.T, ctx context.Context, source, owner *nativeMultiForwardNS, publicAddress, localAddress string, delay *atomic.Int64, bitsPerSecond int) *nativeMultiForwardBridge {
 	t.Helper()
 	listener, err := source.ListenUDP(publicAddress)
 	if err != nil {
@@ -883,11 +883,25 @@ func StartNativeMultiForwardUDPBridge(t *testing.T, ctx context.Context, source,
 	b.filename = filepath.Join(source.evidence, source.label+"-udp-"+strconv.Itoa(listener.LocalAddr().(*net.UDPAddr).Port)+"-bridge-cleanup.json")
 	b.add(listener)
 	t.Cleanup(func() { b.Close(t) })
+	waitPacket := func(size int, next *time.Time) bool {
+		latency := time.Duration(delay.Load())
+		if bitsPerSecond > 0 {
+			now := time.Now()
+			// Carry sub-millisecond wakeup overshoot forward under steady traffic.
+			if now.Sub(*next) > 5*time.Millisecond {
+				*next = now
+			}
+			*next = next.Add(time.Second * time.Duration(size*8) / time.Duration(bitsPerSecond))
+			latency += next.Sub(now)
+		}
+		return b.pause(ctx, latency)
+	}
 	b.workers.Add(1)
 	go func() {
 		defer b.workers.Done()
 		peers := map[netip.AddrPort]*net.UDPConn{}
 		buffer := make([]byte, 65535)
+		var outbound time.Time
 		for {
 			n, peer, err := listener.ReadFromUDPAddrPort(buffer)
 			if err != nil {
@@ -905,12 +919,13 @@ func StartNativeMultiForwardUDPBridge(t *testing.T, ctx context.Context, source,
 				go func(connection *net.UDPConn, destination netip.AddrPort) {
 					defer b.workers.Done()
 					data := make([]byte, 65535)
+					var inbound time.Time
 					for {
 						count, err := connection.Read(data)
 						if errors.Is(err, syscall.ECONNREFUSED) {
 							continue // Q may not have started its normal listener yet.
 						}
-						if err != nil || !b.pause(ctx, delay) {
+						if err != nil || !waitPacket(count, &inbound) {
 							return
 						}
 						if _, err := listener.WriteToUDPAddrPort(data[:count], destination); err != nil {
@@ -920,7 +935,7 @@ func StartNativeMultiForwardUDPBridge(t *testing.T, ctx context.Context, source,
 					}
 				}(upstream, peer)
 			}
-			if !b.pause(ctx, delay) {
+			if !waitPacket(n, &outbound) {
 				return
 			}
 			if _, err := upstream.Write(buffer[:n]); err == nil {

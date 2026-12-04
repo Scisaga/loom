@@ -9,8 +9,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"loom/internal/control"
 )
 
 func TestIndependentNodesOverlapAndSameNodeStopsOnFailure(t *testing.T) {
@@ -65,10 +63,9 @@ func TestIndependentNodesOverlapAndSameNodeStopsOnFailure(t *testing.T) {
 	}
 }
 
-func TestHTTPSRootsOverlapAndRequireCompleteBodies(t *testing.T) {
+func TestHTTPSRootsOverlapAndRequireCompleteSamples(t *testing.T) {
 	body := "demo artifact"
-	entry := control.ReleaseEntry{Artifact: control.ReleaseArtifact{Digest: control.ReleaseDigest([]byte(body)), Size: control.U64(len(body))}}
-	set := control.ReleaseSet{Catalog: control.ReleaseCatalog{Entries: []control.ReleaseEntry{entry}}}
+	probe := demoHTTPSProbe(body)
 	for _, truncated := range []bool{false, true} {
 		barrier := pairedOperations()
 		var closed atomic.Int64
@@ -80,9 +77,9 @@ func TestHTTPSRootsOverlapAndRequireCompleteBodies(t *testing.T) {
 			if truncated && r.URL.Host == "b.example" {
 				text = "demo"
 			}
-			return &http.Response{StatusCode: http.StatusOK, Body: &closedBody{Reader: strings.NewReader(text), closed: &closed}}, nil
+			return demoRangeResponse(probe, &closedBody{Reader: strings.NewReader(text), closed: &closed}), nil
 		})}
-		err := verifyHTTPS(context.Background(), client, []string{"https://a.example/", "https://b.example/"}, set, func(Result) {}, nil)
+		err := verifyHTTPS(context.Background(), client, []string{"https://a.example/", "https://b.example/"}, []httpsProbe{probe}, func(Result) {})
 		if (err != nil) != truncated || closed.Load() != 2 {
 			t.Fatal("HTTPS result ignored content or left a response running", err, closed.Load())
 		}

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="1166" viewBox="0 0 1280 1166" role="img"
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="1065" viewBox="0 0 1280 1065" role="img"
      aria-labelledby="title description" data-scene-id="connection-connected-tablet"
      font-family="Roboto, Noto Sans CJK SC, sans-serif">
   <title id="title">Loom Android · 平板路径详情</title>
-  <desc id="description">左栏显示 Loom A 和 Loom B 的连接开关。右栏依次展开 Loom A 的两条服务路径，以及各自的实际候选和回读时间。下方汇总两项服务的业务观测。</desc>
+  <desc id="description">左栏显示 Loom A 和 Loom B 的连接开关。右栏分列显示同一固定出口的四条实际路径、有效下行和上行，下方显示默认候选和业务观测。</desc>
   <defs>
     <symbol id="loom-mark" viewBox="127 112 1000 1000">
       <path d="M616 1108 c-67 -49 -118 -133 -129 -209 0 -6 0 -6 -14 -1 -75 27 -166 24 -239 -6 -13 -5 -14 -7 -11 -29 12 -80 53 -155 115 -211 l9 -8 -6 -5 c-61 -53 -100 -121 -114 -200 -5 -31 -5 -38 4 -42 57 -26 138 -34 203 -20 13 2 22 5 39 10 14 5 14 5 15 -2 9 -70 60 -155 121 -204 17 -15 18 -15 34 -2 47 37 87 93 107 151 7 20 16 52 16 60 0 4 1 4 12 0 72 -28 158 -27 236 3 17 6 17 7 15 27 -8 79 -49 159 -111 215 l-9 9 10 9 c61 53 105 139 114 219 2 15 1 16 -28 26 -75 25 -156 25 -227 -2 -4 -1 -8 -2 -8 -2 -1 0 -2 7 -3 15 -15 81 -60 152 -126 198 -12 9 -14 9 -25 1z M639 1084 c105 -82 142 -225 92 -356 -7 -18 -7 -17 -16 -17 -4 0 -8 1 -8 1 -1 1 1 7 4 15 32 78 30 170 -5 243 -16 35 -40 66 -68 88 -9 8 -11 8 -20 0 -47 -39 -82 -103 -93 -169 -1 -7 -2 -12 -2 -13 -1 0 -17 8 -17 9 -1 1 4 27 7 40 13 44 37 89 68 124 15 16 44 43 47 43 0 0 5 -3 11 -8z M638 1031 c77 -72 98 -200 50 -307 -3 -8 -5 -11 -7 -12 -2 -1 -17 -1 -18 0 -1 0 2 6 5 12 44 94 31 213 -31 278 -10 11 -12 10 -29 -12 -26 -36 -44 -83 -47 -128 0 -6 -1 -11 -1 -11 -1 0 -6 4 -16 11 -4 3 2 39 12 67 13 41 41 84 68 108 4 4 3 4 14 -6z M635 973 c24 -33 37 -74 40 -124 l0 -15 -10 -10 c-11 -11 -23 -25 -32 -38 -6 -8 -5 -9 -13 3 -9 13 -19 24 -30 36 l-10 10 0 13 c3 48 18 94 42 128 6 7 6 7 13 -3z M413 893 c79 -13 148 -56 193 -118 12 -17 11 -15 6 -26 -3 -6 -5 -10 -5 -10 0 0 -4 6 -9 13 -66 103 -190 147 -314 114 -20 -6 -21 -6 -14 -34 15 -60 54 -120 102 -158 9 -8 9 -7 0 -12 -9 -6 -8 -6 -18 2 -57 48 -97 120 -110 196 -2 14 -3 13 7 16 22 9 53 16 85 19 13 2 61 0 77 -2z M923 895 c30 -3 83 -16 89 -22 2 -2 -7 -43 -14 -64 -34 -100 -109 -176 -200 -203 -23 -7 -59 -13 -61 -11 -2 2 -8 16 -8 16 0 1 7 2 16 2 74 9 136 45 185 108 27 35 49 81 57 120 4 17 3 19 -13 24 -62 19 -135 15 -193 -9 -9 -4 -9 -5 -9 7 l0 10 9 3 c25 10 56 17 83 19 9 1 50 1 59 0z M400 854 c70 -9 134 -47 176 -104 7 -11 21 -34 21 -36 0 -2 -6 -24 -7 -25 0 -1 -4 5 -8 13 -38 76 -106 124 -190 134 -14 2 -49 1 -62 -1 -16 -3 -18 -5 -12 -21 14 -42 48 -88 87 -117 7 -5 13 -10 13 -10 0 -1 -17 -9 -18 -9 -5 0 -42 35 -56 52 -24 29 -46 72 -54 105 -3 11 -3 10 11 14 30 8 67 10 99 5z M926 854 c13 -1 39 -7 40 -9 2 -2 -8 -34 -17 -55 -43 -93 -125 -152 -220 -158 l-11 0 -6 9 c-3 5 -5 9 -5 9 0 1 8 1 18 1 56 0 107 23 153 69 29 29 59 79 63 104 1 10 -11 13 -53 12 -42 0 -71 -6 -107 -24 -12 -6 -11 -6 -10 5 1 4 1 9 1 10 0 3 1 3 13 8 45 19 93 26 141 19z M391 816 c30 -3 68 -16 91 -32 l6 -3 4 -15 c4 -16 10 -34 16 -47 4 -11 4 -11 -3 -11 -12 -2 -37 -6 -48 -9 -16 -4 -14 -4 -26 4 -38 25 -67 57 -86 96 -7 15 -7 16 0 17 10 1 36 1 46 0z M914 816 c3 -2 2 -5 -4 -18 -19 -39 -53 -75 -89 -97 l-8 -5 -11 3 c-15 4 -33 8 -45 9 -6 1 -11 2 -11 2 -1 0 1 7 4 14 6 17 12 36 15 48 l1 9 9 5 c27 15 55 25 85 30 10 1 51 1 54 0z M669 789 c-4 -19 -7 -27 -14 -39 -10 -18 -20 -39 -29 -64 -1 -4 -2 -5 -10 -9 -9 -5 -9 -5 -5 11 10 40 28 75 51 103 10 12 10 12 7 -2z M529 746 c14 -16 17 -20 25 -37 8 -17 22 -42 30 -54 5 -9 6 -24 1 -26 -7 -2 -13 5 -35 46 -15 28 -35 75 -35 83 0 2 7 -4 14 -12z M721 691 c25 -1 43 -3 61 -8 4 0 2 -2 -8 -5 -19 -6 -28 -7 -48 -6 -12 1 -29 1 -46 1 -36 -1 -37 -1 -33 11 2 7 1 6 24 7 12 0 23 1 26 1 2 0 13 0 24 -1z M525 681 c5 -10 5 -10 -7 -10 -120 -9 -223 -101 -248 -221 -4 -22 -4 -23 11 -28 61 -19 132 -16 192 7 5 2 9 3 10 3 0 0 0 -5 0 -10 l1 -9 -9 -4 c-62 -24 -145 -25 -216 -1 -17 5 -16 4 -14 15 15 104 74 190 160 235 34 17 63 25 108 30 8 1 7 2 12 -7z M638 655 l9 -4 0 -10 c1 -13 2 -12 -10 -19 l-9 -6 -10 6 -9 6 -1 11 0 11 9 5 c12 6 11 6 21 0z M683 651 c0 -1 6 -10 12 -21 18 -30 29 -54 39 -82 6 -19 6 -19 -4 -9 -16 16 -22 25 -30 42 -7 14 -25 48 -30 54 -2 3 -3 15 -1 16 1 2 13 1 14 0z M546 642 c3 -5 5 -9 5 -9 0 -1 -7 -1 -16 -1 -94 0 -185 -66 -216 -155 -7 -22 -6 -23 23 -27 44 -5 89 3 131 21 7 3 13 6 13 6 0 -1 -1 -5 -1 -11 l-1 -11 -11 -5 c-53 -22 -115 -26 -174 -12 -11 3 -10 3 -9 10 8 39 30 82 58 115 44 53 119 88 184 88 l9 0 5 -9z M902 622 c45 -39 79 -92 96 -151 5 -19 10 -43 10 -51 l1 -7 -14 -5 c-89 -30 -180 -22 -253 22 -40 25 -68 49 -93 83 l-7 10 4 7 c7 13 6 12 12 3 73 -104 198 -148 317 -110 12 4 13 4 8 27 -9 42 -31 88 -59 123 -8 10 -33 35 -42 41 -6 5 -6 5 2 11 9 6 8 6 18 -3z M542 610 c10 -1 27 -1 38 -1 l20 0 8 -5 c4 -2 8 -4 8 -5 0 0 -1 -2 -2 -4 l-1 -4 -43 0 c-45 1 -55 2 -81 7 -8 1 -14 3 -15 3 0 1 15 6 27 8 15 3 15 3 20 2 2 0 11 0 21 -1z M661 609 c5 -9 -53 -107 -73 -125 -3 -3 -3 0 1 14 4 17 8 26 14 37 12 18 31 52 34 60 1 2 4 5 11 10 11 7 11 7 13 4z M863 604 c48 -36 83 -90 98 -148 2 -7 3 -14 3 -14 -1 -1 -5 -3 -11 -4 -90 -23 -180 3 -247 69 -17 18 -42 51 -42 56 0 2 9 20 10 20 0 0 3 -4 5 -8 36 -66 102 -112 177 -124 12 -2 51 -2 64 0 19 4 21 5 17 17 -15 50 -55 103 -97 128 -1 1 -2 2 -2 2 0 1 17 10 19 10 0 0 3 -2 6 -4z M458 585 c12 -4 37 -9 48 -11 8 0 7 0 3 -10 -5 -13 -13 -36 -16 -49 -3 -13 -2 -12 -19 -21 -38 -19 -72 -26 -112 -25 -22 1 -23 1 -23 5 3 13 23 45 41 67 16 18 58 49 64 48 1 -1 7 -2 14 -4z M824 583 c35 -22 63 -53 81 -89 6 -12 11 -22 10 -23 -4 -3 -47 -2 -68 2 -26 5 -69 24 -82 35 0 1 -2 8 -4 17 -2 9 -6 23 -10 32 -6 19 -6 18 1 19 14 1 57 11 59 13 1 1 4 0 13 -6z M553 570 c1 -1 1 -2 -2 -7 -11 -21 -21 -55 -26 -82 -15 -86 17 -180 82 -245 20 -20 19 -20 40 0 44 45 71 101 82 165 1 6 2 11 2 11 0 1 4 -1 9 -4 l8 -4 0 -5 c-11 -74 -51 -146 -110 -198 -12 -10 -10 -10 -21 -1 -77 65 -122 167 -113 259 3 34 14 74 26 103 l4 9 9 0 c5 0 9 0 10 -1z M597 570 c0 -1 -4 -9 -8 -18 -43 -88 -35 -184 20 -258 15 -20 17 -21 27 -10 30 33 52 90 57 145 0 11 0 11 10 3 10 -7 9 -6 7 -19 -7 -62 -34 -117 -76 -161 l-7 -7 -8 8 c-51 50 -82 131 -77 200 3 35 12 70 28 103 l7 14 10 0 c5 0 10 0 10 0z M639 493 c5 -6 14 -17 22 -24 l13 -14 0 -8 c0 -44 -14 -93 -38 -130 -9 -14 -9 -14 -13 -8 -26 35 -42 84 -42 127 l0 11 12 12 c11 12 22 25 31 38 3 4 6 7 6 7 0 0 4 -5 9 -11z" transform="translate(0 1254) scale(1 -1)" fill="#764BA2" fill-rule="evenodd"/>
@@ -19,11 +19,6 @@
       <circle cx="8" cy="22" r="1"/>
       <path d="M15 10h9m-9 12h9"/>
     </symbol>
-    <symbol id="target-icon" viewBox="0 0 32 32">
-      <circle cx="16" cy="16" r="12"/>
-      <ellipse cx="16" cy="16" rx="5" ry="12"/>
-      <path d="M4 16h24"/>
-    </symbol>
   </defs>
   <style>
     svg { fill: #242527; }
@@ -32,10 +27,9 @@
     .small { font-size: 12px; }
     .label { font-size: 13px; }
     .section-title { font-size: 16px; font-weight: 700; }
-    .node-title { font-size: 14px; font-weight: 650; }
     .route-icon { fill: none; stroke: #242527; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
   </style>
-  <rect width="1280" height="1166" fill="#FAF7F3"/>
+  <rect width="1280" height="1065" fill="#FAF7F3"/>
   <g id="brand-header">
     <use href="#loom-mark" x="32" y="14" width="32" height="32"/>
     <text x="75" y="28" font-size="18" font-weight="500" letter-spacing="2">LOOM · Loom A</text>
@@ -67,89 +61,112 @@
     </g>
   </g>
   <g id="current-path-card">
-    <rect x="312" y="132" width="936" height="930" fill="#FFFFFF" data-fill-role="surface" rx="16"/>
-    <text x="336" y="172" font-size="20" font-weight="700">当前路径</text>
+    <rect x="312" y="132" width="936" height="829" fill="#FFFFFF" data-fill-role="surface" rx="16"/>
+    <text x="336" y="172" font-size="20">当前路径</text>
     <text x="434" y="172" class="label muted">Loom A</text>
     <rect x="1140" y="149" width="84" height="30" fill="#F2F2F1" rx="15"/>
-    <text x="1182" y="168" class="small" font-weight="600" text-anchor="middle">当前连接</text>
+    <text x="1182" y="168" class="small" text-anchor="middle">当前连接</text>
     <path d="M312 192H1248" stroke="#E3E3E7"/>
     <g id="route-detail">
-      <text x="336" y="224" class="section-title">路径详情</text>
-      <g id="route-domestic" transform="translate(0 238)">
-        <text x="336" y="17" class="node-title">demo-domestic</text>
-        <g id="route-chain">
-          <rect x="336" y="31" width="888" height="128" rx="12" fill="#FCFAF7"/>
-          <g fill="#F2F2F1">
-            <rect x="439" y="50" width="52" height="52" rx="12"/>
-            <rect x="754" y="50" width="52" height="52" rx="12"/>
-            <rect x="1069" y="50" width="52" height="52" rx="12"/>
+      <g id="route-domestic">
+        <text x="336" y="220" font-size="14">demo-domestic</text>
+        <text x="1224" y="220" class="label muted" text-anchor="end">暂无活跃业务</text>
+        <text x="336" y="243" class="label muted">默认候选</text>
+        <text x="409" y="243" class="label">demo-web-wg</text>
+      </g>
+      <path d="M312 261H1248" stroke="#E3E3E7"/>
+
+      <g id="route-international">
+        <text x="336" y="290" font-size="16">demo-international</text>
+        <text x="1224" y="290" class="label accent" text-anchor="end">4 条路径使用中</text>
+        <text x="336" y="315" class="label muted">固定出口</text>
+        <text x="409" y="315" font-size="15">demo-intl-exit</text>
+
+        <g id="observed-paths">
+          <g class="small muted">
+            <text x="352" y="340">首跳</text>
+            <text x="418" y="340">实际路径</text>
+            <text x="895" y="340" text-anchor="end">连接数</text>
+            <text x="999" y="340" text-anchor="end">有效下行</text>
+            <text x="1100" y="340" text-anchor="end">有效上行</text>
+            <text x="1208" y="340" text-anchor="end">补发字节</text>
           </g>
-          <use href="#phone-icon" x="447" y="58" width="36" height="36" class="route-icon"/>
-          <use href="#server-icon" x="762" y="58" width="36" height="36" class="route-icon"/>
-          <use href="#target-icon" x="1077" y="58" width="36" height="36" class="route-icon"/>
-          <path d="M499 76H746 M739 71l7 5-7 5 M814 76H1061 M1054 71l7 5-7 5"
-                fill="none" stroke="#7C7F89" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-          <g text-anchor="middle">
-            <text x="622.5" y="61" class="small muted">当前认证路径</text>
-            <text x="937.5" y="61" class="small muted">前往目标地址</text>
-            <text x="465" y="122" class="node-title">本机</text>
-            <text x="465" y="141" class="small muted">Android</text>
-            <text x="780" y="122" class="node-title">demo-exit</text>
-            <text x="780" y="141" class="small muted">入口 · 出口</text>
-            <text x="1095" y="122" class="node-title">目标地址</text>
-            <text x="1095" y="141" class="small muted">按实际请求访问</text>
+          <g transform="translate(0 350)" data-ui="observed-path">
+            <rect x="336" width="888" height="38" rx="8" fill="#FCFAF7"/>
+            <text x="352" y="24" font-size="12" class="muted">WG 直达</text>
+            <use href="#phone-icon" x="421" y="8" width="22" height="22" class="route-icon"/>
+            <text x="452" y="24" font-size="13">本机</text>
+            <path d="M486 16l3 3-3 3" fill="none" stroke="#7C7F89" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+            <use href="#server-icon" x="507" y="8" width="22" height="22" class="route-icon"/>
+            <text x="539" y="24" font-size="13">demo-intl-exit</text>
+            <g class="label" text-anchor="end">
+              <text x="895" y="24">1 条</text>
+              <text x="999" y="24" class="accent">18.4 MiB</text>
+              <text x="1100" y="24" class="accent">680 KiB</text>
+              <text x="1208" y="24">0 KiB</text>
+            </g>
+          </g>
+          <g transform="translate(0 394)" data-ui="observed-path">
+            <rect x="336" width="888" height="38" rx="8" fill="#FCFAF7"/>
+            <text x="352" y="24" font-size="12" class="muted">Hy2 首跳</text>
+            <use href="#phone-icon" x="421" y="8" width="22" height="22" class="route-icon"/>
+            <text x="452" y="24" font-size="13">本机</text>
+            <path d="M486 16l3 3-3 3 M633 16l3 3-3 3" fill="none" stroke="#7C7F89" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+            <use href="#server-icon" x="507" y="8" width="22" height="22" class="route-icon"/>
+            <text x="539" y="24" font-size="13">demo-relay-a</text>
+            <use href="#server-icon" x="655" y="8" width="22" height="22" class="route-icon"/>
+            <text x="687" y="24" font-size="13">demo-intl-exit</text>
+            <g class="label" text-anchor="end">
+              <text x="895" y="24">1 条</text>
+              <text x="999" y="24" class="accent">10.7 MiB</text>
+              <text x="1100" y="24" class="accent">420 KiB</text>
+              <text x="1208" y="24">64 KiB</text>
+            </g>
+          </g>
+          <g transform="translate(0 438)" data-ui="observed-path">
+            <rect x="336" width="888" height="38" rx="8" fill="#FCFAF7"/>
+            <text x="352" y="24" font-size="12" class="muted">WG 首跳</text>
+            <use href="#phone-icon" x="421" y="8" width="22" height="22" class="route-icon"/>
+            <text x="452" y="24" font-size="13">本机</text>
+            <path d="M486 16l3 3-3 3 M633 16l3 3-3 3" fill="none" stroke="#7C7F89" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+            <use href="#server-icon" x="507" y="8" width="22" height="22" class="route-icon"/>
+            <text x="539" y="24" font-size="13">demo-relay-b</text>
+            <use href="#server-icon" x="655" y="8" width="22" height="22" class="route-icon"/>
+            <text x="687" y="24" font-size="13">demo-intl-exit</text>
+            <g class="label" text-anchor="end">
+              <text x="895" y="24">1 条</text>
+              <text x="999" y="24" class="accent">6.2 MiB</text>
+              <text x="1100" y="24" class="accent">160 KiB</text>
+              <text x="1208" y="24">0 KiB</text>
+            </g>
+          </g>
+          <g transform="translate(0 482)" data-ui="observed-path">
+            <rect x="336" width="888" height="38" rx="8" fill="#FCFAF7"/>
+            <text x="352" y="24" font-size="12" class="muted">Hy2 首跳</text>
+            <use href="#phone-icon" x="421" y="8" width="22" height="22" class="route-icon"/>
+            <text x="452" y="24" font-size="13">本机</text>
+            <path d="M486 16l3 3-3 3 M633 16l3 3-3 3" fill="none" stroke="#7C7F89" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+            <use href="#server-icon" x="507" y="8" width="22" height="22" class="route-icon"/>
+            <text x="539" y="24" font-size="13">demo-relay-c</text>
+            <use href="#server-icon" x="655" y="8" width="22" height="22" class="route-icon"/>
+            <text x="687" y="24" font-size="13">demo-intl-exit</text>
+            <g class="label" text-anchor="end">
+              <text x="895" y="24">1 条</text>
+              <text x="999" y="24" class="accent">3.8 MiB</text>
+              <text x="1100" y="24" class="accent">88 KiB</text>
+              <text x="1208" y="24">16 KiB</text>
+            </g>
           </g>
         </g>
-        <text x="336" y="184" class="label muted">候选结果</text>
-        <rect x="400" y="167" width="48" height="24" fill="#F2F2F1" rx="12"/>
-        <text x="424" y="183" class="small" font-weight="600" text-anchor="middle">可用</text>
-        <text x="512" y="184" class="label muted">实际候选</text>
-        <text x="580" y="184" class="label">demo-web-wg</text>
-        <text x="882" y="184" class="label muted">选择回读</text>
-        <text x="948" y="184" class="label">2030-01-02T03:04:06Z</text>
+
+        <text x="336" y="543" class="label muted">默认候选</text>
+        <text x="409" y="543" class="label">WG 直达 demo-intl-exit</text>
+        <text x="740" y="543" class="small muted">选择回读  03:04:09 UTC</text>
+        <text x="1224" y="543" class="small muted" text-anchor="end">业务回读  03:04:20 UTC</text>
       </g>
-      <path d="M312 444H1248" stroke="#E3E3E7"/>
-      <g id="route-international" transform="translate(0 456)">
-        <text x="336" y="17" class="node-title">demo-international</text>
-        <g id="route-international-chain">
-          <rect x="336" y="31" width="888" height="128" rx="12" fill="#FCFAF7"/>
-          <g fill="#F2F2F1">
-            <rect x="412" y="50" width="52" height="52" rx="12"/>
-            <rect x="640" y="50" width="52" height="52" rx="12"/>
-            <rect x="868" y="50" width="52" height="52" rx="12"/>
-            <rect x="1096" y="50" width="52" height="52" rx="12"/>
-          </g>
-          <use href="#phone-icon" x="420" y="58" width="36" height="36" class="route-icon"/>
-          <use href="#server-icon" x="648" y="58" width="36" height="36" class="route-icon"/>
-          <use href="#server-icon" x="876" y="58" width="36" height="36" class="route-icon"/>
-          <use href="#target-icon" x="1104" y="58" width="36" height="36" class="route-icon"/>
-          <path d="M472 76H632 M625 71l7 5-7 5 M700 76H860 M853 71l7 5-7 5 M928 76H1088 M1081 71l7 5-7 5"
-                fill="none" stroke="#7C7F89" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-          <g text-anchor="middle">
-            <text x="552" y="61" class="small muted">入口接入</text>
-            <text x="780" y="61" class="small muted">节点中继</text>
-            <text x="1008" y="61" class="small muted">前往目标地址</text>
-            <text x="438" y="122" class="node-title">本机</text>
-            <text x="438" y="141" class="small muted">Android</text>
-            <text x="666" y="122" class="node-title">demo-relay</text>
-            <text x="666" y="141" class="small muted">入口 · 转发</text>
-            <text x="894" y="122" class="node-title">demo-intl-exit</text>
-            <text x="894" y="141" class="small muted">出口</text>
-            <text x="1122" y="122" class="node-title">目标地址</text>
-            <text x="1122" y="141" class="small muted">按实际请求访问</text>
-          </g>
-        </g>
-        <text x="336" y="184" class="label muted">候选结果</text>
-        <rect x="400" y="167" width="48" height="24" fill="#F2F2F1" rx="12"/>
-        <text x="424" y="183" class="small" font-weight="600" text-anchor="middle">可用</text>
-        <text x="512" y="184" class="label muted">实际候选</text>
-        <text x="580" y="184" class="label">demo-intl-wg</text>
-        <text x="882" y="184" class="label muted">选择回读</text>
-        <text x="948" y="184" class="label">2030-01-02T03:04:09Z</text>
-      </g>
-      <path d="M312 662H1248" stroke="#E3E3E7"/>
+      <path d="M312 561H1248" stroke="#E3E3E7"/>
     </g>
-    <g id="business-evidence" transform="translate(0 662)">
+    <g id="business-evidence" transform="translate(0 561)">
       <text x="336" y="28" class="section-title">业务观测</text>
       <g class="small muted">
         <text x="352" y="56">服务与目标</text>
@@ -215,13 +232,13 @@
         </g>
       </g>
     </g>
-    <g id="route-actions" transform="translate(0 986)">
+    <g id="route-actions" transform="translate(0 885)">
       <path d="M312 0H1248" stroke="#E3E3E7"/>
       <rect x="1112" y="16" width="112" height="44" rx="12" fill="none" stroke="#7C7F89"/>
       <text x="1168" y="44" class="accent" font-size="14" font-weight="600" text-anchor="middle">收起</text>
     </g>
   </g>
-  <g id="bottom-navigation" transform="translate(0 1086)">
+  <g id="bottom-navigation" transform="translate(0 985)">
     <rect width="1280" height="80" fill="#FFFFFF" data-fill-role="surface"/>
     <path d="M0 0H1280" stroke="#E3E3E7"/>
     <rect x="401" y="12" width="62" height="30" fill="#EBEBF6" rx="16"/>

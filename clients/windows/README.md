@@ -20,6 +20,11 @@ that Service's saved policy for reuse. Each enabled Service matches original
 targets against its certified range. Probe URLs provide business observations.
 LAN choices remain independent. See the [current business baseline](../../docs/core/control-model.md#服务与策略的当前业务基线).
 
+For a fixed exit, **当前路径** shows each active path and its effective download
+and upload bytes in separate columns. **详细信息** adds the connection count and
+reinjected bytes for each path.
+[Current Paths screenshot](testdata/ui-golden/connected.png) · [Expanded details](testdata/ui-golden/path-expanded.png)
+
 The protected preference stores a policy per Service and the set of enabled
 Internet Services. Historical choices are inputs to explicit forward replacement.
 The `migrate-policy-selection` command consumes a certified
@@ -174,11 +179,11 @@ Build all editions for amd64 and arm64 on the repository host:
 bash ./scripts/build-windows-clients.sh
 ```
 
-The current Windows application consumes the separately reviewed `.27` data
-plane. Reproduce it from the exact source and build inputs recorded in that
-native package. The current repository patch and build script produce `.29` for
-the Linux/Android release; those sources cannot be relabeled as the reviewed
-Windows `.27` artifact. `build-windows-clients.sh` consumes prebuilt, signed
+Build both Windows native binaries using
+`bash ./scripts/build-dataplane.sh windows/amd64 windows/arm64`. Windows, Linux,
+and Android use the same reviewed native source for fixed-exit multipath. Each
+platform still verifies its own build provenance and executable bytes.
+`build-windows-clients.sh` consumes prebuilt, signed
 `loom-windows-dataplane-<version>-<arch>.zip` inputs from its configured component
 directory. It derives the required version from the current
 `clientcomponent.DataPlaneVersion` and authenticates both architectures before
@@ -200,12 +205,12 @@ Without the explicitly configured signing inputs these are unsigned preview
 artifacts; the external Authenticode condition is tracked separately and does
 not change source/runtime acceptance.
 
-The existing `scripts/build-windows-installers.ps1` requires PowerShell and WiX 5.
-This audit did not find a verified same-server execution path for those tools.
-That is a build-chain gap: the restricted Windows VM remains a native test executor,
-and must not become a second source/build environment. Verify the approved host
-builder before generating a new MSI; do not treat the PowerShell script's presence
-or a historical MSI as current build acceptance.
+The `scripts/build-windows-installers.ps1` packager uses PowerShell and WiX 5.
+The same-host Windows executor ran WiX for release catalog 191 using the verified
+Installed bundles built on the repository host. It returned both MSI artifacts
+and their checksums. The x64 VM verified the upgrade to 0.13.191 and the launch
+and exit flows of both portable editions. ARM64 build and package signature
+checks are recorded separately. [Release record](../../docs/progress.md#android-和-windows-固定出口路径界面发布)
 
 The MSI builder verifies the ZIP manifest and publishes
 `out/windows-installers-SHA256SUMS` last. Increase the three-part MSI version for
@@ -270,8 +275,8 @@ The committed PNGs in `testdata/ui-golden` come from the production
 `portableGUI`, Win32 controls, Direct2D/DirectWrite, and the existing
 `WM_PRINT` memory capture. They are not a second renderer. Linux cross-compiles
 the scenario test executable; the current fixed same-host Windows 11 VM baseline contains nine
-synthetic `demo-*` scenes at 96 DPI and `876×614px`, without MSI installation or
-real identity data.
+synthetic `demo-*` scenes at 96 DPI and `876×614px`. The connected, fixed TUN, and
+expanded details scenes show four active paths to a common exit.
 
 The [editable prototypes](../../docs/clients/prototype-review.md#windows-原生界面与原型对照)
 reflect the current Win32 controls and show a first-use

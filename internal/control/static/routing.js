@@ -167,6 +167,7 @@ function detailHTML(context,projection,params,now,history,traffic) {
       ${route?nav('/topology?device='+encodeURIComponent(row.device.id)+'&service='+encodeURIComponent(row.service.id),'Open topology →'):''}
     </div>
     ${routeDiagram(row,route,projection,routeTarget,now,traffic)}
+    ${multipathHTML(row,projection,now)}
     <div class="paths-readbacks">
       <div class="paths-target-readback">
         <div><span class="label">${lan?'Target result':'End-to-end HTTPS'}</span><b data-end-to-end class="${targetState[0]}">${result}</b></div>
@@ -199,6 +200,26 @@ function serviceDescription(service,projection){
 function resultHTML(row,now){
  const current=row.current&&samples(row,row.current).filter(v=>v.current_until>now),sample=current?.find(v=>v.result===row.targetState)||null;
  return `<div class="paths-result-head"><span class="${row.targetState==='available'?'ok':row.targetState==='unavailable'?'bad':'unknown'}">${row.policy?.action==='deny'?'Access denied':row.targetState==='unavailable'?'Current target failure':row.targetState==='available'?'Current target success':'Current result unknown'}</span><small>${esc(stamp(row.device.last_report_at))}</small></div><small>${sample?esc(sample.target):esc(row.current?'No current target sample':row.reason)}</small>`;
+}
+
+function multipathHTML(row,projection,now){
+ const policy=row.policy;
+ if(!row.allowed||policy?.action!=='allow'||row.service.kind!=='internet'||policy.allow_direct||
+    policy.exit_scope?.mode!=='only'||list(policy.exit_scope.node_ids).length!==1)return '';
+ const sample=row.evidence?.multipath;
+ const current=reportIsCurrent(row.evidence,now)&&sample?.observed_at<=now?sample:null;
+ const paths=list(current?.paths).filter(path=>path.service_id===row.service.id&&path.policy_id===policy.id);
+ const state={active:'Active',closed:'Closed',idle:'Released after idle',no_gain:'Released after measurement',path_failed:'Path failed'};
+ const rows=paths.map(path=>{
+  const names=list(path.nodes).map(id=>esc(list(projection.devices).find(device=>device.id===id)?.name||id));
+  return `<tr><td>${names.join(' → ')}<small>${esc(path.first_resource)}</small></td>
+   <td>${esc(path.download)}</td><td>${esc(path.upload)}</td><td>${esc(path.reinjected)}</td>
+   <td>${esc(path.connections)}</td><td>${esc(state[path.state]||path.state)}</td></tr>`;
+ }).join('');
+ const heading=`<div class="panel-heading"><h3>Business paths</h3>${current?`<small>${esc(stamp(current.observed_at))}</small>`:''}</div>`;
+ const traffic=rows?table(['Path','Download bytes','Upload bytes','Reinjected bytes','Connections','State'],rows)
+  :`<div class="panel-heading dim">${current?'No business traffic in the current window.':'Awaiting a current multipath report.'}</div>`;
+ return `<section class="paths-multipath">${heading}${traffic}</section>`;
 }
 export function routingHTML(projection,params,now,history=null,traffic=null){
  const context=routingContext(projection,params,now),isDetail=params.has('device');

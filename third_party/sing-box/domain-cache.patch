@@ -30149,3 +30149,4488 @@
 +		t.Fatal("partial forward mapping")
 +	}
 +}
+diff --git a/adapter/inbound.go b/adapter/inbound.go
+index ae646906..7a5e33a3 100644
+--- a/adapter/inbound.go
++++ b/adapter/inbound.go
+@@ -72,6 +72,7 @@ type InboundContext struct {
+ 	ExecutionSourceCheck                func() (func(), error) `json:"-"`
+ 	ExecutionPrincipal                  string
+ 	ExecutionTarget                     M.Socksaddr
++	ExecutionLogicalSession             bool
+ 	// One immutable choice per selector for this connection, before tracking.
+ 	SelectedOutbounds map[string]string
+ 
+diff --git a/common/execution/receiver.go b/common/execution/receiver.go
+index 3ad29118..60d162c6 100644
+--- a/common/execution/receiver.go
++++ b/common/execution/receiver.go
+@@ -313,6 +313,10 @@ func NewPolicy(value option.ExecutionPolicy, ranges ...*RangeTable) (*Policy, er
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if value.FixedExit != "" && (value.Policy.Kind != "internet" || value.FixedExit == "direct" ||
++		len(value.Policy.Exits) != 1 || value.Policy.Exits[0] != value.FixedExit) {
++		return nil, errors.New("invalid fixed Internet exit")
++	}
+ 	if value.Policy.Kind == "internet" {
+ 		if !value.PublicInternet || value.LANPrefix.IsValid() {
+ 			return nil, errors.New("Internet permission lacks its public target boundary")
+@@ -359,6 +363,25 @@ func NewPolicy(value option.ExecutionPolicy, ranges ...*RangeTable) (*Policy, er
+ func (p *Policy) CheckTarget(destination M.Socksaddr) error { return p.target(destination) }
+ func (p *Policy) Compiled() *P.CompiledPolicy               { return p.compiled }
+ 
++// StreamAllowed checks the lifetime of the logical connection independently
++// of a particular carrier. Admit/Restore still verify each actual carrier.
++func StreamAllowed(ctx context.Context) bool {
++	admitted, ok := ctx.Value(admissionKey{}).(admission)
++	connection, connected := P.ConnectionFrom(ctx)
++	if !ok || !connected {
++		return false
++	}
++	current := admitted.receiver.current.Load()
++	if current == nil {
++		return false
++	}
++	policy := current.policies[connection.PolicyID]
++	return policy != nil && policy.options.FixedExit == connection.Path.FinalExitID &&
++		connection.Path.FinalExitID != connection.Path.OriginID &&
++		policy.compiled.AllowsOrigin(connection.Path.OriginID) && policy.compiled.AllowsExit(connection.Path.FinalExitID) &&
++		policy.target(admitted.target) == nil
++}
++
+ // CheckSenderAuthentication compares the actual immutable object pinned before
+ // tracking with current receiving authority. Materialization/retirement alone
+ // does not change this permission.
+diff --git a/common/execution/request.go b/common/execution/request.go
+index c6a3335c..f6ffd2ce 100644
+--- a/common/execution/request.go
++++ b/common/execution/request.go
+@@ -22,6 +22,12 @@ func Request(ctx context.Context, route *option.ExecutionRoute, destination M.So
+ 		host = strings.ToLower(strings.TrimSuffix(host, "."))
+ 	}
+ 	value := P.Request{Operation: operation, PolicyID: connection.PolicyID, Context: &connection.Path, Host: host, Port: destination.Port}
++	if stream, ok := P.StreamRequestFrom(ctx); ok && operation == P.ConnectTCP {
++		value.SetStream(stream)
++	}
++	if binding, ok := P.DatagramBindingFrom(ctx); ok && operation == P.RegisterUDP {
++		value.SetDatagram(binding)
++	}
+ 	if _, err = rand.Read(value.Nonce[:]); err != nil {
+ 		return P.Request{}, err
+ 	}
+@@ -42,7 +48,7 @@ func CheckResponse(body []byte, request P.Request) (P.Response, error) {
+ 		if !response.Address.IsValid() {
+ 			return P.Response{}, errors.Join(ErrUnknown, errors.New("execution registration returned no target"))
+ 		}
+-	} else if response.Address.IsValid() {
++	} else if request.Operation != P.BindDatagram && response.Address.IsValid() {
+ 		return P.Response{}, errors.Join(ErrUnknown, errors.New("unexpected target address in execution response"))
+ 	}
+ 	return response, nil
+diff --git a/common/loomprotocol/frame.go b/common/loomprotocol/frame.go
+index ff4b74ed..b048b932 100644
+--- a/common/loomprotocol/frame.go
++++ b/common/loomprotocol/frame.go
+@@ -22,6 +22,11 @@ const (
+ 	ResolveTarget Operation = 3
+ 	ConnectTCP    Operation = 4
+ 	RegisterUDP   Operation = 5
++	OpenStream    Operation = 6
++	JoinStream    Operation = 7
++	OpenDatagram  Operation = 8
++	JoinDatagram  Operation = 9
++	BindDatagram  Operation = 10
+ )
+ 
+ var requestMagic = []byte{'L', 'O', 'O', 'M', Schema}
+@@ -34,6 +39,8 @@ type Request struct {
+ 	Host      string
+ 	Port      uint16
+ 	SessionID uint32
++	Stream    *StreamIdentity
++	PathToken [16]byte
+ }
+ 
+ func (value Request) Validate(maxNodes int) error {
+@@ -45,16 +52,23 @@ func (value Request) Validate(maxNodes int) error {
+ 		if value.Context != nil || value.Host != "" || value.Port != 0 || value.SessionID != 0 {
+ 			return errors.New("echo cannot request business forwarding")
+ 		}
+-	case ResolveTarget, ConnectTCP, RegisterUDP:
++	case ResolveTarget, ConnectTCP, RegisterUDP, OpenStream, JoinStream, OpenDatagram, JoinDatagram, BindDatagram:
+ 		if ValidateID(value.PolicyID) != nil || value.Context == nil || value.Context.Validate(maxNodes) != nil || !CanonicalHost(value.Host) || value.Port == 0 {
+ 			return errors.New("business execution requires its context and exact target")
+ 		}
+ 	default:
+ 		return errors.New("unknown execution operation")
+ 	}
+-	if value.Operation != RegisterUDP && value.SessionID != 0 {
++	if value.Operation != RegisterUDP && value.Operation != BindDatagram && value.SessionID != 0 {
+ 		return errors.New("session ID requires UDP registration")
+ 	}
++	stream := value.Operation == OpenStream || value.Operation == JoinStream || value.Operation == OpenDatagram || value.Operation == JoinDatagram || value.Operation == BindDatagram
++	if stream != (value.Stream != nil) || stream && !value.Stream.Valid() {
++		return errors.New("invalid multipath stream identity")
++	}
++	if (value.Operation == BindDatagram) != (value.PathToken != [16]byte{}) {
++		return errors.New("invalid multipath datagram binding")
++	}
+ 	return nil
+ }
+ func (value Request) Marshal(maxNodes int) ([]byte, error) {
+@@ -75,9 +89,16 @@ func (value Request) Marshal(maxNodes int) ([]byte, error) {
+ 		body = append(body, context...)
+ 		body = appendText(body, value.Host)
+ 		body = binary.BigEndian.AppendUint16(body, value.Port)
+-		if value.Operation == RegisterUDP {
++		if value.Operation == RegisterUDP || value.Operation == BindDatagram {
+ 			body = binary.BigEndian.AppendUint32(body, value.SessionID)
+ 		}
++		if value.Stream != nil {
++			body = append(body, value.Stream.ID[:]...)
++			body = append(body, value.Stream.PublicKey[:]...)
++		}
++		if value.Operation == BindDatagram {
++			body = append(body, value.PathToken[:]...)
++		}
+ 	}
+ 	if len(body) > MaxFrameBytes {
+ 		return nil, errors.New("execution request exceeds its input bound")
+@@ -98,7 +119,8 @@ func UnmarshalRequest(body []byte, maxNodes int) (Request, error) {
+ 			return Request{}, err
+ 		}
+ 	}
+-	if value.Operation == ResolveTarget || value.Operation == ConnectTCP || value.Operation == RegisterUDP {
++	switch value.Operation {
++	case ResolveTarget, ConnectTCP, RegisterUDP, OpenStream, JoinStream, OpenDatagram, JoinDatagram, BindDatagram:
+ 		context, err := r.context(maxNodes)
+ 		if err != nil {
+ 			return Request{}, err
+@@ -114,13 +136,25 @@ func UnmarshalRequest(body []byte, maxNodes int) (Request, error) {
+ 		}
+ 		value.Port = binary.BigEndian.Uint16(body[r.offset:])
+ 		r.offset += 2
+-		if value.Operation == RegisterUDP {
++		if value.Operation == RegisterUDP || value.Operation == BindDatagram {
+ 			if len(body)-r.offset < 4 {
+ 				return Request{}, errors.New("truncated UDP session ID")
+ 			}
+ 			value.SessionID = binary.BigEndian.Uint32(body[r.offset:])
+ 			r.offset += 4
+ 		}
++		if value.Operation >= OpenStream && value.Operation <= BindDatagram {
++			value.Stream, err = readStreamIdentity(&r)
++			if err != nil {
++				return Request{}, err
++			}
++		}
++		if value.Operation == BindDatagram {
++			if len(body)-r.offset < len(value.PathToken) {
++				return Request{}, io.ErrUnexpectedEOF
++			}
++			r.offset += copy(value.PathToken[:], body[r.offset:])
++		}
+ 	}
+ 	if r.offset != len(body) {
+ 		return Request{}, errors.New("trailing execution request bytes")
+diff --git a/common/loomprotocol/multipath.go b/common/loomprotocol/multipath.go
+new file mode 100644
+index 00000000..927400c1
+--- /dev/null
++++ b/common/loomprotocol/multipath.go
+@@ -0,0 +1,185 @@
++package protocol
++
++import (
++	"context"
++	"crypto/ed25519"
++	"encoding/binary"
++	"errors"
++	"io"
++)
++
++// StreamIdentity belongs to one TCP connection, including its retransmissions
++// and path changes. Its ephemeral key can attach paths, never grant a Policy.
++type StreamIdentity struct {
++	ID        [16]byte
++	PublicKey [ed25519.PublicKeySize]byte
++}
++
++func (s StreamIdentity) Valid() bool {
++	return s.ID != [16]byte{} && s.PublicKey != [ed25519.PublicKeySize]byte{}
++}
++
++func readStreamIdentity(r *reader) (*StreamIdentity, error) {
++	var s StreamIdentity
++	if len(r.body)-r.offset < len(s.ID)+len(s.PublicKey) {
++		return nil, io.ErrUnexpectedEOF
++	}
++	r.offset += copy(s.ID[:], r.body[r.offset:])
++	r.offset += copy(s.PublicKey[:], r.body[r.offset:])
++	return &s, nil
++}
++
++// StreamAttachment binds the exit's one-time challenge to the same original
++// target. Hop-local authenticators still check the actual path on every join.
++func StreamAttachment(s StreamIdentity, connection Connection, host string, port uint16, challenge [32]byte) []byte {
++	body := append([]byte("loom-stream-attachment-v3\x00"), s.ID[:]...)
++	body = append(body, s.PublicKey[:]...)
++	body = appendText(body, connection.PolicyID)
++	body = appendText(body, connection.Path.OriginID)
++	body = appendText(body, connection.Path.FinalExitID)
++	body = appendText(body, host)
++	body = binary.BigEndian.AppendUint16(body, port)
++	return append(body, challenge[:]...)
++}
++
++type streamRequestKey struct{}
++
++// StreamRequest is carried through the existing route context alongside
++// Connection. Transport authentication and hop permissions remain independent.
++type StreamRequest struct {
++	Identity StreamIdentity
++	Join     bool
++	Datagram bool
++}
++
++func WithStreamRequest(ctx context.Context, request StreamRequest) context.Context {
++	return context.WithValue(ctx, streamRequestKey{}, request)
++}
++
++func StreamRequestFrom(ctx context.Context) (StreamRequest, bool) {
++	request, ok := ctx.Value(streamRequestKey{}).(StreamRequest)
++	return request, ok
++}
++
++// SetStream adds a stream envelope only to a TCP business execution request.
++func (r *Request) SetStream(stream StreamRequest) {
++	r.Stream = &stream.Identity
++	r.Operation = OpenStream
++	if stream.Join {
++		r.Operation = JoinStream
++	}
++	if stream.Datagram {
++		r.Operation = OpenDatagram
++		if stream.Join {
++			r.Operation = JoinDatagram
++		}
++	}
++}
++
++type datagramBindingKey struct{}
++
++type DatagramBinding struct {
++	Identity StreamIdentity
++	Token    [16]byte
++}
++
++func WithDatagramBinding(ctx context.Context, binding DatagramBinding) context.Context {
++	return context.WithValue(ctx, datagramBindingKey{}, binding)
++}
++
++func DatagramBindingFrom(ctx context.Context) (DatagramBinding, bool) {
++	binding, ok := ctx.Value(datagramBindingKey{}).(DatagramBinding)
++	return binding, ok
++}
++
++func (r *Request) SetDatagram(binding DatagramBinding) {
++	r.Operation = BindDatagram
++	r.Stream = &binding.Identity
++	r.PathToken = binding.Token
++}
++
++func (r Request) IsStreamControl() bool {
++	return r.Operation >= OpenStream && r.Operation <= JoinDatagram
++}
++
++func (r Request) StreamControl() StreamRequest {
++	return StreamRequest{Identity: *r.Stream, Join: r.Operation == JoinStream || r.Operation == JoinDatagram, Datagram: r.Operation == OpenDatagram || r.Operation == JoinDatagram}
++}
++
++const StreamBlockSize = 16 * 1024
++const StreamHeaderSize = 1 + 8
++
++type StreamFrameType byte
++
++const (
++	StreamData StreamFrameType = iota + 1
++	StreamAck
++	StreamFin
++	StreamFinAck
++	StreamDemand
++	StreamClose
++	StreamPathAck
++	StreamPathReceived
++)
++
++type StreamFrame struct {
++	Type   StreamFrameType
++	Offset uint64
++	Data   []byte
++}
++
++func (f StreamFrame) valid() bool {
++	switch f.Type {
++	case StreamData:
++		return len(f.Data) > 0 && len(f.Data) <= StreamBlockSize && f.Offset+uint64(len(f.Data)) >= f.Offset
++	case StreamAck, StreamFin, StreamFinAck, StreamPathAck, StreamPathReceived:
++		return len(f.Data) == 0
++	case StreamDemand, StreamClose:
++		return len(f.Data) == 0 && f.Offset == 0
++	default:
++		return false
++	}
++}
++
++func (f StreamFrame) Write(w io.Writer) error {
++	if !f.valid() {
++		return errors.New("invalid stream frame")
++	}
++	var header [4 + StreamHeaderSize]byte
++	binary.BigEndian.PutUint32(header[:4], uint32(StreamHeaderSize+len(f.Data)))
++	header[4] = byte(f.Type)
++	binary.BigEndian.PutUint64(header[5:], f.Offset)
++	if err := writeStreamBytes(w, header[:]); err != nil {
++		return err
++	}
++	return writeStreamBytes(w, f.Data)
++}
++
++func ReadStreamFrame(r io.Reader) (StreamFrame, error) {
++	body, err := ReadFrame(r, StreamHeaderSize+StreamBlockSize)
++	if err != nil {
++		return StreamFrame{}, err
++	}
++	if len(body) < StreamHeaderSize {
++		return StreamFrame{}, errors.New("short stream frame")
++	}
++	frame := StreamFrame{Type: StreamFrameType(body[0]), Offset: binary.BigEndian.Uint64(body[1:]), Data: body[StreamHeaderSize:]}
++	if !frame.valid() {
++		return StreamFrame{}, errors.New("invalid stream frame")
++	}
++	return frame, nil
++}
++
++func writeStreamBytes(w io.Writer, value []byte) error {
++	for len(value) > 0 {
++		n, err := w.Write(value)
++		if err != nil {
++			return err
++		}
++		if n <= 0 || n > len(value) {
++			return io.ErrShortWrite
++		}
++		value = value[n:]
++	}
++	return nil
++}
+diff --git a/common/loomprotocol/multipath_status.go b/common/loomprotocol/multipath_status.go
+new file mode 100644
+index 00000000..2b408f8c
+--- /dev/null
++++ b/common/loomprotocol/multipath_status.go
+@@ -0,0 +1,69 @@
++package protocol
++
++import (
++	"errors"
++	"slices"
++	"strconv"
++	"strings"
++)
++
++const MaxMultipathPathsReported = 32
++
++// MultipathReadback contains an observation of delivered bytes from the
++// current native instance. It is never used as a routing or authorization input.
++type MultipathReadback struct {
++	ObservedAt int64           `json:"observed_at"`
++	Paths      []MultipathPath `json:"paths"`
++}
++
++type MultipathPath struct {
++	ServiceID     string   `json:"service_id"`
++	PolicyID      string   `json:"policy_id"`
++	FinalExit     string   `json:"final_exit"`
++	FirstResource string   `json:"first_resource,omitempty"`
++	Nodes         []string `json:"nodes"`
++	Download      string   `json:"download"`
++	Upload        string   `json:"upload"`
++	Reinjected    string   `json:"reinjected"`
++	Connections   uint32   `json:"connections"`
++	State         string   `json:"state"`
++}
++
++func (p MultipathPath) Key() string {
++	values := []string{p.ServiceID, p.PolicyID, p.FinalExit, p.FirstResource}
++	return strings.Join(append(values, p.Nodes...), "\x00")
++}
++
++func (p MultipathPath) Validate() error {
++	if ValidateID(p.ServiceID) != nil || ValidateID(p.PolicyID) != nil || ValidateID(p.FinalExit) != nil || p.FinalExit == "direct" ||
++		p.FirstResource != "" && ValidateID(p.FirstResource) != nil || len(p.Nodes) == 0 || len(p.Nodes) > 128 || p.Nodes[len(p.Nodes)-1] != p.FinalExit ||
++		!slices.Contains([]string{"active", "closed", "idle", "no_gain", "path_failed"}, p.State) || (p.Connections > 0) != (p.State == "active") {
++		return errors.New("invalid multipath readback path")
++	}
++	for _, count := range [...]string{p.Download, p.Upload, p.Reinjected} {
++		value, err := strconv.ParseUint(count, 10, 64)
++		if err != nil || strconv.FormatUint(value, 10) != count {
++			return errors.New("invalid multipath byte count")
++		}
++	}
++	seen := make(map[string]bool, len(p.Nodes))
++	for _, node := range p.Nodes {
++		if ValidateID(node) != nil || node == "direct" || seen[node] {
++			return errors.New("invalid observed hop")
++		}
++		seen[node] = true
++	}
++	return nil
++}
++
++func (v MultipathReadback) Validate() error {
++	if v.ObservedAt <= 0 || v.Paths == nil || len(v.Paths) > MaxMultipathPathsReported {
++		return errors.New("invalid multipath readback")
++	}
++	for i, p := range v.Paths {
++		if p.Validate() != nil || i > 0 && v.Paths[i-1].Key() >= p.Key() {
++			return errors.New("noncanonical multipath readback")
++		}
++	}
++	return nil
++}
+diff --git a/common/loomprotocol/registration.go b/common/loomprotocol/registration.go
+index fe284dd6..93eabecd 100644
+--- a/common/loomprotocol/registration.go
++++ b/common/loomprotocol/registration.go
+@@ -13,6 +13,7 @@ type TargetRegistration struct {
+ 	Connection Connection
+ 	Host       string
+ 	Port       uint16
++	Datagram   *DatagramBinding
+ }
+ 
+ const registrationPrefix = "!loom-exec3!"
+@@ -22,6 +23,9 @@ func (value TargetRegistration) Marshal(maxNodes int) (string, error) {
+ 		return "", errors.New("invalid registered transport binding")
+ 	}
+ 	request := Request{Operation: ResolveTarget, PolicyID: value.Connection.PolicyID, Context: &value.Connection.Path, Host: value.Host, Port: value.Port}
++	if value.Datagram != nil {
++		request.SetDatagram(*value.Datagram)
++	}
+ 	body, err := request.Marshal(maxNodes)
+ 	if err != nil {
+ 		return "", err
+@@ -48,8 +52,12 @@ func UnmarshalRegistration(key string, maxNodes int) (TargetRegistration, error)
+ 	if err != nil {
+ 		return TargetRegistration{}, err
+ 	}
+-	if request.Operation != ResolveTarget || request.Nonce != [16]byte{} {
++	if (request.Operation != ResolveTarget && request.Operation != BindDatagram) || request.Nonce != [16]byte{} || request.SessionID != 0 {
+ 		return TargetRegistration{}, errors.New("registered target has an invalid execution purpose")
+ 	}
+-	return TargetRegistration{Principal: principal, Connection: Connection{PolicyID: request.PolicyID, Path: *request.Context}, Host: request.Host, Port: request.Port}, nil
++	value := TargetRegistration{Principal: principal, Connection: Connection{PolicyID: request.PolicyID, Path: *request.Context}, Host: request.Host, Port: request.Port}
++	if request.Operation == BindDatagram {
++		value.Datagram = &DatagramBinding{Identity: *request.Stream, Token: request.PathToken}
++	}
++	return value, nil
+ }
+diff --git a/common/multipath/handshake.go b/common/multipath/handshake.go
+new file mode 100644
+index 00000000..eb1c3452
+--- /dev/null
++++ b/common/multipath/handshake.go
+@@ -0,0 +1,143 @@
++package multipath
++
++import (
++	"context"
++	"crypto/ed25519"
++	"crypto/rand"
++	"errors"
++	"net"
++	"time"
++
++	P "github.com/sagernet/sing-box/common/loomprotocol"
++)
++
++func NewIdentity() (P.StreamIdentity, ed25519.PrivateKey, error) {
++	var identity P.StreamIdentity
++	public, private, err := ed25519.GenerateKey(rand.Reader)
++	if err != nil {
++		return identity, nil, err
++	}
++	copy(identity.PublicKey[:], public)
++	if _, err = rand.Read(identity.ID[:]); err != nil {
++		return identity, nil, err
++	}
++	return identity, private, nil
++}
++
++// The deadline bounds only the path admission handshake. A successful caller
++// takes ownership of a stream without the handshake deadline.
++func handshake(ctx context.Context, conn net.Conn, exchange func() error) error {
++	deadline := time.Now().Add(pathWriteTimeout)
++	if limit, ok := ctx.Deadline(); ok && limit.Before(deadline) {
++		deadline = limit
++	}
++	if err := conn.SetDeadline(deadline); err != nil {
++		return err
++	}
++	canceled := make(chan struct{})
++	stop := context.AfterFunc(ctx, func() { _ = conn.Close(); close(canceled) })
++	err := exchange()
++	if !stop() {
++		<-canceled
++	}
++	if ctx.Err() != nil {
++		return ctx.Err()
++	}
++	if err != nil {
++		return err
++	}
++	return conn.SetDeadline(time.Time{})
++}
++
++func ClientJoin(ctx context.Context, conn net.Conn, private ed25519.PrivateKey, identity P.StreamIdentity, binding P.Connection, host string, port uint16) error {
++	return handshake(ctx, conn, func() error {
++		body, err := P.ReadFrame(conn, 32)
++		if err != nil {
++			return err
++		}
++		var challenge [32]byte
++		if len(body) != len(challenge) {
++			return errors.New("invalid stream attachment challenge")
++		}
++		copy(challenge[:], body)
++		proof := ed25519.Sign(private, P.StreamAttachment(identity, binding, host, port, challenge))
++		if err = P.WriteFrame(conn, proof); err != nil {
++			return err
++		}
++		ok, err := P.ReadFrame(conn, 1)
++		if err != nil {
++			return err
++		}
++		if len(ok) != 1 || ok[0] != 1 {
++			return errors.New("stream attachment was not accepted")
++		}
++		return nil
++	})
++}
++
++func ServerJoin(ctx context.Context, conn net.Conn, identity P.StreamIdentity, binding P.Connection, host string, port uint16, current func() bool) error {
++	return handshake(ctx, conn, func() error {
++		var challenge [32]byte
++		if _, err := rand.Read(challenge[:]); err != nil {
++			return err
++		}
++		if err := P.WriteFrame(conn, challenge[:]); err != nil {
++			return err
++		}
++		proof, err := P.ReadFrame(conn, ed25519.SignatureSize)
++		if err != nil {
++			return err
++		}
++		if !ed25519.Verify(identity.PublicKey[:], P.StreamAttachment(identity, binding, host, port, challenge), proof) || !current() {
++			return errors.New("stream attachment was denied")
++		}
++		return P.WriteFrame(conn, []byte{1})
++	})
++}
++
++type observedConn struct {
++	net.Conn
++	path []string
++}
++
++func (c *observedConn) ObservedPath() []string { return c.path }
++
++func pathOf(conn net.Conn) []string {
++	if observed, ok := conn.(interface{ ObservedPath() []string }); ok {
++		return observed.ObservedPath()
++	}
++	return nil
++}
++
++func ReadPath(ctx context.Context, conn net.Conn, expected P.Connection) (net.Conn, error) {
++	var path P.PathContext
++	err := handshake(ctx, conn, func() error {
++		body, err := P.ReadFrame(conn, 64<<10)
++		if err != nil {
++			return err
++		}
++		path, err = P.UnmarshalContext(body, 512)
++		if err != nil {
++			return err
++		}
++		if path.OriginID != expected.Path.OriginID || path.FinalExitID != expected.Path.FinalExitID ||
++			len(path.Visited) == 0 || path.Visited[len(path.Visited)-1] != path.FinalExitID {
++			return errors.New("receipt belongs to another execution path")
++		}
++		return nil
++	})
++	if err != nil {
++		return nil, err
++	}
++	return &observedConn{Conn: conn, path: path.Visited}, nil
++}
++
++func WritePath(ctx context.Context, conn net.Conn, binding P.Connection) error {
++	return handshake(ctx, conn, func() error {
++		wire, err := binding.Path.Marshal(512)
++		if err != nil {
++			return err
++		}
++		return P.WriteFrame(conn, wire)
++	})
++}
+diff --git a/common/multipath/packets.go b/common/multipath/packets.go
+new file mode 100644
+index 00000000..aaeb304c
+--- /dev/null
++++ b/common/multipath/packets.go
+@@ -0,0 +1,681 @@
++package multipath
++
++import (
++	"bytes"
++	"context"
++	"encoding/binary"
++	"errors"
++	"net"
++	"os"
++	"sync"
++	"time"
++
++	P "github.com/sagernet/sing-box/common/loomprotocol"
++)
++
++const (
++	datagramHeader = 12
++	datagramBlock  = 1200
++	maxDatagram    = 65507
++	datagramWindow = 1024
++	datagramLimit  = 1 << 20
++	datagramQueue  = 64
++)
++
++type PacketCarrier struct {
++	Control net.Conn
++	Packets net.PacketConn
++	Target  net.Addr
++}
++
++type AddPacketPath func(context.Context, map[string]bool) (PacketCarrier, string, error)
++
++type datagram struct {
++	number uint64
++	data   []byte
++	path   *packetPath
++}
++
++type parts struct {
++	body                [][]byte
++	size, count, charge int
++	until               time.Time
++}
++
++type packetPath struct {
++	PacketCarrier
++	key                         string
++	writeMu                     sync.Mutex
++	done                        chan struct{}
++	queue                       []datagram
++	queued                      int
++	sent, acknowledged, ackSent uint64
++	delivered                   uint64
++	lastAck                     time.Time
++	rate                        float64
++	demand                      bool
++	use                         *PathUse
++}
++
++// Packets implements one bidirectional association. Native datagram carriers
++// preserve application message boundaries even when a message needs several
++// bounded fragments. The reliable carrier carries only control and accounting.
++type Packets struct {
++	mu                                     sync.Mutex
++	changed, done                          chan struct{}
++	ctx                                    context.Context
++	cancel                                 context.CancelFunc
++	closed                                 bool
++	local, remote                          net.Addr
++	rDeadline, wDeadline                   time.Time
++	paths                                  map[string]*packetPath
++	uses                                   map[string]*PathUse
++	primary                                string
++	add                                    AddPacketPath
++	current                                func() bool
++	everAttached                           bool
++	lostAt, lastUse, pressure, nextAttempt time.Time
++	wantMore                               bool
++	progress, meterFrom, trialFrom         uint64
++	meterAt, trialAt                       time.Time
++	deliveryRate                           float64
++	trialPath                              string
++	next                                   uint64
++	recent                                 [datagramWindow]uint64
++	highest                                uint64
++	partial                                map[uint64]*parts
++	received                               []datagram
++	buffered                               int
++}
++
++func NewPackets(local, remote net.Addr, add AddPacketPath, current func() bool) *Packets {
++	ctx, cancel := context.WithCancel(context.Background())
++	now := time.Now()
++	s := &Packets{local: local, remote: remote, ctx: ctx, cancel: cancel, changed: make(chan struct{}), done: make(chan struct{}),
++		paths: make(map[string]*packetPath), uses: make(map[string]*PathUse), partial: make(map[uint64]*parts), lostAt: now, lastUse: now, add: add, current: current}
++	go s.maintain()
++	return s
++}
++
++func (s *Packets) signal()               { close(s.changed); s.changed = make(chan struct{}) }
++func (s *Packets) Done() <-chan struct{} { return s.done }
++func (s *Packets) LocalAddr() net.Addr   { return s.local }
++
++func (s *Packets) Use() []PathUse {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	out := make([]PathUse, 0, len(s.uses))
++	for _, p := range s.uses {
++		out = append(out, p.recentUsage(time.Now()))
++	}
++	return out
++}
++
++func (s *Packets) Attach(c PacketCarrier, key string) error {
++	if c.Control == nil || c.Packets == nil || c.Target == nil || key == "" {
++		return errors.New("incomplete datagram carrier")
++	}
++	s.mu.Lock()
++	now := time.Now()
++	if s.closed || len(s.paths) >= MaximumPaths || s.paths[key] != nil ||
++		len(s.paths) == 0 && !now.Before(s.lostAt.Add(ResumeTime)) {
++		s.mu.Unlock()
++		return errors.New("datagram carrier could not be attached")
++	}
++	use := s.uses[key]
++	if use == nil {
++		if len(s.uses) >= 64 {
++			for key, old := range s.uses {
++				if !old.Active {
++					delete(s.uses, key)
++					break
++				}
++			}
++		}
++		use = &PathUse{Path: key}
++		s.uses[key] = use
++	}
++	if len(s.paths) == 0 {
++		s.primary = key
++		s.meterAt, s.meterFrom = now, s.progress
++		s.deliveryRate = 0
++	}
++	use.Active = true
++	use.State = "active"
++	use.Nodes = pathOf(c.Control)
++	p := &packetPath{PacketCarrier: c, key: key, done: make(chan struct{}), use: use}
++	s.paths[key] = p
++	s.everAttached = true
++	s.lostAt = time.Time{}
++	s.lastUse = now
++	s.signal()
++	s.mu.Unlock()
++	go s.sendPackets(p)
++	go s.receivePackets(p)
++	go s.receiveControl(p)
++	return nil
++}
++
++func (s *Packets) detach(p *packetPath) {
++	s.mu.Lock()
++	if s.paths[p.key] != p {
++		s.mu.Unlock()
++		return
++	}
++	delete(s.paths, p.key)
++	p.use.Active = false
++	if p.use.State == "active" {
++		p.use.State = "path_failed"
++	}
++	close(p.done)
++	var released int
++	for _, d := range p.queue {
++		released += len(d.data) + bufferOverhead
++	}
++	p.queue = nil
++	sendMemory.put(released)
++	if s.primary == p.key {
++		s.primary = ""
++		for key := range s.paths {
++			if s.primary == "" || key < s.primary {
++				s.primary = key
++			}
++		}
++	}
++	if len(s.paths) == 0 {
++		s.lostAt = time.Now()
++	}
++	s.signal()
++	s.mu.Unlock()
++	_ = p.Control.Close()
++	_ = p.Packets.Close()
++}
++
++func (s *Packets) terminate(tell bool) {
++	s.mu.Lock()
++	if s.closed {
++		s.mu.Unlock()
++		return
++	}
++	s.closed = true
++	active := s.paths
++	s.paths = nil
++	for _, p := range active {
++		p.use.Active = false
++		p.use.State = "closed"
++		close(p.done)
++		var released int
++		for _, d := range p.queue {
++			released += len(d.data) + bufferOverhead
++		}
++		p.queue = nil
++		sendMemory.put(released)
++	}
++	receiveMemory.put(s.buffered)
++	s.partial, s.received = nil, nil
++	s.buffered = 0
++	close(s.done)
++	s.cancel()
++	s.signal()
++	s.mu.Unlock()
++	for _, p := range active {
++		if tell && p.writeMu.TryLock() {
++			_ = p.Control.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
++			_ = (P.StreamFrame{Type: P.StreamClose}).Write(p.Control)
++			p.writeMu.Unlock()
++		}
++		_ = p.Control.Close()
++		_ = p.Packets.Close()
++	}
++}
++
++func (s *Packets) Close() error { s.terminate(true); return nil }
++func (s *Packets) Stop()        { s.terminate(false) }
++func (s *Packets) SetDeadline(t time.Time) error {
++	s.mu.Lock()
++	s.rDeadline, s.wDeadline = t, t
++	s.signal()
++	s.mu.Unlock()
++	return nil
++}
++func (s *Packets) SetReadDeadline(t time.Time) error {
++	s.mu.Lock()
++	s.rDeadline = t
++	s.signal()
++	s.mu.Unlock()
++	return nil
++}
++func (s *Packets) SetWriteDeadline(t time.Time) error {
++	s.mu.Lock()
++	s.wDeadline = t
++	s.signal()
++	s.mu.Unlock()
++	return nil
++}
++
++func (s *Packets) ReadFrom(dst []byte) (int, net.Addr, error) {
++	for {
++		s.mu.Lock()
++		if s.closed {
++			s.mu.Unlock()
++			return 0, nil, net.ErrClosed
++		}
++		if !s.rDeadline.IsZero() && !time.Now().Before(s.rDeadline) {
++			s.mu.Unlock()
++			return 0, nil, os.ErrDeadlineExceeded
++		}
++		if len(s.received) > 0 {
++			d := s.received[0]
++			s.received[0] = datagram{}
++			s.received = s.received[1:]
++			n := copy(dst, d.data)
++			d.path.use.Delivered += uint64(n)
++			d.path.use.count(uint64(n), 0, 0)
++			d.path.delivered += uint64(n)
++			s.progress += uint64(n)
++			s.lastUse = time.Now()
++			charge := len(d.data) + bufferOverhead
++			s.buffered -= charge
++			receiveMemory.put(charge)
++			s.signal()
++			s.mu.Unlock()
++			return n, s.remote, nil
++		}
++		waitOn, deadline := s.changed, s.rDeadline
++		s.mu.Unlock()
++		wait(waitOn, nil, deadline)
++	}
++}
++
++func (s *Packets) WriteTo(body []byte, _ net.Addr) (int, error) {
++	if len(body) > maxDatagram {
++		return 0, errors.New("datagram exceeds UDP size")
++	}
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.closed {
++		return 0, net.ErrClosed
++	}
++	now := time.Now()
++	if !s.wDeadline.IsZero() && !now.Before(s.wDeadline) {
++		return 0, os.ErrDeadlineExceeded
++	}
++	s.lastUse = now
++	var best *packetPath
++	for _, p := range s.paths {
++		if len(p.queue) >= datagramQueue {
++			continue
++		}
++		if best == nil || p.load() < best.load() || p.load() == best.load() && p.key < best.key {
++			best = p
++		}
++	}
++	if best == nil {
++		s.signal()
++		return len(body), nil
++	}
++	if ok, _ := sendMemory.take(len(body)+bufferOverhead, 0); !ok {
++		return len(body), nil
++	}
++	s.next++
++	best.queued += len(body)
++	best.queue = append(best.queue, datagram{number: s.next, data: bytes.Clone(body)})
++	s.signal()
++	return len(body), nil
++}
++
++func (p *packetPath) load() float64 {
++	return float64(p.queued+int(min(512<<10, p.sent-p.acknowledged))) / max(65536, p.rate)
++}
++
++func (s *Packets) sendPackets(p *packetPath) {
++	defer s.detach(p)
++	for {
++		s.mu.Lock()
++		if s.closed || s.paths[p.key] != p {
++			s.mu.Unlock()
++			return
++		}
++		transferred := p.delivered
++		demand := p.demand
++		p.demand = false
++		var d datagram
++		if len(p.queue) > 0 {
++			d = p.queue[0]
++			p.queue[0] = datagram{}
++			p.queue = p.queue[1:]
++			p.queued -= len(d.data)
++			p.sent += uint64(len(d.data))
++			p.use.Sent += uint64(len(d.data))
++		}
++		changed := s.changed
++		s.mu.Unlock()
++		err := p.sendFeedback(transferred, demand)
++		if err == nil && d.number != 0 {
++			err = p.sendDatagram(d)
++		}
++		if d.number != 0 {
++			sendMemory.put(len(d.data) + bufferOverhead)
++		}
++		if err != nil {
++			return
++		}
++		if d.number == 0 && !demand {
++			wait(changed, p.done, time.Time{})
++		}
++	}
++}
++
++func (p *packetPath) sendFeedback(delivered uint64, demand bool) error {
++	if delivered == p.ackSent && !demand {
++		return nil
++	}
++	p.writeMu.Lock()
++	defer p.writeMu.Unlock()
++	if err := p.Control.SetWriteDeadline(time.Now().Add(pathWriteTimeout)); err != nil {
++		return err
++	}
++	if delivered > p.ackSent {
++		if err := (P.StreamFrame{Type: P.StreamAck, Offset: delivered}).Write(p.Control); err != nil {
++			return err
++		}
++		p.ackSent = delivered
++	}
++	if demand {
++		return (P.StreamFrame{Type: P.StreamDemand}).Write(p.Control)
++	}
++	return nil
++}
++
++func (p *packetPath) sendDatagram(d datagram) error {
++	count := max(1, (len(d.data)+datagramBlock-1)/datagramBlock)
++	var body [datagramHeader + datagramBlock]byte
++	binary.BigEndian.PutUint64(body[:8], d.number)
++	binary.BigEndian.PutUint16(body[10:12], uint16(count))
++	if err := p.Packets.SetWriteDeadline(time.Now().Add(pathWriteTimeout)); err != nil && !errors.Is(err, os.ErrInvalid) {
++		return err
++	}
++	for i := 0; i < count; i++ {
++		binary.BigEndian.PutUint16(body[8:10], uint16(i))
++		n := copy(body[datagramHeader:], d.data[i*datagramBlock:])
++		if _, err := p.Packets.WriteTo(body[:datagramHeader+n], p.Target); err != nil {
++			return err
++		}
++	}
++	return nil
++}
++
++func (s *Packets) receiveControl(p *packetPath) {
++	defer s.detach(p)
++	for {
++		frame, err := P.ReadStreamFrame(p.Control)
++		if err != nil {
++			return
++		}
++		s.mu.Lock()
++		if s.closed || s.paths[p.key] != p {
++			s.mu.Unlock()
++			return
++		}
++		switch frame.Type {
++		case P.StreamClose:
++			s.mu.Unlock()
++			s.terminate(false)
++			return
++		case P.StreamDemand:
++			s.wantMore = true
++		case P.StreamAck:
++			if frame.Offset > p.sent {
++				s.mu.Unlock()
++				return
++			}
++			if frame.Offset > p.acknowledged {
++				now := time.Now()
++				if !p.lastAck.IsZero() {
++					rate := float64(frame.Offset-p.acknowledged) / max(time.Millisecond, now.Sub(p.lastAck)).Seconds()
++					p.rate = (3*p.rate + rate) / 4
++				}
++				p.use.Acknowledged += frame.Offset - p.acknowledged
++				p.use.count(0, frame.Offset-p.acknowledged, 0)
++				s.progress += frame.Offset - p.acknowledged
++				p.lastAck, p.acknowledged = now, frame.Offset
++			}
++		default:
++			s.mu.Unlock()
++			return
++		}
++		s.signal()
++		s.mu.Unlock()
++	}
++}
++
++func (s *Packets) receivePackets(p *packetPath) {
++	defer s.detach(p)
++	body := make([]byte, datagramHeader+datagramBlock+1)
++	for {
++		n, _, err := p.Packets.ReadFrom(body)
++		if err != nil {
++			return
++		}
++		if n < datagramHeader || n > datagramHeader+datagramBlock {
++			continue
++		}
++		s.mu.Lock()
++		if s.closed || s.paths[p.key] != p {
++			s.mu.Unlock()
++			return
++		}
++		s.accept(p, body[:n])
++		s.mu.Unlock()
++	}
++}
++
++func (s *Packets) accept(p *packetPath, body []byte) {
++	number := binary.BigEndian.Uint64(body[:8])
++	index := int(binary.BigEndian.Uint16(body[8:10]))
++	count := int(binary.BigEndian.Uint16(body[10:12]))
++	if number == 0 || count == 0 || index >= count || count > (maxDatagram+datagramBlock-1)/datagramBlock ||
++		index < count-1 && len(body) != datagramHeader+datagramBlock ||
++		count > 1 && len(body) == datagramHeader ||
++		s.highest >= number && s.highest-number >= datagramWindow || s.recent[number%datagramWindow] == number {
++		return
++	}
++	piece := body[datagramHeader:]
++	now := time.Now()
++	if count == 1 {
++		if len(s.received) < 128 && s.reserve(len(piece)+bufferOverhead) {
++			s.enqueue(p, number, bytes.Clone(piece))
++		}
++		return
++	}
++	value := s.partial[number]
++	if value == nil {
++		charge := bufferOverhead + count*24
++		if !s.reserve(charge) {
++			return
++		}
++		value = &parts{body: make([][]byte, count), until: now.Add(2 * time.Second), charge: charge}
++		s.partial[number] = value
++	}
++	if count != len(value.body) || value.body[index] != nil || !now.Before(value.until) || value.size+len(piece) > maxDatagram || !s.reserve(len(piece)) {
++		return
++	}
++	value.body[index] = bytes.Clone(piece)
++	value.size += len(piece)
++	value.charge += len(piece)
++	value.count++
++	if value.count == count {
++		if len(s.received) < 128 && s.reserve(value.size+bufferOverhead) {
++			s.enqueue(p, number, bytes.Join(value.body, nil))
++		}
++		delete(s.partial, number)
++		s.buffered -= value.charge
++		receiveMemory.put(value.charge)
++	}
++}
++
++func (s *Packets) reserve(n int) bool {
++	if s.buffered+n > datagramLimit {
++		return false
++	}
++	ok, _ := receiveMemory.take(n, 2<<20)
++	if ok {
++		s.buffered += n
++	}
++	return ok
++}
++
++func (s *Packets) enqueue(p *packetPath, number uint64, value []byte) {
++	s.highest = max(s.highest, number)
++	s.recent[number%datagramWindow] = number
++	s.lastUse = time.Now()
++	s.received = append(s.received, datagram{number: number, data: value, path: p})
++	s.signal()
++}
++
++func (s *Packets) maintain() {
++	for {
++		s.mu.Lock()
++		if s.closed {
++			s.mu.Unlock()
++			return
++		}
++		now := time.Now()
++		active := len(s.paths)
++		var at time.Time
++		if active == 0 {
++			at = s.lostAt.Add(ResumeTime)
++			if !now.Before(at) {
++				s.mu.Unlock()
++				s.terminate(false)
++				return
++			}
++		}
++		for id, p := range s.partial {
++			if !now.Before(p.until) {
++				delete(s.partial, id)
++				s.buffered -= p.charge
++				receiveMemory.put(p.charge)
++			} else {
++				at = earlier(at, p.until)
++			}
++		}
++		queuedPackets, queuedBytes := 0, 0
++		for _, p := range s.paths {
++			queuedPackets += len(p.queue)
++			queuedBytes += p.queued
++		}
++		if active > 0 && s.trialPath == "" && now.Sub(s.meterAt) >= demandTime {
++			if s.progress-s.meterFrom >= initialPathWindow {
++				s.deliveryRate = float64(s.progress-s.meterFrom) / now.Sub(s.meterAt).Seconds()
++			}
++			s.meterAt, s.meterFrom = now, s.progress
++		}
++		busy := (queuedPackets >= datagramQueue/2 || queuedBytes >= 32<<10) && now.Sub(s.lastUse) < demandTime
++		if !busy {
++			s.pressure = time.Time{}
++		}
++		wants := s.wantMore
++		if busy {
++			if s.pressure.IsZero() {
++				s.pressure = now
++			}
++			probe := s.pressure.Add(demandTime)
++			wants = wants || !now.Before(probe)
++			if !wants {
++				at = earlier(at, probe)
++			}
++		}
++		if active > 1 {
++			idle := s.lastUse.Add(idleTime)
++			if now.Before(idle) {
++				at = earlier(at, idle)
++			} else {
++				var extra *packetPath
++				for key, p := range s.paths {
++					if key != s.primary {
++						extra = p
++						break
++					}
++				}
++				if extra != nil {
++					extra.use.State = "idle"
++					s.mu.Unlock()
++					s.detach(extra)
++					continue
++				}
++			}
++		}
++		if s.trialPath != "" {
++			if now.Before(s.trialAt) {
++				at = earlier(at, s.trialAt)
++			} else {
++				path := s.paths[s.trialPath]
++				s.trialPath = ""
++				rate := float64(s.progress-s.trialFrom) / trialTime.Seconds()
++				s.meterAt, s.meterFrom = now, s.progress
++				if path != nil && path.key != s.primary && s.deliveryRate > 0 && rate < 1.1*s.deliveryRate {
++					path.use.State = "no_gain"
++					s.nextAttempt = now.Add(15 * time.Second)
++					s.mu.Unlock()
++					s.detach(path)
++					continue
++				}
++			}
++		}
++		if (s.trialPath == "" || active == 0) && active < MaximumPaths && (wants || active == 0 && s.everAttached) {
++			if now.Before(s.nextAttempt) {
++				at = earlier(at, s.nextAttempt)
++			} else {
++				s.nextAttempt = now.Add(idleTime)
++				s.wantMore = false
++				if s.add != nil {
++					used := make(map[string]bool, active)
++					for key := range s.paths {
++						used[key] = true
++					}
++					end := now.Add(pathWriteTimeout)
++					if active == 0 {
++						end = earlier(end, s.lostAt.Add(ResumeTime))
++					}
++					s.mu.Unlock()
++					s.tryPath(used, end)
++					continue
++				}
++				if primary := s.paths[s.primary]; primary != nil {
++					primary.demand = true
++					s.signal()
++					at = earlier(at, s.nextAttempt)
++				}
++			}
++		}
++		changed := s.changed
++		s.mu.Unlock()
++		wait(changed, nil, at)
++	}
++}
++
++func (s *Packets) tryPath(used map[string]bool, end time.Time) {
++	if s.current != nil && !s.current() {
++		s.terminate(false)
++		return
++	}
++	ctx, cancel := context.WithDeadline(s.ctx, end)
++	defer cancel()
++	carrier, key, err := s.add(ctx, used)
++	if err != nil {
++		return
++	}
++	if err = s.Attach(carrier, key); err != nil {
++		_ = carrier.Control.Close()
++		_ = carrier.Packets.Close()
++		return
++	}
++	if len(used) > 0 {
++		s.mu.Lock()
++		s.trialPath, s.trialAt = key, time.Now().Add(trialTime)
++		s.trialFrom = s.progress
++		s.signal()
++		s.mu.Unlock()
++	}
++}
+diff --git a/common/multipath/packets_test.go b/common/multipath/packets_test.go
+new file mode 100644
+index 00000000..d6f7765f
+--- /dev/null
++++ b/common/multipath/packets_test.go
+@@ -0,0 +1,112 @@
++package multipath
++
++import (
++	"bytes"
++	"encoding/binary"
++	"errors"
++	"net"
++	"os"
++	"testing"
++	"time"
++)
++
++func packetCarriers(t *testing.T, a, b *Packets, key string) net.Conn {
++	t.Helper()
++	left, err := net.ListenPacket("udp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = left.Close() })
++	right, err := net.ListenPacket("udp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = right.Close() })
++	aControl, bControl := net.Pipe()
++	if err := a.Attach(PacketCarrier{Control: aControl, Packets: left, Target: right.LocalAddr()}, key); err != nil {
++		t.Fatal(err)
++	}
++	if err := b.Attach(PacketCarrier{Control: bControl, Packets: right, Target: left.LocalAddr()}, key); err != nil {
++		t.Fatal(err)
++	}
++	return aControl
++}
++
++func TestPacketsPreserveBoundariesAndPeerAcrossCarrierLoss(t *testing.T) {
++	peer := &net.UDPAddr{Port: 443}
++	a, b := NewPackets(nil, peer, nil, nil), NewPackets(nil, peer, nil, nil)
++	t.Cleanup(a.Stop)
++	t.Cleanup(b.Stop)
++	_ = a.SetDeadline(time.Now().Add(5 * time.Second))
++	_ = b.SetDeadline(time.Now().Add(5 * time.Second))
++	wire := packetCarriers(t, a, b, "demo-a")
++	transfer := func(from, to *Packets, body []byte) {
++		t.Helper()
++		if n, err := from.WriteTo(body, peer); n != len(body) || err != nil {
++			t.Fatalf("write datagram: %d %v", n, err)
++		}
++		received := make([]byte, maxDatagram)
++		n, addr, err := to.ReadFrom(received)
++		if err != nil || addr != peer || !bytes.Equal(received[:n], body) {
++			t.Fatalf("read datagram: %d %v %v", n, addr, err)
++		}
++	}
++	transfer(a, b, bytes.Repeat([]byte("a"), maxDatagram))
++	transfer(a, b, nil)
++	packetCarriers(t, a, b, "demo-b")
++	_ = wire.Close()
++	deadline := time.Now().Add(time.Second)
++	for {
++		active := 0
++		for _, p := range a.Use() {
++			if p.Active {
++				active++
++			}
++		}
++		if active == 1 {
++			break
++		}
++		if !time.Now().Before(deadline) {
++			t.Fatal("the disconnected carrier was kept active")
++		}
++		time.Sleep(time.Millisecond)
++	}
++	transfer(a, b, bytes.Repeat([]byte("b"), datagramBlock+1))
++	transfer(b, a, []byte("same peer"))
++	delivered := map[string]uint64{}
++	for _, p := range b.Use() {
++		delivered[p.Path] = p.Delivered
++	}
++	if delivered["demo-a"] != maxDatagram || delivered["demo-b"] != datagramBlock+1 {
++		t.Fatalf("readback did not conserve delivered bytes: %v", delivered)
++	}
++}
++
++func TestPacketsDeduplicateReorderedFragments(t *testing.T) {
++	packets := NewPackets(nil, nil, nil, nil)
++	t.Cleanup(packets.Stop)
++	p := &packetPath{use: new(PathUse)}
++	fragment := func(index uint16, data []byte) {
++		wire := make([]byte, datagramHeader, datagramHeader+len(data))
++		binary.BigEndian.PutUint64(wire, 1)
++		binary.BigEndian.PutUint16(wire[8:], index)
++		binary.BigEndian.PutUint16(wire[10:], 2)
++		packets.mu.Lock()
++		packets.accept(p, append(wire, data...))
++		packets.mu.Unlock()
++	}
++	first := bytes.Repeat([]byte{'x'}, datagramBlock)
++	fragment(1, []byte{'y'})
++	fragment(1, []byte{'z'})
++	fragment(0, first)
++	fragment(0, first)
++	fragment(1, []byte{'z'})
++	body := make([]byte, datagramBlock+1)
++	if n, _, err := packets.ReadFrom(body); err != nil || n != len(body) || !bytes.Equal(body, append(first, 'y')) {
++		t.Fatalf("out-of-order data reassembled incorrectly: %d %v", n, err)
++	}
++	_ = packets.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
++	if _, _, err := packets.ReadFrom(body); !errors.Is(err, os.ErrDeadlineExceeded) {
++		t.Fatalf("duplicate was delivered: %v", err)
++	}
++}
+diff --git a/common/multipath/stream.go b/common/multipath/stream.go
+new file mode 100644
+index 00000000..76c5190c
+--- /dev/null
++++ b/common/multipath/stream.go
+@@ -0,0 +1,927 @@
++// Package multipath presents one business stream over several independently
++// authenticated execution paths. It does not authenticate the paths itself.
++package multipath
++
++import (
++	"bytes"
++	"context"
++	"errors"
++	"io"
++	"net"
++	"os"
++	"slices"
++	"sort"
++	"sync"
++	"time"
++
++	P "github.com/sagernet/sing-box/common/loomprotocol"
++)
++
++const (
++	BufferLimit       = 8 << 20
++	MaximumPaths      = 4
++	ResumeTime        = 30 * time.Second
++	initialPathWindow = 256 << 10
++	feedbackInterval  = 5 * time.Millisecond
++	demandTime        = 2 * time.Second
++	trialTime         = 5 * time.Second
++	idleTime          = 5 * time.Second
++	pathWriteTimeout  = 8 * time.Second
++	bufferOverhead    = 96
++)
++
++// Separate process-wide send/receive quotas keep one direction from
++// preventing acknowledgement of the other. Receive reserves some room for
++// the missing head block even when later blocks fill the reorder quota.
++var sendMemory = newMemory(32 << 20)
++var receiveMemory = newMemory(32 << 20)
++
++type memory struct {
++	mu      sync.Mutex
++	used    int
++	max     int
++	changed chan struct{}
++}
++
++func newMemory(max int) *memory { return &memory{max: max, changed: make(chan struct{})} }
++
++func (m *memory) take(n, reserve int) (bool, <-chan struct{}) {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	if m.used+n > m.max-reserve {
++		return false, m.changed
++	}
++	m.used += n
++	return true, nil
++}
++
++func (m *memory) put(n int) {
++	if n == 0 {
++		return
++	}
++	m.mu.Lock()
++	m.used -= n
++	close(m.changed)
++	m.changed = make(chan struct{})
++	m.mu.Unlock()
++}
++
++type block struct {
++	at   uint64
++	data []byte
++	lane *path
++	sent time.Time
++}
++
++func (b *block) end() uint64 { return b.at + uint64(len(b.data)) }
++func (b *block) size() int   { return len(b.data) + bufferOverhead }
++
++// PathUse counts each received byte at most once, at its first delivery to
++// the socket reader. Sent counts original transmission plus reinjection.
++type PathUse struct {
++	Path         string   `json:"path"`
++	Nodes        []string `json:"nodes"`
++	Sent         uint64   `json:"sent"`
++	Delivered    uint64   `json:"delivered"`
++	Acknowledged uint64   `json:"acknowledged"`
++	Reinjected   uint64   `json:"reinjected"`
++	Active       bool     `json:"active"`
++	State        string   `json:"state"`
++	recent       [statisticsBuckets]pathBytes
++}
++
++type path struct {
++	key                                      string
++	conn                                     net.Conn
++	ordinal                                  int
++	writeMu                                  sync.Mutex
++	busy                                     bool
++	rtt                                      time.Duration
++	rate                                     float64
++	rateAt, ackAt, feedbackAt                time.Time
++	rateFrom                                 uint64
++	ack                                      uint64
++	delivered, deliveredAck, confirmed, sent uint64
++	arrived, arrivedAck, accepted            uint64
++	arrivalAt                                time.Time
++	fin                                      time.Time
++	finAck                                   bool
++	demand                                   bool
++	use                                      *PathUse
++}
++
++// AddPath opens and authenticates another carrier for this same business
++// connection. It receives a copy of the names of the currently active paths.
++type AddPath func(context.Context, map[string]bool) (net.Conn, string, error)
++
++type Stream struct {
++	mu                   sync.Mutex
++	changed              chan struct{}
++	done                 chan struct{}
++	ctx                  context.Context
++	cancel               context.CancelFunc
++	closed               bool
++	born                 time.Time
++	lastUse              time.Time
++	lostAt               time.Time
++	pressure             time.Time
++	remotePressure       bool
++	demandSent           bool
++	demandPath           *path
++	nextDemand           time.Time
++	nextAttempt          time.Time
++	addPath              AddPath
++	policyCurrent        func() bool
++	local, remote        net.Addr
++	rDeadline, wDeadline time.Time
++
++	lanes        map[string]*path
++	pathUses     map[string]*PathUse
++	nextOrdinal  int
++	primary      string
++	received     uint64
++	trialAt      time.Time
++	trialPath    string
++	trialFrom    uint64
++	deliveryRate float64
++	meterAt      time.Time
++	meterFrom    uint64
++
++	tx                      []*block
++	txBytes                 int
++	txOffset, txAck, txSent uint64
++	txFin, txFinAck         bool
++	rx                      map[uint64]*block
++	rxOrder                 []uint64
++	rxBytes                 int
++	rxOffset                uint64
++	rxIndex                 int
++	rxFin                   bool
++	rxEnd                   uint64
++}
++
++func NewStream(local, remote net.Addr, add AddPath, current func() bool) *Stream {
++	ctx, cancel := context.WithCancel(context.Background())
++	now := time.Now()
++	s := &Stream{
++		changed: make(chan struct{}), done: make(chan struct{}), ctx: ctx, cancel: cancel,
++		born: now, lastUse: now, lostAt: now, meterAt: now, local: local, remote: remote,
++		addPath: add, policyCurrent: current, lanes: make(map[string]*path),
++		pathUses: make(map[string]*PathUse), rx: make(map[uint64]*block),
++	}
++	go s.maintain()
++	return s
++}
++
++func (s *Stream) signal() {
++	close(s.changed)
++	s.changed = make(chan struct{})
++}
++
++func (s *Stream) Done() <-chan struct{} { return s.done }
++func (s *Stream) LocalAddr() net.Addr   { return s.local }
++func (s *Stream) RemoteAddr() net.Addr  { return s.remote }
++
++func (s *Stream) Use() []PathUse {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	uses := make([]PathUse, 0, len(s.pathUses))
++	for _, use := range s.pathUses {
++		uses = append(uses, use.recentUsage(time.Now()))
++	}
++	return uses
++}
++
++func (s *Stream) Attach(conn net.Conn, key string) error {
++	if conn == nil || key == "" {
++		return errors.New("missing multipath carrier")
++	}
++	s.mu.Lock()
++	now := time.Now()
++	if s.closed || len(s.lanes) >= MaximumPaths || s.lanes[key] != nil ||
++		len(s.lanes) == 0 && !now.Before(s.lostAt.Add(ResumeTime)) {
++		s.mu.Unlock()
++		return errors.New("multipath carrier could not be attached")
++	}
++	use := s.pathUses[key]
++	if use == nil {
++		// A session may rotate through more candidates than it uses at once.
++		// Keep bounded diagnostics even if selection changes repeatedly.
++		if len(s.pathUses) >= 64 {
++			for k, v := range s.pathUses {
++				if !v.Active {
++					delete(s.pathUses, k)
++					break
++				}
++			}
++		}
++		use = &PathUse{Path: key}
++		s.pathUses[key] = use
++	}
++	use.Active = true
++	use.State = "active"
++	use.Nodes = pathOf(conn)
++	p := &path{key: key, conn: conn, ordinal: s.nextOrdinal, use: use}
++	s.nextOrdinal++
++	if len(s.lanes) == 0 {
++		s.primary = key
++		s.received = 0
++		s.meterAt, s.meterFrom = now, s.txAck
++		s.deliveryRate = 0
++	}
++	s.lanes[key] = p
++	s.lostAt = time.Time{}
++	s.lastUse = now
++	s.signal()
++	s.mu.Unlock()
++	go s.receive(p)
++	go s.send(p)
++	return nil
++}
++
++func (s *Stream) detach(p *path) {
++	s.mu.Lock()
++	if s.lanes[p.key] == p {
++		delete(s.lanes, p.key)
++		p.use.Active = false
++		if p.use.State == "active" {
++			p.use.State = "path_failed"
++		}
++		for _, b := range s.tx {
++			if b.lane == p {
++				b.lane = nil
++			}
++		}
++		if s.demandPath == p {
++			s.demandPath, s.demandSent = nil, false
++		}
++		if s.primary == p.key {
++			s.primary = ""
++			for key := range s.lanes {
++				if s.primary == "" || key < s.primary {
++					s.primary = key
++				}
++			}
++		}
++		if len(s.lanes) == 0 {
++			s.lostAt = time.Now()
++		}
++		s.signal()
++	}
++	s.mu.Unlock()
++	_ = p.conn.Close()
++}
++
++func (s *Stream) shutdown(notify bool) {
++	s.mu.Lock()
++	if s.closed {
++		s.mu.Unlock()
++		return
++	}
++	s.closed = true
++	lanes := s.lanes
++	s.lanes = nil
++	for _, p := range lanes {
++		p.use.Active = false
++		p.use.State = "closed"
++	}
++	txBytes, rxBytes := s.txBytes, s.rxBytes
++	s.tx, s.rx, s.rxOrder = nil, nil, nil
++	s.txBytes, s.rxBytes = 0, 0
++	close(s.done)
++	s.cancel()
++	s.signal()
++	s.mu.Unlock()
++	sendMemory.put(txBytes)
++	receiveMemory.put(rxBytes)
++	for _, p := range lanes {
++		if notify && p.writeMu.TryLock() {
++			_ = p.conn.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
++			_ = (P.StreamFrame{Type: P.StreamClose}).Write(p.conn)
++			p.writeMu.Unlock()
++		}
++		_ = p.conn.Close()
++	}
++}
++
++func (s *Stream) Close() error {
++	s.shutdown(true)
++	return nil
++}
++
++func (s *Stream) Stop() { s.shutdown(false) }
++
++func (s *Stream) CloseWrite() error {
++	s.mu.Lock()
++	if s.closed {
++		s.mu.Unlock()
++		return net.ErrClosed
++	}
++	s.txFin = true
++	s.signal()
++	for {
++		if s.txFinAck {
++			s.mu.Unlock()
++			return nil
++		}
++		if s.closed {
++			s.mu.Unlock()
++			return net.ErrClosed
++		}
++		changed, deadline := s.changed, s.wDeadline
++		s.mu.Unlock()
++		if !wait(changed, nil, deadline) {
++			return os.ErrDeadlineExceeded
++		}
++		s.mu.Lock()
++	}
++}
++
++func (s *Stream) SetDeadline(t time.Time) error {
++	s.mu.Lock()
++	s.rDeadline, s.wDeadline = t, t
++	s.signal()
++	s.mu.Unlock()
++	return nil
++}
++
++func (s *Stream) SetReadDeadline(t time.Time) error {
++	s.mu.Lock()
++	s.rDeadline = t
++	s.signal()
++	s.mu.Unlock()
++	return nil
++}
++
++func (s *Stream) SetWriteDeadline(t time.Time) error {
++	s.mu.Lock()
++	s.wDeadline = t
++	s.signal()
++	s.mu.Unlock()
++	return nil
++}
++
++func wait(changed, budget <-chan struct{}, until time.Time) bool {
++	var clock <-chan time.Time
++	if !until.IsZero() {
++		if !time.Now().Before(until) {
++			return false
++		}
++		t := time.NewTimer(time.Until(until))
++		defer t.Stop()
++		clock = t.C
++	}
++	select {
++	case <-changed:
++		return true
++	case <-budget:
++		return true
++	case <-clock:
++		return false
++	}
++}
++
++func (s *Stream) Read(data []byte) (int, error) {
++	for len(data) > 0 {
++		s.mu.Lock()
++		switch {
++		case s.closed:
++			s.mu.Unlock()
++			return 0, net.ErrClosed
++		case !s.rDeadline.IsZero() && !time.Now().Before(s.rDeadline):
++			s.mu.Unlock()
++			return 0, os.ErrDeadlineExceeded
++		case s.rxFin && s.rxOffset == s.rxEnd:
++			s.mu.Unlock()
++			return 0, io.EOF
++		}
++		if b := s.rx[s.rxOffset]; b != nil {
++			n := copy(data, b.data[s.rxIndex:])
++			s.rxIndex += n
++			b.lane.use.Delivered += uint64(n)
++			b.lane.use.count(uint64(n), 0, 0)
++			b.lane.delivered += uint64(n)
++			s.received += uint64(n)
++			s.lastUse = time.Now()
++			if s.rxIndex == len(b.data) {
++				delete(s.rx, s.rxOffset)
++				s.rxOrder = s.rxOrder[1:]
++				s.rxOffset = b.end()
++				s.rxIndex = 0
++				s.rxBytes -= b.size()
++				receiveMemory.put(b.size())
++			}
++			s.signal()
++			s.mu.Unlock()
++			return n, nil
++		}
++		changed, deadline := s.changed, s.rDeadline
++		s.mu.Unlock()
++		wait(changed, nil, deadline)
++	}
++	return 0, nil
++}
++
++func (s *Stream) Write(data []byte) (n int, err error) {
++	for len(data) > 0 {
++		s.mu.Lock()
++		if s.closed || s.txFin {
++			s.mu.Unlock()
++			return n, net.ErrClosed
++		}
++		now := time.Now()
++		if !s.wDeadline.IsZero() && !now.Before(s.wDeadline) {
++			s.mu.Unlock()
++			return n, os.ErrDeadlineExceeded
++		}
++		length := min(len(data), P.StreamBlockSize)
++		charge := length + bufferOverhead
++		var budget <-chan struct{}
++		if s.txBytes+charge <= BufferLimit {
++			var ok bool
++			ok, budget = sendMemory.take(charge, 0)
++			if ok {
++				s.tx = append(s.tx, &block{at: s.txOffset, data: bytes.Clone(data[:length])})
++				s.txOffset += uint64(length)
++				s.txBytes += charge
++				n += length
++				data = data[length:]
++				s.lastUse = now
++				s.signal()
++				s.mu.Unlock()
++				continue
++			}
++		}
++		if s.pressure.IsZero() {
++			s.pressure = now
++			s.signal()
++		}
++		changed, deadline := s.changed, s.wDeadline
++		s.mu.Unlock()
++		wait(changed, budget, deadline)
++	}
++	return n, nil
++}
++
++func (s *Stream) acceptData(p *path, f P.StreamFrame) bool {
++	end := f.Offset + uint64(len(f.Data))
++	if end <= s.rxOffset {
++		p.ack = 0
++		return true
++	}
++	if f.Offset < s.rxOffset || end-s.rxOffset > BufferLimit || s.rxFin && end > s.rxEnd {
++		return false
++	}
++	if b := s.rx[f.Offset]; b != nil {
++		return bytes.Equal(b.data, f.Data)
++	}
++	index := sort.Search(len(s.rxOrder), func(i int) bool { return s.rxOrder[i] >= f.Offset })
++	if index > 0 && s.rx[s.rxOrder[index-1]].end() > f.Offset ||
++		index < len(s.rxOrder) && s.rxOrder[index] < end {
++		return false
++	}
++	b := &block{at: f.Offset, data: f.Data, lane: p}
++	reserve := 0
++	if f.Offset != s.rxOffset {
++		reserve = 2 << 20
++		if s.rxBytes+b.size() > BufferLimit-P.StreamBlockSize-bufferOverhead {
++			return true
++		}
++	}
++	if ok, _ := receiveMemory.take(b.size(), reserve); !ok {
++		// The sender retains this interval. In particular, an overflowing
++		// reorder queue never claims to have received the missing head.
++		return true
++	}
++	s.rxBytes += b.size()
++	s.rx[b.at] = b
++	s.rxOrder = slices.Insert(s.rxOrder, index, b.at)
++	return true
++}
++
++func (s *Stream) acknowledge(offset uint64) bool {
++	if offset <= s.txAck {
++		return true
++	}
++	var acknowledged int
++	for _, b := range s.tx {
++		if b.end() > offset {
++			break
++		}
++		if b.sent.IsZero() {
++			return false
++		}
++		acknowledged++
++	}
++	if acknowledged == 0 || s.tx[acknowledged-1].end() != offset || offset > s.txSent {
++		return false
++	}
++	now := time.Now()
++	var released int
++	for i, b := range s.tx[:acknowledged] {
++		if p := b.lane; p != nil {
++			rtt := now.Sub(b.sent)
++			if p.rtt == 0 {
++				p.rtt = rtt
++			} else {
++				p.rtt += (rtt - p.rtt) / 8
++			}
++		}
++		released += b.size()
++		s.tx[i] = nil
++	}
++	s.tx = s.tx[acknowledged:]
++	s.txBytes -= released
++	s.txAck = offset
++	sendMemory.put(released)
++	return true
++}
++
++func (s *Stream) acceptFrame(p *path, f P.StreamFrame) bool {
++	switch f.Type {
++	case P.StreamData:
++		if !s.acceptData(p, f) {
++			return false
++		}
++		p.arrived += uint64(len(f.Data))
++		return true
++	case P.StreamAck:
++		return s.acknowledge(f.Offset)
++	case P.StreamPathAck:
++		if f.Offset > p.sent {
++			return false
++		}
++		if f.Offset > p.confirmed {
++			p.use.Acknowledged += f.Offset - p.confirmed
++			p.use.count(0, f.Offset-p.confirmed, 0)
++			p.confirmed = f.Offset
++		}
++		return true
++	case P.StreamPathReceived:
++		if f.Offset > p.sent {
++			return false
++		}
++		if f.Offset > p.accepted {
++			p.accepted = f.Offset
++			now := time.Now()
++			if p.rateAt.IsZero() {
++				p.rateAt, p.rateFrom = now, f.Offset
++			} else if elapsed := now.Sub(p.rateAt); elapsed >= 100*time.Millisecond {
++				rate := float64(f.Offset-p.rateFrom) / elapsed.Seconds()
++				if p.rate == 0 {
++					p.rate = rate
++				} else {
++					p.rate += (rate - p.rate) / 4
++				}
++				p.rateAt, p.rateFrom = now, f.Offset
++			}
++		}
++		return true
++	case P.StreamFin:
++		if f.Offset < s.rxOffset || f.Offset-s.rxOffset > BufferLimit || (s.rxFin && f.Offset != s.rxEnd) {
++			return false
++		}
++		if n := len(s.rxOrder); n > 0 && s.rx[s.rxOrder[n-1]].end() > f.Offset {
++			return false
++		}
++		s.rxFin, s.rxEnd = true, f.Offset
++		p.finAck = false
++		return true
++	case P.StreamFinAck:
++		if !s.txFin || f.Offset != s.txOffset || !s.acknowledge(f.Offset) {
++			return false
++		}
++		s.txFinAck = true
++		return true
++	case P.StreamDemand:
++		s.remotePressure = true
++		return true
++	}
++	return false
++}
++
++func (s *Stream) receive(p *path) {
++	defer s.detach(p)
++	for {
++		f, err := P.ReadStreamFrame(p.conn)
++		if err != nil {
++			return
++		}
++		s.mu.Lock()
++		if s.closed || s.lanes[p.key] != p {
++			s.mu.Unlock()
++			return
++		}
++		if f.Type == P.StreamClose {
++			s.mu.Unlock()
++			s.shutdown(false)
++			return
++		}
++		ok := s.acceptFrame(p, f)
++		if ok {
++			s.signal()
++		}
++		s.mu.Unlock()
++		if !ok {
++			return
++		}
++	}
++}
++
++func (p *path) window() int {
++	bdp := p.rate * p.rtt.Seconds()
++	return int(min(float64(BufferLimit/2), max(float64(initialPathWindow), 2*bdp)))
++}
++
++func (p *path) estimate(backlogged bool) time.Duration {
++	rate := max(float64(initialPathWindow), p.rate)
++	queue := min(float64(ResumeTime), float64(time.Second)*float64(p.sent-p.accepted)/rate)
++	if backlogged {
++		// Once the flow has queued a window, keep usable lanes working.
++		// A slow first delivery can inflate RTT behind another lane's gap.
++		return time.Duration(queue)
++	}
++	return p.rtt/2 + time.Duration(queue+float64(time.Second)*P.StreamBlockSize/rate)
++}
++
++func retryAfter(p *path) time.Duration {
++	if p == nil || p.rtt == 0 {
++		return 2 * time.Second
++	}
++	return min(5*time.Second, max(600*time.Millisecond, 3*p.rtt))
++}
++
++func (s *Stream) bestPath(exclude *path, reinject bool) *path {
++	var best *path
++	backlogged := s.txBytes >= initialPathWindow
++	for _, p := range s.lanes {
++		if p == exclude || p.busy || !reinject && p.sent-p.accepted >= uint64(p.window()) {
++			continue
++		}
++		if best == nil || p.estimate(backlogged) < best.estimate(backlogged) || p.estimate(backlogged) == best.estimate(backlogged) && p.ordinal < best.ordinal {
++			best = p
++		}
++	}
++	return best
++}
++
++func (s *Stream) assign(p *path, b *block, now time.Time) P.StreamFrame {
++	if !b.sent.IsZero() {
++		p.use.Reinjected += uint64(len(b.data))
++		p.use.count(0, 0, uint64(len(b.data)))
++	}
++	b.lane, b.sent = p, now
++	p.use.Sent += uint64(len(b.data))
++	p.sent += uint64(len(b.data))
++	s.txSent = max(s.txSent, b.end())
++	return P.StreamFrame{Type: P.StreamData, Offset: b.at, Data: b.data}
++}
++
++func (s *Stream) next(p *path, now time.Time) (P.StreamFrame, time.Time) {
++	if s.rxFin && s.rxOffset == s.rxEnd && !p.finAck {
++		p.finAck = true
++		p.ack = s.rxOffset
++		return P.StreamFrame{Type: P.StreamFinAck, Offset: s.rxEnd}, time.Time{}
++	}
++	var wake time.Time
++	if p.arrived > p.arrivedAck {
++		at := p.arrivalAt.Add(feedbackInterval)
++		if p.arrived-p.arrivedAck >= 4*P.StreamBlockSize || !now.Before(at) {
++			p.arrivedAck, p.arrivalAt = p.arrived, now
++			return P.StreamFrame{Type: P.StreamPathReceived, Offset: p.arrivedAck}, time.Time{}
++		}
++		wake = at
++	}
++	if s.rxOffset > p.ack {
++		at := p.ackAt.Add(feedbackInterval)
++		if s.rxOffset-p.ack >= 4*P.StreamBlockSize || !now.Before(at) {
++			p.ack, p.ackAt = s.rxOffset, now
++			return P.StreamFrame{Type: P.StreamAck, Offset: p.ack}, time.Time{}
++		}
++		wake = earlier(wake, at)
++	}
++	if p.delivered > p.deliveredAck {
++		at := p.feedbackAt.Add(feedbackInterval)
++		if !now.Before(at) {
++			p.deliveredAck, p.feedbackAt = p.delivered, now
++			return P.StreamFrame{Type: P.StreamPathAck, Offset: p.deliveredAck}, time.Time{}
++		}
++		wake = earlier(wake, at)
++	}
++	if s.demandSent && s.demandPath == p && !p.demand {
++		p.demand = true
++		return P.StreamFrame{Type: P.StreamDemand}, time.Time{}
++	}
++	if !s.demandSent {
++		p.demand = false
++	}
++	if len(s.tx) > 0 {
++		first := s.tx[0]
++		if first.lane != nil && (p != first.lane && s.bestPath(first.lane, true) == p || len(s.lanes) == 1 && p == first.lane) {
++			at := first.sent.Add(retryAfter(first.lane))
++			if !now.Before(at) {
++				return s.assign(p, first, now), time.Time{}
++			}
++			wake = earlier(wake, at)
++		}
++		if s.bestPath(nil, false) == p {
++			for _, b := range s.tx {
++				if b.lane == nil {
++					return s.assign(p, b, now), time.Time{}
++				}
++			}
++		}
++	}
++	if s.txFin && !s.txFinAck && s.txSent == s.txOffset {
++		at := p.fin.Add(2 * time.Second)
++		if !now.Before(at) {
++			p.fin = now
++			return P.StreamFrame{Type: P.StreamFin, Offset: s.txOffset}, time.Time{}
++		}
++		wake = earlier(wake, at)
++	}
++	return P.StreamFrame{}, wake
++}
++
++func earlier(a, b time.Time) time.Time {
++	if a.IsZero() || !b.IsZero() && b.Before(a) {
++		return b
++	}
++	return a
++}
++
++func (s *Stream) send(p *path) {
++	defer s.detach(p)
++	for {
++		s.mu.Lock()
++		if s.closed || s.lanes[p.key] != p {
++			s.mu.Unlock()
++			return
++		}
++		f, until := s.next(p, time.Now())
++		changed := s.changed
++		if f.Type == 0 {
++			s.mu.Unlock()
++			wait(changed, nil, until)
++			continue
++		}
++		p.busy = true
++		s.signal()
++		s.mu.Unlock()
++		p.writeMu.Lock()
++		err := p.conn.SetWriteDeadline(time.Now().Add(pathWriteTimeout))
++		if err == nil {
++			err = f.Write(p.conn)
++		}
++		p.writeMu.Unlock()
++		if err != nil {
++			return
++		}
++		s.mu.Lock()
++		p.busy = false
++		s.signal()
++		s.mu.Unlock()
++	}
++}
++
++func (s *Stream) maintain() {
++	for {
++		s.mu.Lock()
++		if s.closed {
++			s.mu.Unlock()
++			return
++		}
++		now := time.Now()
++		n := len(s.lanes)
++		if n == 0 && !now.Before(s.lostAt.Add(ResumeTime)) {
++			s.mu.Unlock()
++			s.shutdown(false)
++			return
++		}
++		var wake time.Time
++		if n == 0 {
++			wake = s.lostAt.Add(ResumeTime)
++		}
++		progress := s.txAck + s.received
++		if n > 0 && s.trialPath == "" && now.Sub(s.meterAt) >= demandTime {
++			// Sparse traffic is insufficient evidence of available capacity.
++			if progress-s.meterFrom >= initialPathWindow {
++				s.deliveryRate = float64(progress-s.meterFrom) / now.Sub(s.meterAt).Seconds()
++			}
++			s.meterAt, s.meterFrom = now, progress
++		}
++		backlogged := s.txBytes >= initialPathWindow/2
++		if backlogged && s.pressure.IsZero() {
++			s.pressure = now
++		}
++		if !backlogged {
++			s.pressure = time.Time{}
++			if s.demandSent {
++				s.demandSent = false
++				s.signal()
++			}
++		}
++		wants := s.remotePressure
++		if backlogged {
++			at := s.pressure.Add(demandTime)
++			wants = wants || !now.Before(at)
++			if !wants {
++				wake = earlier(wake, at)
++			}
++		}
++		if s.addPath == nil && wants && n > 0 && n < MaximumPaths {
++			if now.Before(s.nextDemand) {
++				wake = earlier(wake, s.nextDemand)
++			} else {
++				s.demandPath = s.lanes[s.primary]
++				if s.demandPath != nil {
++					s.demandSent = true
++					s.demandPath.demand = false
++					s.nextDemand = now.Add(trialTime)
++					s.signal()
++				}
++			}
++		}
++		if n > 1 && s.txBytes == 0 && s.rxBytes == 0 {
++			at := s.lastUse.Add(idleTime)
++			if now.Before(at) {
++				wake = earlier(wake, at)
++			} else {
++				for key, p := range s.lanes {
++					if key != s.primary {
++						p.use.State = "idle"
++						s.mu.Unlock()
++						s.detach(p)
++						goto next
++					}
++				}
++			}
++		}
++		if s.trialPath != "" {
++			if now.Before(s.trialAt) {
++				wake = earlier(wake, s.trialAt)
++			} else {
++				p := s.lanes[s.trialPath]
++				s.trialPath = ""
++				rate := float64(progress-s.trialFrom) / trialTime.Seconds()
++				s.meterAt, s.meterFrom = now, progress
++				if p != nil && p.key != s.primary && s.deliveryRate > 0 && rate < 1.1*s.deliveryRate {
++					p.use.State = "no_gain"
++					s.nextAttempt = now.Add(15 * time.Second)
++					s.mu.Unlock()
++					s.detach(p)
++					goto next
++				}
++			}
++		}
++		if s.addPath != nil && (s.trialPath == "" || n == 0) && n < MaximumPaths && (wants || n == 0 && s.nextOrdinal > 0) {
++			if now.Before(s.nextAttempt) {
++				wake = earlier(wake, s.nextAttempt)
++			} else {
++				used := make(map[string]bool, n)
++				for key := range s.lanes {
++					used[key] = true
++				}
++				s.remotePressure = false
++				s.nextAttempt = now.Add(demandTime)
++				end := now.Add(pathWriteTimeout)
++				if n == 0 {
++					end = earlier(end, s.lostAt.Add(ResumeTime))
++				}
++				s.mu.Unlock()
++				s.tryPath(used, end)
++				goto next
++			}
++		}
++		{
++			changed := s.changed
++			s.mu.Unlock()
++			wait(changed, nil, wake)
++		}
++	next:
++	}
++}
++
++func (s *Stream) tryPath(used map[string]bool, end time.Time) {
++	if s.policyCurrent != nil && !s.policyCurrent() {
++		s.shutdown(false)
++		return
++	}
++	ctx, cancel := context.WithDeadline(s.ctx, end)
++	defer cancel()
++	conn, key, err := s.addPath(ctx, used)
++	if err != nil || conn == nil {
++		return
++	}
++	if err = s.Attach(conn, key); err != nil {
++		_ = conn.Close()
++		return
++	}
++	if len(used) > 0 {
++		s.mu.Lock()
++		s.trialPath, s.trialAt = key, time.Now().Add(trialTime)
++		s.trialFrom = s.txAck + s.received
++		s.signal()
++		s.mu.Unlock()
++	}
++}
+diff --git a/common/multipath/stream_test.go b/common/multipath/stream_test.go
+new file mode 100644
+index 00000000..293472fb
+--- /dev/null
++++ b/common/multipath/stream_test.go
+@@ -0,0 +1,262 @@
++package multipath
++
++import (
++	"bytes"
++	"context"
++	"crypto/sha256"
++	"errors"
++	"io"
++	"net"
++	"testing"
++	"time"
++
++	P "github.com/sagernet/sing-box/common/loomprotocol"
++)
++
++type pacedConn struct{ net.Conn }
++
++func (c pacedConn) Write(body []byte) (int, error) {
++	if len(body) > 1024 {
++		time.Sleep(time.Duration(int64(time.Second) * int64(len(body)) * 8 / 5_000_000))
++	}
++	return c.Conn.Write(body)
++}
++
++func carriers(t *testing.T, a, b *Stream, key string) net.Conn {
++	t.Helper()
++	left, right := net.Pipe()
++	if err := a.Attach(pacedConn{left}, key); err != nil {
++		t.Fatal(err)
++	}
++	if err := b.Attach(pacedConn{right}, key); err != nil {
++		t.Fatal(err)
++	}
++	return left
++}
++
++func TestStreamAttachesDuringTransferAndResumesAfterCarrierLoss(t *testing.T) {
++	a := NewStream(nil, nil, nil, nil)
++	b := NewStream(nil, nil, nil, nil)
++	t.Cleanup(func() { _ = a.Close(); _ = b.Close() })
++	now := time.Now()
++	_ = a.SetDeadline(now.Add(12 * time.Second))
++	_ = b.SetDeadline(now.Add(12 * time.Second))
++	first := carriers(t, a, b, "demo-a")
++	want := bytes.Repeat([]byte("multipath TCP\n"), 226000)
++	send := make(chan error, 1)
++	go func() {
++		_, err := a.Write(want)
++		if err == nil {
++			err = a.CloseWrite()
++		}
++		send <- err
++	}()
++	prefix := make([]byte, 80<<10)
++	if _, err := io.ReadFull(b, prefix); err != nil {
++		t.Fatal(err)
++	}
++	carriers(t, a, b, "demo-b")
++	middle := make([]byte, 700<<10)
++	if _, err := io.ReadFull(b, middle); err != nil {
++		t.Fatal(err)
++	}
++	used := map[string]uint64{}
++	for _, p := range b.Use() {
++		used[p.Path] = p.Delivered
++	}
++	if used["demo-b"] == 0 || used["demo-a"] <= uint64(len(prefix)) {
++		t.Fatalf("both paths must have delivered distinct bytes after attachment: %v", used)
++	}
++	_ = first.Close()
++	remaining, err := io.ReadAll(b)
++	if err != nil {
++		t.Fatal(err)
++	}
++	got := append(append(prefix, middle...), remaining...)
++	if len(got) != len(want) || sha256.Sum256(got) != sha256.Sum256(want) {
++		t.Fatal("stream changed after attachment or carrier loss")
++	}
++	if err = <-send; err != nil {
++		t.Fatal(err)
++	}
++	if _, err = b.Write([]byte("reverse")); err != nil {
++		t.Fatal(err)
++	}
++	reply := make([]byte, 7)
++	if _, err = io.ReadFull(a, reply); err != nil || string(reply) != "reverse" {
++		t.Fatalf("half close lost reverse traffic: %q %v", reply, err)
++	}
++}
++
++func TestStreamReattachesWithUnacknowledgedData(t *testing.T) {
++	a := NewStream(nil, nil, nil, nil)
++	b := NewStream(nil, nil, nil, nil)
++	t.Cleanup(func() { _ = a.Close(); _ = b.Close() })
++	_ = b.SetReadDeadline(time.Now().Add(3 * time.Second))
++	_ = a.SetWriteDeadline(time.Now().Add(3 * time.Second))
++	wire := carriers(t, a, b, "demo-a")
++	_, err := a.Write([]byte("before"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	_ = wire.Close()
++	carriers(t, a, b, "demo-b")
++	if _, err = a.Write([]byte("after")); err != nil {
++		t.Fatal(err)
++	}
++	result := make([]byte, 11)
++	if _, err = io.ReadFull(b, result); err != nil || string(result) != "beforeafter" {
++		t.Fatalf("reattached: %q %v", result, err)
++	}
++}
++
++func TestCarrierCreditAdvancesBeforeApplicationDelivery(t *testing.T) {
++	a, b := NewStream(nil, nil, nil, nil), NewStream(nil, nil, nil, nil)
++	t.Cleanup(a.Stop)
++	t.Cleanup(b.Stop)
++	_ = a.SetWriteDeadline(time.Now().Add(5 * time.Second))
++	_ = b.SetReadDeadline(time.Now().Add(5 * time.Second))
++	carriers(t, a, b, "demo-a")
++	carriers(t, a, b, "demo-b")
++	data := bytes.Repeat([]byte("demo connection"), 75000)
++	sent := make(chan error, 1)
++	go func() {
++		_, err := a.Write(data)
++		if err == nil {
++			err = a.CloseWrite()
++		}
++		sent <- err
++	}()
++	deadline := time.Now().Add(3 * time.Second)
++	for {
++		b.mu.Lock()
++		buffered := b.rxBytes
++		b.mu.Unlock()
++		if buffered >= len(data) {
++			break
++		}
++		if !time.Now().Before(deadline) {
++			t.Fatalf("both carriers stalled behind application delivery at %d bytes", buffered)
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++	received, err := io.ReadAll(b)
++	if err != nil || !bytes.Equal(received, data) {
++		t.Fatalf("buffered data did not deliver in order: %d %v", len(received), err)
++	}
++	if err = <-sent; err != nil {
++		t.Fatal(err)
++	}
++}
++
++func TestStreamAddsCarrierOnDownstreamDemand(t *testing.T) {
++	exit := NewStream(nil, nil, nil, nil)
++	access := NewStream(nil, nil, func(_ context.Context, used map[string]bool) (net.Conn, string, error) {
++		if len(used) != 1 || !used["demo-a"] {
++			return nil, "", errors.New("no additional allowed carrier")
++		}
++		left, right := net.Pipe()
++		if err := exit.Attach(pacedConn{right}, "demo-b"); err != nil {
++			left.Close()
++			right.Close()
++			return nil, "", err
++		}
++		return pacedConn{left}, "demo-b", nil
++	}, nil)
++	t.Cleanup(access.Stop)
++	t.Cleanup(exit.Stop)
++	_ = access.SetReadDeadline(time.Now().Add(12 * time.Second))
++	_ = exit.SetWriteDeadline(time.Now().Add(12 * time.Second))
++	carriers(t, access, exit, "demo-a")
++	want := bytes.Repeat([]byte("existing download"), 262144)
++	done := make(chan error, 1)
++	go func() {
++		_, err := exit.Write(want)
++		if err == nil {
++			err = exit.CloseWrite()
++		}
++		done <- err
++	}()
++	got, err := io.ReadAll(access)
++	if err != nil || sha256.Sum256(got) != sha256.Sum256(want) {
++		t.Fatalf("downstream transfer lost content: %d %v", len(got), err)
++	}
++	if err = <-done; err != nil {
++		t.Fatal(err)
++	}
++	for _, p := range access.Use() {
++		if p.Path == "demo-b" && p.Delivered != 0 {
++			return
++		}
++	}
++	t.Fatal("the requesting endpoint did not use the additional path")
++}
++
++func TestStreamAllPathsOutage(t *testing.T) {
++	for _, outage := range []struct {
++		name     string
++		duration time.Duration
++		resumes  bool
++	}{{"short", 10 * time.Second, true}, {"expired", 35 * time.Second, false}} {
++		t.Run(outage.name, func(t *testing.T) {
++			t.Parallel()
++			a, b := NewStream(nil, nil, nil, nil), NewStream(nil, nil, nil, nil)
++			t.Cleanup(a.Stop)
++			t.Cleanup(b.Stop)
++			before := carriers(t, a, b, "demo-a")
++			if err := before.Close(); err != nil {
++				t.Fatal(err)
++			}
++			if _, err := a.Write([]byte("queued while disconnected")); err != nil {
++				t.Fatal(err)
++			}
++			time.Sleep(outage.duration)
++			if !outage.resumes {
++				left, right := net.Pipe()
++				defer left.Close()
++				defer right.Close()
++				if a.Attach(left, "demo-b") == nil || b.Attach(right, "demo-b") == nil {
++					t.Fatal("an expired association accepted a carrier")
++				}
++				return
++			}
++			carriers(t, a, b, "demo-b")
++			_ = b.SetReadDeadline(time.Now().Add(3 * time.Second))
++			result := make([]byte, len("queued while disconnected"))
++			if _, err := io.ReadFull(b, result); err != nil || string(result) != "queued while disconnected" {
++				t.Fatalf("TCP bytes did not survive the outage: %q %v", result, err)
++			}
++		})
++	}
++}
++
++func TestJoinChallengeBindsOriginalTarget(t *testing.T) {
++	id, key, err := NewIdentity()
++	if err != nil {
++		t.Fatal(err)
++	}
++	binding := P.Connection{PolicyID: "demo-policy", Path: P.PathContext{OriginID: "demo-access", FinalExitID: "demo-exit"}}
++	for _, host := range []string{"demo.example", "other.example"} {
++		t.Run(host, func(t *testing.T) {
++			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
++			defer cancel()
++			a, b := net.Pipe()
++			defer a.Close()
++			done := make(chan error, 1)
++			go func() {
++				err := ServerJoin(ctx, b, id, binding, "demo.example", 443, func() bool { return true })
++				if err != nil {
++					_ = b.Close()
++				}
++				done <- err
++			}()
++			err := ClientJoin(ctx, a, key, id, binding, host, 443)
++			server := <-done
++			accepted := host == "demo.example"
++			if (err == nil) != accepted || (server == nil) != accepted {
++				t.Fatalf("unexpected join result: client %v, exit %v", err, server)
++			}
++			_ = b.Close()
++		})
++	}
++}
+diff --git a/common/multipath/usage.go b/common/multipath/usage.go
+new file mode 100644
+index 00000000..b3668b72
+--- /dev/null
++++ b/common/multipath/usage.go
+@@ -0,0 +1,39 @@
++package multipath
++
++import "time"
++
++var statisticsStart = time.Now()
++
++const statisticsBucketDuration = 10 * time.Second
++const statisticsBuckets = 3
++
++type pathBytes struct {
++	bucket              int64
++	in, out, reinjected uint64
++}
++
++func (p *PathUse) count(in, out, reinjected uint64) {
++	now := time.Now()
++	bucket := int64(now.Sub(statisticsStart) / statisticsBucketDuration)
++	sample := &p.recent[bucket%statisticsBuckets]
++	if sample.bucket != bucket {
++		*sample = pathBytes{bucket: bucket}
++	}
++	sample.in += in
++	sample.out += out
++	sample.reinjected += reinjected
++}
++
++func (p *PathUse) recentUsage(now time.Time) PathUse {
++	copy := *p
++	copy.Delivered, copy.Acknowledged, copy.Reinjected = 0, 0, 0
++	bucket := int64(now.Sub(statisticsStart) / statisticsBucketDuration)
++	for _, sample := range p.recent {
++		if sample.bucket <= bucket && bucket-sample.bucket < statisticsBuckets {
++			copy.Delivered += sample.in
++			copy.Acknowledged += sample.out
++			copy.Reinjected += sample.reinjected
++		}
++	}
++	return copy
++}
+diff --git a/common/sourcepool/descriptions.go b/common/sourcepool/descriptions.go
+index ac4e24c9..97ac88ca 100644
+--- a/common/sourcepool/descriptions.go
++++ b/common/sourcepool/descriptions.go
+@@ -7,6 +7,7 @@ import (
+ 	"net/netip"
+ 	"reflect"
+ 	"sort"
++	"time"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
+ 	"github.com/sagernet/sing-box/option"
+@@ -544,9 +545,23 @@ func (r *Prepared) CommitSelection(ctx context.Context, validate func() error, p
+ 	return r.Commit(ctx)
+ }
+ func (p *Pool) acquireDescription(ctx context.Context, tag string) (*Lease, error) {
++	var conflict error
+ 	for attempt := 0; attempt < 4; attempt++ {
++		if conflict != nil {
++			retry := time.NewTimer(25 * time.Millisecond << (attempt - 1))
++			select {
++			case <-ctx.Done():
++				retry.Stop()
++				return nil, ctx.Err()
++			case <-retry.C:
++			}
++		}
+ 		prepared, err := p.PrepareBorrow(ctx, []string{tag})
+ 		if err != nil {
++			if errors.Is(err, ErrConflict) && ctx.Err() == nil {
++				conflict = err
++				continue
++			}
+ 			return nil, err
+ 		}
+ 		err = p.withPermission(prepared.expectedDescriptions, func() error { return prepared.Commit(ctx) })
+@@ -556,6 +571,7 @@ func (p *Pool) acquireDescription(ctx context.Context, tag string) (*Lease, erro
+ 			err = closeErr
+ 		}
+ 		if errors.Is(err, ErrConflict) {
++			conflict = err
+ 			continue
+ 		}
+ 		if err != nil {
+@@ -566,7 +582,7 @@ func (p *Pool) acquireDescription(ctx context.Context, tag string) (*Lease, erro
+ 		}
+ 		return lease, nil
+ 	}
+-	return nil, ErrConflict
++	return nil, conflict
+ }
+ func (p *Pool) WithCurrentLeases(values []*Lease, use func() error) error {
+ 	p.mu.Lock()
+diff --git a/common/sourcepool/lease.go b/common/sourcepool/lease.go
+index 9e26427e..5578f5ae 100644
+--- a/common/sourcepool/lease.go
++++ b/common/sourcepool/lease.go
+@@ -8,6 +8,8 @@ import (
+ 	"sync"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing/common/bufio"
++	N "github.com/sagernet/sing/common/network"
+ )
+ 
+ // Lease pins one actual transport across pending dial and the resulting flow.
+@@ -54,7 +56,7 @@ func (l *Lease) BindPacketConn(conn net.PacketConn) (net.PacketConn, error) {
+ 		l.Release()
+ 		return nil, ErrConflict
+ 	}
+-	wrapped := &leasedPacketConn{PacketConn: conn, lease: l}
++	wrapped := &leasedPacketConn{NetPacketConn: bufio.NewPacketConn(conn), lease: l}
+ 	l.bound = wrapped
+ 	l.mu.Unlock()
+ 	return wrapped, nil
+@@ -132,17 +134,17 @@ func (c *leasedConn) Close() error {
+ }
+ 
+ type leasedPacketConn struct {
+-	net.PacketConn
++	N.NetPacketConn
+ 	lease *Lease
+ 	once  sync.Once
+ 	err   error
+ }
+ 
+-func (c *leasedPacketConn) Upstream() any           { return c.PacketConn }
++func (c *leasedPacketConn) Upstream() any           { return c.NetPacketConn }
+ func (c *leasedPacketConn) ReaderReplaceable() bool { return true }
+ func (c *leasedPacketConn) WriterReplaceable() bool { return true }
+ 
+ func (c *leasedPacketConn) Close() error {
+-	c.once.Do(func() { c.err = c.PacketConn.Close(); c.lease.connectionClosed() })
++	c.once.Do(func() { c.err = c.NetPacketConn.Close(); c.lease.connectionClosed() })
+ 	return c.err
+ }
+diff --git a/experimental/clashapi/execution_access.go b/experimental/clashapi/execution_access.go
+index e43f8baf..78d060f2 100644
+--- a/experimental/clashapi/execution_access.go
++++ b/experimental/clashapi/execution_access.go
+@@ -70,7 +70,7 @@ func (s *Server) executionAccess(authenticated bool) http.HandlerFunc {
+ 		invalidate := func() {
+ 			for _, tracker := range s.trafficManager.Snapshot().Connections {
+ 				metadata := tracker.Metadata().Metadata
+-				if metadata.ExecutionSourceScope == tag && selector.CheckAccessConnection(metadata) != nil {
++				if metadata.ExecutionSourceScope == tag && selector.CheckAccessTracker(metadata) != nil {
+ 					_ = tracker.Close()
+ 				}
+ 			}
+diff --git a/experimental/clashapi/execution_ranges.go b/experimental/clashapi/execution_ranges.go
+index 7705fdd6..93c00992 100644
+--- a/experimental/clashapi/execution_ranges.go
++++ b/experimental/clashapi/execution_ranges.go
+@@ -56,6 +56,7 @@ func (s *Server) internetRanges(authenticated bool) http.HandlerFunc {
+ }
+ 
+ func (s *Server) closeInvalidRangeConnections() {
++	s.closeInvalidMultipathSessions()
+ 	for _, tracker := range s.trafficManager.Snapshot().Connections {
+ 		metadata := tracker.Metadata().Metadata
+ 		if metadata.Execution == nil {
+@@ -63,7 +64,7 @@ func (s *Server) closeInvalidRangeConnections() {
+ 		}
+ 		if metadata.ExecutionSourceScope != "" {
+ 			outbound, _ := s.outbound.Outbound(metadata.ExecutionSourceScope)
+-			if selector, ok := outbound.(*group.Selector); !ok || selector.CheckAccessConnection(metadata) != nil {
++			if selector, ok := outbound.(*group.Selector); !ok || selector.CheckAccessTracker(metadata) != nil {
+ 				_ = tracker.Close()
+ 				continue
+ 			}
+@@ -78,3 +79,9 @@ func (s *Server) closeInvalidRangeConnections() {
+ 		}
+ 	}
+ }
++
++func (s *Server) closeInvalidMultipathSessions() {
++	if router, ok := s.router.(interface{ RevokeStreams() }); ok {
++		router.RevokeStreams()
++	}
++}
+diff --git a/experimental/clashapi/execution_receiver.go b/experimental/clashapi/execution_receiver.go
+index eff4e61e..90597d3f 100644
+--- a/experimental/clashapi/execution_receiver.go
++++ b/experimental/clashapi/execution_receiver.go
+@@ -111,6 +111,7 @@ func (s *Server) executionReceiver(authenticated bool) http.HandlerFunc {
+ 			http.Error(w, "receiving update failed closed", http.StatusServiceUnavailable)
+ 			return
+ 		}
++		s.closeInvalidMultipathSessions()
+ 		render.JSON(w, r, state)
+ 	}
+ }
+diff --git a/experimental/clashapi/multipath.go b/experimental/clashapi/multipath.go
+new file mode 100644
+index 00000000..26f2326d
+--- /dev/null
++++ b/experimental/clashapi/multipath.go
+@@ -0,0 +1,43 @@
++package clashapi
++
++import (
++	"cmp"
++	"net"
++	"net/http"
++	"slices"
++	"time"
++
++	"github.com/go-chi/render"
++	P "github.com/sagernet/sing-box/common/loomprotocol"
++)
++
++func (s *Server) multipathReadback(authenticated bool) http.HandlerFunc {
++	return func(w http.ResponseWriter, r *http.Request) {
++		local, _, err := net.SplitHostPort(s.httpServer.Addr)
++		peer, _, peerErr := net.SplitHostPort(r.RemoteAddr)
++		if !authenticated || err != nil || peerErr != nil || !net.ParseIP(local).IsLoopback() || !net.ParseIP(peer).IsLoopback() {
++			http.Error(w, "authenticated loopback required", http.StatusForbidden)
++			return
++		}
++		now := time.Now()
++		result := P.MultipathReadback{ObservedAt: now.UnixMilli(), Paths: []P.MultipathPath{}}
++		for _, item := range s.outbound.Outbounds() {
++			if source, ok := item.(interface {
++				MultipathPaths(time.Time) []P.MultipathPath
++			}); ok {
++				result.Paths = append(result.Paths, source.MultipathPaths(now)...)
++			}
++		}
++		slices.SortFunc(result.Paths, func(a, b P.MultipathPath) int {
++			if active := cmp.Compare(b.Connections, a.Connections); active != 0 {
++				return active
++			}
++			return cmp.Compare(a.Key(), b.Key())
++		})
++		if len(result.Paths) > P.MaxMultipathPathsReported {
++			result.Paths = result.Paths[:P.MaxMultipathPathsReported]
++		}
++		slices.SortFunc(result.Paths, func(a, b P.MultipathPath) int { return cmp.Compare(a.Key(), b.Key()) })
++		render.JSON(w, r, result)
++	}
++}
+diff --git a/experimental/clashapi/server.go b/experimental/clashapi/server.go
+index 14e34536..843ccf3a 100644
+--- a/experimental/clashapi/server.go
++++ b/experimental/clashapi/server.go
+@@ -141,6 +141,7 @@ func NewServer(ctx context.Context, logFactory log.ObservableFactory, options op
+ 		r.Get("/traffic", traffic(trafficManager))
+ 		r.Get("/loom/wireguard-counters", s.wireGuardCounters(options.Secret != ""))
+ 		r.Get("/loom/tcp-observations", s.tcpObservations(options.Secret != ""))
++		r.Get("/loom/multipath", s.multipathReadback(options.Secret != ""))
+ 		r.Get("/loom/internet-ranges", s.internetRanges(options.Secret != ""))
+ 		r.Put("/loom/internet-ranges", s.internetRanges(options.Secret != ""))
+ 		r.Get("/loom/receivers/{name}", s.executionReceiver(options.Secret != ""))
+diff --git a/protocol/group/multipath_status.go b/protocol/group/multipath_status.go
+new file mode 100644
+index 00000000..0fa8fd15
+--- /dev/null
++++ b/protocol/group/multipath_status.go
+@@ -0,0 +1,149 @@
++package group
++
++import (
++	"cmp"
++	"slices"
++	"strconv"
++	"sync"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	P "github.com/sagernet/sing-box/common/loomprotocol"
++	"github.com/sagernet/sing-box/common/multipath"
++)
++
++type multipathActivity interface {
++	Use() []multipath.PathUse
++	Done() <-chan struct{}
++}
++
++type multipathConnection struct {
++	activity                     multipathActivity
++	service, policy, exit, first string
++	closed                       time.Time
++}
++
++type multipathStatus struct {
++	mu          sync.Mutex
++	connections []*multipathConnection
++}
++
++func (s *Selector) trackMultipath(activity multipathActivity, metadata adapter.InboundContext, first string) {
++	known := &multipathConnection{activity: activity, service: metadata.ExecutionServiceID,
++		policy: metadata.Execution.PolicyID, exit: metadata.Execution.Path.FinalExitID, first: first}
++	s.multipath.mu.Lock()
++	s.multipath.prune(time.Now())
++	if len(s.multipath.connections) >= 512 {
++		s.multipath.mu.Unlock()
++		return
++	}
++	s.multipath.connections = append(s.multipath.connections, known)
++	s.multipath.mu.Unlock()
++	go func() {
++		<-activity.Done()
++		s.multipath.mu.Lock()
++		known.closed = time.Now()
++		s.multipath.mu.Unlock()
++	}()
++}
++
++func (s *multipathStatus) prune(now time.Time) {
++	s.connections = slices.DeleteFunc(s.connections, func(c *multipathConnection) bool {
++		return !c.closed.IsZero() && now.Sub(c.closed) >= 30*time.Second
++	})
++}
++
++func (s *Selector) MultipathPaths(now time.Time) []P.MultipathPath {
++	s.multipath.mu.Lock()
++	s.multipath.prune(now)
++	connections := slices.Clone(s.multipath.connections)
++	s.multipath.mu.Unlock()
++	type pathTotals struct {
++		P.MultipathPath
++		download, upload, reinjected uint64
++	}
++	paths := map[string]pathTotals{}
++	for _, c := range connections {
++		for _, p := range c.activity.Use() {
++			if len(p.Nodes) == 0 || !p.Active && p.Delivered == 0 && p.Acknowledged == 0 && p.Reinjected == 0 {
++				continue
++			}
++			value := P.MultipathPath{ServiceID: c.service, PolicyID: c.policy, FinalExit: c.exit,
++				FirstResource: p.Path, Nodes: p.Nodes, State: p.State}
++			key := value.Key()
++			total := paths[key]
++			value.Connections = total.Connections
++			if p.Active {
++				value.Connections++
++			}
++			if value.Connections != 0 {
++				value.State = "active"
++			}
++			total.MultipathPath = value
++			total.download += p.Delivered
++			total.upload += p.Acknowledged
++			total.reinjected += p.Reinjected
++			paths[key] = total
++		}
++	}
++	result := make([]P.MultipathPath, 0, len(paths))
++	for _, p := range paths {
++		p.Download = strconv.FormatUint(p.download, 10)
++		p.Upload = strconv.FormatUint(p.upload, 10)
++		p.Reinjected = strconv.FormatUint(p.reinjected, 10)
++		if p.Validate() == nil {
++			result = append(result, p.MultipathPath)
++		}
++	}
++	return result
++}
++
++func (s *Selector) distributeConnection(access *accessSelector, policy accessPolicy, choice P.RouteChoice, metadata *adapter.InboundContext) P.RouteChoice {
++	if metadata.Network != "tcp" && metadata.Network != "udp" || choice.FirstResourceID == "" || choice.FinalExit == "direct" ||
++		choice.FinalExit == access.options.NodeID || policy.value.FixedExit != choice.FinalExit {
++		return choice
++	}
++	paths := s.MultipathPaths(time.Now())
++	load := map[string]uint32{}
++	validated := map[string]bool{}
++	for _, p := range paths {
++		if p.PolicyID == policy.value.Policy.PolicyID && p.FinalExit == choice.FinalExit {
++			load[p.FirstResource] += p.Connections
++			if p.Connections > 0 || (p.Download != "0" || p.Upload != "0") && p.State != "path_failed" {
++				validated[p.FirstResource] = true
++			}
++		}
++	}
++	if load[choice.FirstResourceID] == 0 {
++		return choice
++	}
++	keys := make([]string, 0, len(validated))
++	for key := range validated {
++		keys = append(keys, key)
++	}
++	slices.SortFunc(keys, func(a, b string) int {
++		if diff := cmp.Compare(load[a], load[b]); diff != 0 {
++			return diff
++		}
++		return cmp.Compare(a, b)
++	})
++	for _, key := range keys {
++		if load[key] >= load[choice.FirstResourceID] {
++			break
++		}
++		entry, ok := access.options.Entries[key]
++		if !ok {
++			continue
++		}
++		alternative := P.RouteChoice{EntryNodeID: entry.NodeID, FirstResourceID: key, FinalExit: choice.FinalExit}
++		tag, err := access.choice(policy, alternative)
++		if err != nil {
++			continue
++		}
++		outbound, ok := s.accessOutbound(tag).(interface{ OutboundAuthenticationDigest() string })
++		if ok && outbound.OutboundAuthenticationDigest() == entry.AuthenticationDigest {
++			return alternative
++		}
++	}
++	return choice
++}
+diff --git a/protocol/group/selector.go b/protocol/group/selector.go
+index 0302ff7a..62895739 100644
+--- a/protocol/group/selector.go
++++ b/protocol/group/selector.go
+@@ -33,6 +33,7 @@ var (
+ )
+ 
+ type Selector struct {
++	multipath multipathStatus
+ 	outbound.Adapter
+ 	ctx                          context.Context
+ 	outbound                     adapter.OutboundManager
+@@ -237,7 +238,7 @@ func (s *Selector) DialContext(ctx context.Context, network string, destination
+ 		return nil, err
+ 	}
+ 	ctx = adapter.WithContext(ctx, metadata)
+-	conn, err := s.resourceDialer(selected).DialContext(ctx, network, destination)
++	conn, err := s.businessDialer(selected, metadata).DialContext(ctx, network, destination)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -255,7 +256,7 @@ func (s *Selector) ListenPacket(ctx context.Context, destination M.Socksaddr) (n
+ 		return nil, err
+ 	}
+ 	ctx = adapter.WithContext(ctx, metadata)
+-	conn, err := s.resourceDialer(selected).ListenPacket(ctx, destination)
++	conn, err := s.businessDialer(selected, metadata).ListenPacket(ctx, destination)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -273,7 +274,7 @@ func (s *Selector) NewConnectionEx(ctx context.Context, conn net.Conn, metadata
+ 	selected := s.pickContext(ctx, &metadata, metadata.Destination)
+ 	s.logAccessRejection(ctx, metadata, selected)
+ 	if s.RuntimeResourceConsumer() && service.FromContext[*sourcepool.Pool](s.ctx) != nil {
+-		s.connection.NewConnection(ctx, s.resourceDialer(selected), conn, metadata, onClose)
++		s.connection.NewConnection(ctx, s.businessDialer(selected, &metadata), conn, metadata, onClose)
+ 	} else if outboundHandler, isHandler := selected.(adapter.ConnectionHandlerEx); isHandler {
+ 		outboundHandler.NewConnectionEx(ctx, conn, metadata, onClose)
+ 	} else {
+@@ -286,7 +287,7 @@ func (s *Selector) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn,
+ 	selected := s.pickContext(ctx, &metadata, metadata.Destination)
+ 	s.logAccessRejection(ctx, metadata, selected)
+ 	if s.RuntimeResourceConsumer() && service.FromContext[*sourcepool.Pool](s.ctx) != nil {
+-		s.connection.NewPacketConnection(ctx, s.resourceDialer(selected), conn, metadata, onClose)
++		s.connection.NewPacketConnection(ctx, s.businessDialer(selected, &metadata), conn, metadata, onClose)
+ 	} else if outboundHandler, isHandler := selected.(adapter.PacketConnectionHandlerEx); isHandler {
+ 		outboundHandler.NewPacketConnectionEx(ctx, conn, metadata, onClose)
+ 	} else {
+diff --git a/protocol/group/selector_access.go b/protocol/group/selector_access.go
+index 9f4319f7..ca29ebb6 100644
+--- a/protocol/group/selector_access.go
++++ b/protocol/group/selector_access.go
+@@ -411,6 +411,12 @@ func (s *Selector) pickAccess(metadata *adapter.InboundContext, destination M.So
+ 		recordAccessRejection(metadata, "choice-missing", value.Revision)
+ 		return reject
+ 	}
++	alternative := s.distributeConnection(authorization, policy, choice, metadata)
++	if alternative != choice {
++		if candidate, err := P.CandidateID(policy.value.Policy.ServiceID, value.PolicyID, alternative); err == nil {
++			choice, id = alternative, candidate
++		}
++	}
+ 	if _, err := authorization.choice(policy, choice); err != nil {
+ 		recordAccessRejection(metadata, "choice-ineligible", value.Revision)
+ 		return reject
+@@ -436,6 +442,7 @@ func (s *Selector) pickAccess(metadata *adapter.InboundContext, destination M.So
+ 	}
+ 	metadata.ExecutionSourceScope = s.Tag()
+ 	metadata.ExecutionSourceTarget = destination
++	metadata.ExecutionLogicalSession = s.streamAllowed(*metadata)
+ 	s.BindAccessConnectionFence(metadata)
+ 	return selected
+ }
+diff --git a/protocol/group/selector_multipath.go b/protocol/group/selector_multipath.go
+new file mode 100644
+index 00000000..66c2a7ba
+--- /dev/null
++++ b/protocol/group/selector_multipath.go
+@@ -0,0 +1,350 @@
++package group
++
++import (
++	"context"
++	"crypto/ed25519"
++	"errors"
++	"maps"
++	"net"
++	"os"
++	"slices"
++	"strings"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/execution"
++	P "github.com/sagernet/sing-box/common/loomprotocol"
++	"github.com/sagernet/sing-box/common/multipath"
++	"github.com/sagernet/sing-box/common/sourcepool"
++	"github.com/sagernet/sing/common/bufio"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/sing/service"
++)
++
++func (s *Selector) streamAllowed(metadata adapter.InboundContext) bool {
++	if metadata.Execution == nil || metadata.ExecutionSourceScope != s.Tag() || metadata.Execution.Path.FinalExitID == metadata.Execution.Path.OriginID {
++		return false
++	}
++	current := s.access.Load()
++	if current == nil || current.options.Kind != "internet" {
++		return false
++	}
++	policy, ok := current.policies[metadata.Execution.PolicyID]
++	return ok && policy.value.FixedExit == metadata.Execution.Path.FinalExitID &&
++		policy.compiled.Compiled().AllowsExit(metadata.Execution.Path.FinalExitID) &&
++		policy.compiled.CheckTarget(metadata.ExecutionSourceTarget) == nil
++}
++
++// An application tracker survives loss of a carrier. Receiver trackers still
++// bind the effective principal/resource of each carrier independently.
++func (s *Selector) CheckAccessTracker(metadata adapter.InboundContext) error {
++	if metadata.ExecutionLogicalSession {
++		if s.streamAllowed(metadata) {
++			return nil
++		}
++		return execution.ErrDenied
++	}
++	return s.CheckAccessConnection(metadata)
++}
++
++type streamDialer struct {
++	N.Dialer
++	scope    *Selector
++	metadata adapter.InboundContext
++}
++
++func (s *Selector) businessDialer(selected adapter.Outbound, metadata *adapter.InboundContext) N.Dialer {
++	dialer := s.resourceDialer(selected)
++	if selected != nil && selected.Tag() != "reject" && metadata != nil && s.streamAllowed(*metadata) {
++		return &streamDialer{Dialer: dialer, scope: s, metadata: *metadata}
++	}
++	return dialer
++}
++
++func (d *streamDialer) DialContext(ctx context.Context, network string, target M.Socksaddr) (net.Conn, error) {
++	if N.NetworkName(network) == N.NetworkUDP {
++		packets, err := d.ListenPacket(ctx, target)
++		if err != nil {
++			return nil, err
++		}
++		return bufio.NewBindPacketConn(packets, target), nil
++	}
++	if N.NetworkName(network) != N.NetworkTCP {
++		return d.Dialer.DialContext(ctx, network, target)
++	}
++	identity, private, err := multipath.NewIdentity()
++	if err != nil {
++		return nil, err
++	}
++	metadata := d.metadata
++	scope := d.scope
++	connection := *metadata.Execution
++	first := metadata.ExecutionResource
++	if first == "" {
++		first = metadata.ExecutionEntry
++	}
++	dialPath := func(ctx context.Context, dialer N.Dialer, connection P.Connection, join bool) (net.Conn, error) {
++		ctx = P.WithConnection(ctx, connection)
++		request := P.StreamRequest{Identity: identity, Join: join}
++		conn, err := dialer.DialContext(P.WithStreamRequest(ctx, request), network, target)
++		if err != nil {
++			return nil, err
++		}
++		if join {
++			if err := multipath.ClientJoin(ctx, conn, private, identity, connection, normalizedHost(target), target.Port); err != nil {
++				_ = conn.Close()
++				return nil, err
++			}
++		}
++		observed, err := multipath.ReadPath(ctx, conn, connection)
++		if err != nil {
++			_ = conn.Close()
++		}
++		return observed, err
++	}
++	alternate := func(ctx context.Context, used map[string]bool, join bool) (net.Conn, string, error) {
++		var added net.Conn
++		key, err := scope.alternatePath(ctx, metadata, target, used, func(ctx context.Context, dialer N.Dialer, connection P.Connection) error {
++			var err error
++			added, err = dialPath(ctx, dialer, connection, join)
++			return err
++		})
++		return added, key, err
++	}
++	conn, err := dialPath(ctx, d.Dialer, connection, false)
++	if err != nil {
++		if errors.Is(err, execution.ErrDenied) || ctx.Err() != nil {
++			return nil, err
++		}
++		// An explicit unavailability permits another OPEN of the same identity.
++		// Ambiguous transport failure can recover only with possession proof.
++		join := !errors.Is(err, execution.ErrUnavailable) && !errors.Is(err, sourcepool.ErrResourcePending)
++		recovered, key, attachErr := alternate(ctx, map[string]bool{first: true}, join)
++		if attachErr != nil && !join {
++			recovered, key, attachErr = alternate(ctx, nil, true)
++		}
++		if attachErr != nil {
++			return nil, err
++		}
++		conn, first = recovered, key
++	}
++	stream := multipath.NewStream(conn.LocalAddr(), conn.RemoteAddr(), func(ctx context.Context, used map[string]bool) (net.Conn, string, error) {
++		return alternate(ctx, used, true)
++	}, func() bool { return scope.streamAllowed(metadata) })
++	if err = stream.Attach(conn, first); err != nil {
++		_ = conn.Close()
++		_ = stream.Close()
++		return nil, err
++	}
++	scope.trackMultipath(stream, metadata, first)
++	return stream, nil
++}
++
++func normalizedHost(target M.Socksaddr) string {
++	return strings.ToLower(strings.TrimSuffix(target.AddrString(), "."))
++}
++
++func (d *streamDialer) ListenPacket(ctx context.Context, target M.Socksaddr) (net.PacketConn, error) {
++	identity, private, err := multipath.NewIdentity()
++	if err != nil {
++		return nil, err
++	}
++	metadata := d.metadata
++	scope := d.scope
++	connection := *metadata.Execution
++	first := metadata.ExecutionResource
++	if first == "" {
++		first = metadata.ExecutionEntry
++	}
++	alternate := func(ctx context.Context, used map[string]bool, join bool) (multipath.PacketCarrier, string, error) {
++		var added multipath.PacketCarrier
++		key, err := scope.alternatePath(ctx, metadata, target, used, func(ctx context.Context, dialer N.Dialer, connection P.Connection) error {
++			var err error
++			added, err = openPacketCarrier(ctx, dialer, target, connection, identity, private, join)
++			return err
++		})
++		return added, key, err
++	}
++	carrier, err := openPacketCarrier(ctx, d.Dialer, target, connection, identity, private, false)
++	if err != nil {
++		if errors.Is(err, execution.ErrDenied) || ctx.Err() != nil {
++			return nil, err
++		}
++		join := !errors.Is(err, execution.ErrUnavailable) && !errors.Is(err, sourcepool.ErrResourcePending)
++		recovered, key, attachErr := alternate(ctx, map[string]bool{first: true}, join)
++		if attachErr != nil && !join {
++			recovered, key, attachErr = alternate(ctx, nil, true)
++		}
++		if attachErr != nil {
++			return nil, err
++		}
++		carrier, first = recovered, key
++	}
++	session := multipath.NewPackets(carrier.Packets.LocalAddr(), target, func(ctx context.Context, used map[string]bool) (multipath.PacketCarrier, string, error) {
++		return alternate(ctx, used, true)
++	}, func() bool { return scope.streamAllowed(metadata) })
++	if err = session.Attach(carrier, first); err != nil {
++		_ = carrier.Control.Close()
++		_ = carrier.Packets.Close()
++		_ = session.Close()
++		return nil, err
++	}
++	scope.trackMultipath(session, metadata, first)
++	return session, nil
++}
++
++func openPacketCarrier(ctx context.Context, dialer N.Dialer, target M.Socksaddr, connection P.Connection, identity P.StreamIdentity, private ed25519.PrivateKey, join bool) (multipath.PacketCarrier, error) {
++	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
++	defer cancel()
++	ctx = P.WithConnection(ctx, connection)
++	control, err := dialer.DialContext(P.WithStreamRequest(ctx, P.StreamRequest{Identity: identity, Join: join, Datagram: true}), N.NetworkTCP, target)
++	if err != nil {
++		return multipath.PacketCarrier{}, err
++	}
++	fail := func(err error) (multipath.PacketCarrier, error) {
++		_ = control.Close()
++		return multipath.PacketCarrier{}, err
++	}
++	if join {
++		if err = multipath.ClientJoin(ctx, control, private, identity, connection, normalizedHost(target), target.Port); err != nil {
++			return fail(err)
++		}
++	}
++	observed, err := multipath.ReadPath(ctx, control, connection)
++	if err != nil {
++		return fail(err)
++	}
++	control = observed
++	when, _ := ctx.Deadline()
++	if err = control.SetReadDeadline(when); err != nil {
++		return fail(err)
++	}
++	stop := context.AfterFunc(ctx, func() { _ = control.Close() })
++	wire, err := P.ReadFrame(control, 16)
++	if !stop() || ctx.Err() != nil {
++		return fail(ctx.Err())
++	}
++	if err != nil {
++		return fail(err)
++	}
++	var token [16]byte
++	if len(wire) != len(token) {
++		return fail(errors.New("invalid datagram carrier token"))
++	}
++	copy(token[:], wire)
++	if token == [16]byte{} {
++		return fail(errors.New("missing datagram carrier token"))
++	}
++	if err = control.SetReadDeadline(time.Time{}); err != nil {
++		return fail(err)
++	}
++	packets, err := dialer.ListenPacket(P.WithDatagramBinding(ctx, P.DatagramBinding{Identity: identity, Token: token}), target)
++	if err != nil {
++		return fail(err)
++	}
++	if err := confirmDatagramPath(ctx, control, packets, target); err != nil {
++		_ = packets.Close()
++		return fail(err)
++	}
++	return multipath.PacketCarrier{Control: control, Packets: packets, Target: target}, nil
++}
++
++func confirmDatagramPath(ctx context.Context, control net.Conn, packets net.PacketConn, target M.Socksaddr) error {
++	deadline, _ := ctx.Deadline()
++	if err := packets.SetWriteDeadline(deadline); err != nil && !errors.Is(err, os.ErrInvalid) {
++		return err
++	}
++	// The first packet opens the actual native datagram route at each hop.
++	// It is shorter than a payload frame and cannot reach the Internet target.
++	if _, err := packets.WriteTo([]byte{0}, target); err != nil {
++		return err
++	}
++	if err := control.SetReadDeadline(deadline); err != nil {
++		return err
++	}
++	wire, err := P.ReadFrame(control, 1)
++	if err != nil {
++		return err
++	}
++	if len(wire) != 1 || wire[0] != 1 {
++		return errors.New("exit did not confirm the datagram route")
++	}
++	if err := packets.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, os.ErrInvalid) {
++		return err
++	}
++	return control.SetReadDeadline(time.Time{})
++}
++
++func (s *Selector) alternatePath(ctx context.Context, metadata adapter.InboundContext, target M.Socksaddr, used map[string]bool, dial func(context.Context, N.Dialer, P.Connection) error) (string, error) {
++	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
++	defer cancel()
++	if !s.streamAllowed(metadata) {
++		return "", execution.ErrDenied
++	}
++	current := s.access.Load()
++	if current == nil {
++		return "", execution.ErrDenied
++	}
++	// The existing pool materializes a sender only for this attempt.
++	// Prefer a different entry over a change of protocol to the same peer.
++	candidates := slices.Sorted(maps.Keys(current.options.Entries))
++	slices.SortStableFunc(candidates, func(a, b string) int {
++		sameA := current.options.Entries[a].NodeID == metadata.ExecutionEntry
++		sameB := current.options.Entries[b].NodeID == metadata.ExecutionEntry
++		if sameA == sameB {
++			return 0
++		}
++		if sameA {
++			return 1
++		}
++		return -1
++	})
++	pool := service.FromContext[*sourcepool.Pool](s.ctx)
++	if pool == nil {
++		return "", execution.ErrUnavailable
++	}
++	for _, resource := range candidates {
++		if used[resource] {
++			continue
++		}
++		entry := current.options.Entries[resource]
++		choice := P.RouteChoice{EntryNodeID: entry.NodeID, FirstResourceID: resource, FinalExit: metadata.Execution.Path.FinalExitID}
++		tag, err := s.accessConnectionTag(metadata.Execution.PolicyID, choice, target, &metadata, "")
++		if err != nil {
++			continue
++		}
++		lease, err := pool.Acquire(ctx, tag)
++		if err != nil {
++			continue
++		}
++		err = s.dialAlternatePath(lease, metadata, choice, target, dial)
++		lease.Release()
++		if err == nil {
++			return resource, nil
++		}
++		if ctx.Err() != nil {
++			return "", ctx.Err()
++		}
++	}
++	return "", execution.ErrUnavailable
++}
++
++func (s *Selector) dialAlternatePath(lease *sourcepool.Lease, metadata adapter.InboundContext, choice P.RouteChoice, target M.Socksaddr, dial func(context.Context, N.Dialer, P.Connection) error) error {
++	selected := lease.Outbound()
++	tag, err := s.accessConnectionTag(metadata.Execution.PolicyID, choice, target, &metadata, "")
++	if err != nil || selected.Tag() != tag {
++		return execution.ErrDenied
++	}
++	if _, err = s.accessChoiceOutbound(choice, tag, &metadata, ""); err != nil {
++		return err
++	}
++	connection := *metadata.Execution
++	connection.Path.Visited = []string{}
++	metadata.Execution = &connection
++	metadata.ExecutionEntry = choice.EntryNodeID
++	metadata.ExecutionResource = choice.FirstResourceID
++	ctx := adapter.WithContext(lease.Context(), &metadata)
++	ctx = P.WithConnection(ctx, connection)
++	return dial(ctx, s.resourceDialer(selected), connection)
++}
+diff --git a/protocol/group/selector_resources.go b/protocol/group/selector_resources.go
+index a401156a..53750931 100644
+--- a/protocol/group/selector_resources.go
++++ b/protocol/group/selector_resources.go
+@@ -8,6 +8,7 @@ import (
+ 
+ 	"github.com/sagernet/sing-box/adapter"
+ 	"github.com/sagernet/sing-box/common/dialer"
++	P "github.com/sagernet/sing-box/common/loomprotocol"
+ 	"github.com/sagernet/sing-box/common/sourcepool"
+ 	C "github.com/sagernet/sing-box/constant"
+ 	M "github.com/sagernet/sing/common/metadata"
+@@ -47,13 +48,27 @@ func (d *resourceDialer) acquire(ctx context.Context) (*sourcepool.Lease, error)
+ 	}
+ 	return lease, nil
+ }
++
++// Routing pins the transport before the dial creates its session envelope.
++// Carry that envelope on the pinned lease's context with its existing authority.
++func executionDialContext(ctx context.Context, lease *sourcepool.Lease) context.Context {
++	pinned := lease.Context()
++	if request, ok := P.StreamRequestFrom(ctx); ok {
++		pinned = P.WithStreamRequest(pinned, request)
++	}
++	if binding, ok := P.DatagramBindingFrom(ctx); ok {
++		pinned = P.WithDatagramBinding(pinned, binding)
++	}
++	return pinned
++}
++
+ func (d *resourceDialer) DialContext(ctx context.Context, network string, target M.Socksaddr) (net.Conn, error) {
+ 	lease, err := d.acquire(ctx)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 	defer lease.Release()
+-	conn, err := lease.Outbound().DialContext(lease.Context(), network, target)
++	conn, err := lease.Outbound().DialContext(executionDialContext(ctx, lease), network, target)
+ 	if err != nil {
+ 		if conn != nil {
+ 			conn.Close()
+@@ -68,7 +83,7 @@ func (d *resourceDialer) ListenPacket(ctx context.Context, target M.Socksaddr) (
+ 		return nil, err
+ 	}
+ 	defer lease.Release()
+-	conn, err := lease.Outbound().ListenPacket(lease.Context(), target)
++	conn, err := lease.Outbound().ListenPacket(executionDialContext(ctx, lease), target)
+ 	if err != nil {
+ 		if conn != nil {
+ 			conn.Close()
+diff --git a/protocol/hysteria2/execution.go b/protocol/hysteria2/execution.go
+index 8ca1c170..6e7a1f4a 100644
+--- a/protocol/hysteria2/execution.go
++++ b/protocol/hysteria2/execution.go
+@@ -68,11 +68,21 @@ func (h *Inbound) handleExecution(ctx context.Context, conn net.Conn, source M.S
+ 			return reply(P.Denied)
+ 		}
+ 		return reply(P.Accepted)
+-	case P.ConnectTCP, P.RegisterUDP:
++	case P.ConnectTCP, P.RegisterUDP, P.OpenStream, P.JoinStream, P.OpenDatagram, P.JoinDatagram, P.BindDatagram:
+ 		destination := M.ParseSocksaddrHostPort(request.Host, request.Port)
+ 		admitted, _, err := h.execution.Admit(ctx, user, P.Connection{PolicyID: request.PolicyID, Path: *request.Context}, destination)
++		if err == nil && request.Stream != nil {
++			if !execution.StreamAllowed(admitted) {
++				err = execution.ErrDenied
++			} else if request.IsStreamControl() {
++				admitted = P.WithStreamRequest(admitted, request.StreamControl())
++			} else if request.Operation == P.BindDatagram {
++				admitted = P.WithDatagramBinding(admitted, P.DatagramBinding{Identity: *request.Stream, Token: request.PathToken})
++			}
++		}
++		isPacket := request.Operation == P.RegisterUDP || request.Operation == P.BindDatagram
+ 		if err != nil {
+-			if request.Operation == P.ConnectTCP {
++			if !isPacket {
+ 				if err = hysteria2.WriteTCPResponse(conn, false, hysteria2.ExecutionDeniedMessage); err != nil {
+ 					return err
+ 				}
+@@ -81,7 +91,7 @@ func (h *Inbound) handleExecution(ctx context.Context, conn net.Conn, source M.S
+ 			return reply(P.Denied)
+ 		}
+ 		_ = conn.SetDeadline(time.Time{})
+-		if request.Operation == P.ConnectTCP {
++		if !isPacket {
+ 			acceptTCP(admitted, destination)
+ 			return nil
+ 		}
+diff --git a/protocol/wireguard/execution.go b/protocol/wireguard/execution.go
+index 2af13eba..1a3f59da 100644
+--- a/protocol/wireguard/execution.go
++++ b/protocol/wireguard/execution.go
+@@ -39,6 +39,12 @@ func executionRequest(ctx context.Context, destination M.Socksaddr, operation P.
+ 		host = strings.ToLower(strings.TrimSuffix(host, "."))
+ 	}
+ 	request := P.Request{Operation: operation, PolicyID: connection.PolicyID, Context: &connection.Path, Host: host, Port: destination.Port}
++	if stream, ok := P.StreamRequestFrom(ctx); ok && operation == P.ConnectTCP {
++		request.SetStream(stream)
++	}
++	if binding, ok := P.DatagramBindingFrom(ctx); ok && operation == P.ResolveTarget {
++		request.SetDatagram(binding)
++	}
+ 	if _, err := rand.Read(request.Nonce[:]); err != nil {
+ 		return P.Request{}, nil, err
+ 	}
+@@ -233,13 +239,19 @@ func (w *Endpoint) handleExecution(ctx context.Context, conn net.Conn, source M.
+ 			return reply(P.Denied, netip.Addr{})
+ 		}
+ 		return reply(P.Accepted, netip.Addr{})
+-	case P.ResolveTarget, P.ConnectTCP:
++	case P.ResolveTarget, P.ConnectTCP, P.OpenStream, P.JoinStream, P.OpenDatagram, P.JoinDatagram, P.BindDatagram:
+ 		target := M.ParseSocksaddrHostPort(request.Host, request.Port)
+ 		admitted, outbound, err := w.execution.Admit(ctx, key, P.Connection{PolicyID: request.PolicyID, Path: *request.Context}, target)
+ 		if err != nil {
+ 			return reply(P.Denied, netip.Addr{})
+ 		}
+-		if request.Operation == P.ConnectTCP {
++		if request.Stream != nil && !execution.StreamAllowed(admitted) {
++			return reply(P.Denied, netip.Addr{})
++		}
++		if request.IsStreamControl() {
++			admitted = P.WithStreamRequest(admitted, request.StreamControl())
++		}
++		if request.Operation != P.ResolveTarget && request.Operation != P.BindDatagram {
+ 			wrapper := &executionServerConn{Conn: conn, nonce: request.Nonce, started: started}
+ 			w.router.RouteConnectionEx(admitted, wrapper, adapter.InboundContext{Inbound: w.Tag(), InboundType: w.Type(), Source: source, Destination: target, ExecutionOutbound: outbound}, onClose)
+ 			return nil
+@@ -249,7 +261,11 @@ func (w *Endpoint) handleExecution(ctx context.Context, conn net.Conn, source M.
+ 			return reply(P.Unavailable, netip.Addr{})
+ 		}
+ 		connection, _ := P.ConnectionFrom(admitted)
+-		registration, err := (P.TargetRegistration{Principal: key, Connection: connection, Host: request.Host, Port: request.Port}).Marshal(w.execution.MaxNodes())
++		value := P.TargetRegistration{Principal: key, Connection: connection, Host: request.Host, Port: request.Port}
++		if request.Operation == P.BindDatagram {
++			value.Datagram = &P.DatagramBinding{Identity: *request.Stream, Token: request.PathToken}
++		}
++		registration, err := value.Marshal(w.execution.MaxNodes())
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -257,6 +273,9 @@ func (w *Endpoint) handleExecution(ctx context.Context, conn net.Conn, source M.
+ 		if err != nil {
+ 			return reply(P.Unavailable, netip.Addr{})
+ 		}
++		if request.Operation == P.BindDatagram {
++			w.logger.DebugContext(ctx, "fixed-exit datagram WG binding registered")
++		}
+ 		return reply(P.Accepted, address)
+ 	default:
+ 		return reply(P.Denied, netip.Addr{})
+@@ -286,6 +305,12 @@ func (w *Endpoint) restoreExecution(ctx context.Context, source, destination M.S
+ 	}
+ 	target := M.ParseSocksaddrHostPort(registration.Host, registration.Port)
+ 	restored, outbound, err := w.execution.Restore(ctx, registration.Principal, registration.Connection, target)
++	if err == nil && registration.Datagram != nil {
++		if !execution.StreamAllowed(restored) {
++			return nil, "", M.Socksaddr{}, execution.ErrDenied
++		}
++		restored = P.WithDatagramBinding(restored, *registration.Datagram)
++	}
+ 	return restored, outbound, target, err
+ }
+ 
+diff --git a/protocol/wireguard/receiver_update.go b/protocol/wireguard/receiver_update.go
+index c77ddba7..14846636 100644
+--- a/protocol/wireguard/receiver_update.go
++++ b/protocol/wireguard/receiver_update.go
+@@ -28,13 +28,16 @@ func (w *Endpoint) PrepareRuntimeWireGuardStage(ctx context.Context, peers []opt
+ 	var applied *sourceRouteSnapshot
+ 	apply := func(expected string, acceptBase bool) error {
+ 		if !w.updateMu.TryLock() {
+-			return errors.Join(sourcepool.ErrConflict, execution.ErrSuperseded)
++			return errors.Join(sourcepool.ErrConflict, execution.ErrSuperseded, errors.New("WG peer update already in progress"))
+ 		}
+ 		defer w.updateMu.Unlock()
+ 		if err := ctx.Err(); err != nil {
+ 			return err
+ 		}
+-		if w.sourceRoutes.Load() != previous || w.execution != nil && w.execution.State().Revision != expected {
++		if w.sourceRoutes.Load() != previous {
++			return errors.Join(sourcepool.ErrConflict, execution.ErrSuperseded, errors.New("WG source routes changed during preparation"))
++		}
++		if w.execution != nil && w.execution.State().Revision != expected {
+ 			return errors.Join(sourcepool.ErrConflict, execution.ErrSuperseded)
+ 		}
+ 		if acceptBase {
+diff --git a/route/multipath.go b/route/multipath.go
+new file mode 100644
+index 00000000..2a2e3aa6
+--- /dev/null
++++ b/route/multipath.go
+@@ -0,0 +1,196 @@
++package route
++
++import (
++	"context"
++	"net"
++	"strings"
++	"sync"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/execution"
++	P "github.com/sagernet/sing-box/common/loomprotocol"
++	"github.com/sagernet/sing-box/common/multipath"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++)
++
++type streamKey struct {
++	origin  string
++	session [16]byte
++}
++
++type exitStream struct {
++	*multipath.Stream
++	identity     P.StreamIdentity
++	policy, exit string
++	target       M.Socksaddr
++	current      func() bool
++	ready        chan struct{}
++	once         sync.Once
++	openErr      error
++}
++
++func (s *exitStream) complete(err error) {
++	s.once.Do(func() { s.openErr = err; close(s.ready) })
++}
++func (s *exitStream) HandshakeSuccess() error {
++	s.complete(nil)
++	return nil
++}
++func (s *exitStream) HandshakeFailure(err error) error {
++	s.complete(err)
++	return nil
++}
++
++type exitStreams struct {
++	mu      sync.Mutex
++	streams map[streamKey]*exitStream
++	closed  bool
++}
++
++func (e *exitStreams) close() {
++	e.mu.Lock()
++	e.closed = true
++	streams := e.streams
++	e.streams = nil
++	e.mu.Unlock()
++	for _, s := range streams {
++		_ = s.Close()
++	}
++}
++
++func (e *exitStreams) get(key streamKey, requested P.StreamRequest, policy, exit string, target M.Socksaddr, conn net.Conn, current func() bool) (*exitStream, bool, error) {
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	if e.closed {
++		return nil, false, net.ErrClosed
++	}
++	if old := e.streams[key]; old != nil {
++		if old.identity != requested.Identity || old.policy != policy || old.exit != exit || old.target != target {
++			return nil, false, execution.ErrDenied
++		}
++		if requested.Join {
++			return old, false, nil
++		}
++		// A retried open may learn that its first path was lost, but may
++		// only begin transferring again by proving possession on a join.
++		return nil, false, execution.ErrUnavailable
++	}
++	if requested.Join || len(e.streams) >= 1024 || !current() {
++		return nil, false, execution.ErrUnavailable
++	}
++	stream := &exitStream{Stream: multipath.NewStream(conn.LocalAddr(), conn.RemoteAddr(), nil, current),
++		identity: requested.Identity, policy: policy, exit: exit, target: target, current: current, ready: make(chan struct{})}
++	if e.streams == nil {
++		e.streams = make(map[streamKey]*exitStream)
++	}
++	e.streams[key] = stream
++	go func() {
++		<-stream.Done()
++		stream.complete(execution.ErrUnavailable)
++		// Keep the closed ID through the bounded original dial lifetime.
++		// This small record holds no payload or open target socket.
++		time.AfterFunc(8*time.Second, func() {
++			e.mu.Lock()
++			if e.streams[key] == stream {
++				delete(e.streams, key)
++			}
++			e.mu.Unlock()
++		})
++	}()
++	return stream, true, nil
++}
++
++type streamCarrier struct {
++	net.Conn
++	closed func(error)
++	once   sync.Once
++}
++
++func (c *streamCarrier) Close() error {
++	err := c.Conn.Close()
++	c.once.Do(func() {
++		if c.closed != nil {
++			c.closed(err)
++		}
++	})
++	return err
++}
++
++func (r *Router) routeStream(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, outbound adapter.Outbound, request P.StreamRequest, onClose N.CloseHandlerFunc) error {
++	connection, ok := P.ConnectionFrom(ctx)
++	if !ok || !execution.StreamAllowed(ctx) || outbound.Tag() != "loom-internet-egress" {
++		return execution.ErrDenied
++	}
++	key := streamKey{origin: connection.Path.OriginID, session: request.Identity.ID}
++	current := func() bool { return execution.StreamAllowed(ctx) }
++	stream, first, err := r.multipath.get(key, request, connection.PolicyID, connection.Path.FinalExitID, metadata.ExecutionTarget, conn, current)
++	if err != nil {
++		return err
++	}
++	if first {
++		go func() {
++			dial, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
++			defer cancel()
++			r.connection.NewConnection(dial, outbound, stream, metadata, func(err error) {
++				stream.complete(err)
++				_ = stream.Close()
++			})
++		}()
++	}
++	attempt, cancel := context.WithTimeout(ctx, 8*time.Second)
++	defer cancel()
++	select {
++	case <-attempt.Done():
++		return attempt.Err()
++	case <-stream.ready:
++		if stream.openErr != nil {
++			return stream.openErr
++		}
++	}
++	select {
++	case <-stream.Done():
++		return execution.ErrUnavailable
++	default:
++	}
++	if !current() || !stream.current() {
++		return execution.ErrDenied
++	}
++	if err = N.ReportConnHandshakeSuccess(conn, nil); err != nil {
++		return err
++	}
++	if request.Join {
++		target := metadata.ExecutionTarget
++		if err = multipath.ServerJoin(attempt, conn, request.Identity, connection, target.AddrString(), target.Port, current); err != nil {
++			return err
++		}
++	}
++	if err = multipath.WritePath(attempt, conn, connection); err != nil {
++		return err
++	}
++	return stream.Attach(&streamCarrier{Conn: conn, closed: onClose}, actualCarrierPath(connection, metadata.Inbound))
++}
++
++func actualCarrierPath(connection P.Connection, inbound string) string {
++	return strings.Join(connection.Path.Visited, " → ") + " (" + inbound + ")"
++}
++
++func (e *exitStreams) revoke() {
++	e.mu.Lock()
++	var closeStreams []*exitStream
++	for _, s := range e.streams {
++		if !s.current() {
++			closeStreams = append(closeStreams, s)
++		}
++	}
++	e.mu.Unlock()
++	for _, s := range closeStreams {
++		s.Stream.Stop()
++	}
++}
++
++func (r *Router) RevokeStreams() {
++	r.multipath.revoke()
++	r.multipathPackets.revoke()
++}
+diff --git a/route/multipath_packets.go b/route/multipath_packets.go
+new file mode 100644
+index 00000000..17426420
+--- /dev/null
++++ b/route/multipath_packets.go
+@@ -0,0 +1,314 @@
++package route
++
++import (
++	"context"
++	"crypto/rand"
++	"net"
++	"sync"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/execution"
++	P "github.com/sagernet/sing-box/common/loomprotocol"
++	"github.com/sagernet/sing-box/common/multipath"
++	"github.com/sagernet/sing/common/bufio"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++)
++
++type pendingPacketPath struct {
++	net.Conn
++	path string
++}
++
++type exitPacket struct {
++	*multipath.Packets
++	identity     P.StreamIdentity
++	policy, exit string
++	target       M.Socksaddr
++	current      func() bool
++	ready        chan struct{}
++	openErr      error
++	mu           sync.Mutex
++	pending      map[[16]byte]pendingPacketPath
++}
++
++func (e *exitPacket) reserve(conn net.Conn, path string) ([16]byte, error) {
++	var token [16]byte
++	if _, err := rand.Read(token[:]); err != nil {
++		return token, err
++	}
++	e.mu.Lock()
++	if len(e.pending) >= multipath.MaximumPaths {
++		e.mu.Unlock()
++		return token, execution.ErrUnavailable
++	}
++	select {
++	case <-e.Done():
++		e.mu.Unlock()
++		return token, execution.ErrUnavailable
++	default:
++	}
++	e.pending[token] = pendingPacketPath{Conn: conn, path: path}
++	e.mu.Unlock()
++	time.AfterFunc(8*time.Second, func() {
++		e.mu.Lock()
++		p, ok := e.pending[token]
++		delete(e.pending, token)
++		e.mu.Unlock()
++		if ok {
++			_ = p.Close()
++		}
++	})
++	return token, nil
++}
++
++func (e *exitPacket) attach(token [16]byte, path string, conn net.PacketConn) error {
++	e.mu.Lock()
++	control, ok := e.pending[token]
++	if !ok || control.path != path {
++		e.mu.Unlock()
++		return execution.ErrDenied
++	}
++	delete(e.pending, token)
++	e.mu.Unlock()
++	err := control.SetWriteDeadline(time.Now().Add(8 * time.Second))
++	if err == nil {
++		err = P.WriteFrame(control, []byte{1})
++	}
++	if err == nil {
++		err = control.SetWriteDeadline(time.Time{})
++	}
++	if err == nil {
++		err = e.Attach(multipath.PacketCarrier{Control: control.Conn, Packets: conn, Target: e.target}, path)
++	}
++	if err != nil {
++		_ = control.Close()
++	}
++	return err
++}
++
++func (e *exitPacket) closePending() {
++	e.mu.Lock()
++	pending := e.pending
++	e.pending = make(map[[16]byte]pendingPacketPath)
++	e.mu.Unlock()
++	for _, p := range pending {
++		_ = p.Close()
++	}
++}
++
++type exitPackets struct {
++	mu       sync.Mutex
++	sessions map[streamKey]*exitPacket
++	closed   bool
++}
++
++func (e *exitPackets) lookup(key streamKey, identity P.StreamIdentity, policy, exit string, target M.Socksaddr) (*exitPacket, error) {
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	return e.lookupLocked(key, identity, policy, exit, target)
++}
++
++func (e *exitPackets) lookupLocked(key streamKey, identity P.StreamIdentity, policy, exit string, target M.Socksaddr) (*exitPacket, error) {
++	old := e.sessions[key]
++	if old != nil && (old.identity != identity || old.policy != policy || old.exit != exit || old.target != target) {
++		return nil, execution.ErrDenied
++	}
++	if e.closed {
++		return nil, net.ErrClosed
++	}
++	return old, nil
++}
++
++func (e *exitPackets) get(key streamKey, requested P.StreamRequest, policy, exit string, target M.Socksaddr, conn net.Conn, current func() bool) (*exitPacket, bool, error) {
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	old, err := e.lookupLocked(key, requested.Identity, policy, exit, target)
++	if err != nil {
++		return nil, false, err
++	}
++	if requested.Join {
++		if old == nil {
++			return nil, false, execution.ErrUnavailable
++		}
++		return old, false, nil
++	}
++	if old != nil || len(e.sessions) >= 1024 || !current() {
++		return nil, false, execution.ErrUnavailable
++	}
++	session := &exitPacket{Packets: multipath.NewPackets(conn.LocalAddr(), target, nil, current), identity: requested.Identity,
++		policy: policy, exit: exit, target: target, current: current, ready: make(chan struct{}), pending: make(map[[16]byte]pendingPacketPath)}
++	if e.sessions == nil {
++		e.sessions = make(map[streamKey]*exitPacket)
++	}
++	e.sessions[key] = session
++	go func() {
++		<-session.Done()
++		session.closePending()
++		time.AfterFunc(8*time.Second, func() {
++			e.mu.Lock()
++			if e.sessions[key] == session {
++				delete(e.sessions, key)
++			}
++			e.mu.Unlock()
++		})
++	}()
++	return session, true, nil
++}
++
++func (e *exitPackets) close() {
++	e.mu.Lock()
++	e.closed = true
++	sessions := e.sessions
++	e.sessions = nil
++	e.mu.Unlock()
++	for _, s := range sessions {
++		s.Stop()
++	}
++}
++
++func (e *exitPackets) revoke() {
++	e.mu.Lock()
++	var invalid []*exitPacket
++	for _, s := range e.sessions {
++		if !s.current() {
++			invalid = append(invalid, s)
++		}
++	}
++	e.mu.Unlock()
++	for _, s := range invalid {
++		s.Stop()
++	}
++}
++
++func (r *Router) routePacketControl(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, outbound adapter.Outbound, request P.StreamRequest, onClose N.CloseHandlerFunc) error {
++	connection, ok := P.ConnectionFrom(ctx)
++	if !ok || !execution.StreamAllowed(ctx) || outbound.Tag() != "loom-internet-egress" {
++		return execution.ErrDenied
++	}
++	current := func() bool { return execution.StreamAllowed(ctx) }
++	key := streamKey{origin: connection.Path.OriginID, session: request.Identity.ID}
++	target := metadata.ExecutionTarget
++	session, created, err := r.multipathPackets.get(key, request, connection.PolicyID, connection.Path.FinalExitID, target, conn, current)
++	if err != nil {
++		return err
++	}
++	if created {
++		go openPacketTarget(ctx, outbound, metadata, session)
++	}
++	attempt, cancel := context.WithTimeout(ctx, 8*time.Second)
++	defer cancel()
++	select {
++	case <-attempt.Done():
++		return attempt.Err()
++	case <-session.ready:
++		if session.openErr != nil {
++			return session.openErr
++		}
++	}
++	if !current() || !session.current() {
++		return execution.ErrDenied
++	}
++	if err = N.ReportConnHandshakeSuccess(conn, nil); err != nil {
++		return err
++	}
++	if request.Join {
++		if err = multipath.ServerJoin(attempt, conn, request.Identity, connection, target.AddrString(), target.Port, current); err != nil {
++			return err
++		}
++	}
++	if err = multipath.WritePath(attempt, conn, connection); err != nil {
++		return err
++	}
++	carrier := &streamCarrier{Conn: conn, closed: onClose}
++	token, err := session.reserve(carrier, actualCarrierPath(connection, metadata.Inbound))
++	if err != nil {
++		return err
++	}
++	_ = conn.SetWriteDeadline(time.Now().Add(8 * time.Second))
++	if err = P.WriteFrame(conn, token[:]); err != nil {
++		return err
++	}
++	r.logger.DebugContext(ctx, "fixed-exit datagram control ready")
++	return conn.SetWriteDeadline(time.Time{})
++}
++
++func openPacketTarget(ctx context.Context, outbound adapter.Outbound, metadata adapter.InboundContext, session *exitPacket) {
++	dial, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
++	remote, err := outbound.DialContext(adapter.WithContext(dial, &metadata), N.NetworkUDP, metadata.Destination)
++	cancel()
++	session.openErr = err
++	close(session.ready)
++	if err != nil {
++		session.Stop()
++		return
++	}
++	go func() {
++		defer remote.Close()
++		defer session.Close()
++		var buffer [65536]byte
++		for {
++			n, _, err := session.ReadFrom(buffer[:])
++			if err != nil {
++				return
++			}
++			if _, err = remote.Write(buffer[:n]); err != nil {
++				return
++			}
++		}
++	}()
++	go func() {
++		defer remote.Close()
++		defer session.Close()
++		var buffer [65536]byte
++		for {
++			n, err := remote.Read(buffer[:])
++			if err != nil {
++				return
++			}
++			if _, err = session.WriteTo(buffer[:n], session.target); err != nil {
++				return
++			}
++		}
++	}()
++}
++
++type packetCarrier struct {
++	net.PacketConn
++	closed N.CloseHandlerFunc
++	once   sync.Once
++}
++
++func (p *packetCarrier) Close() error {
++	err := p.PacketConn.Close()
++	p.once.Do(func() {
++		if p.closed != nil {
++			p.closed(err)
++		}
++	})
++	return err
++}
++
++func (r *Router) routePacketCarrier(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, binding P.DatagramBinding, onClose N.CloseHandlerFunc) error {
++	connection, ok := P.ConnectionFrom(ctx)
++	if !ok || !execution.StreamAllowed(ctx) {
++		return execution.ErrDenied
++	}
++	key := streamKey{origin: connection.Path.OriginID, session: binding.Identity.ID}
++	session, err := r.multipathPackets.lookup(key, binding.Identity, connection.PolicyID, connection.Path.FinalExitID, metadata.ExecutionTarget)
++	if err != nil {
++		return err
++	}
++	if session == nil || !session.current() {
++		return execution.ErrDenied
++	}
++	err = session.attach(binding.Token, actualCarrierPath(connection, metadata.Inbound), &packetCarrier{PacketConn: bufio.NewNetPacketConn(conn), closed: onClose})
++	if err == nil {
++		err = N.ReportPacketConnHandshakeSuccess(conn, nil)
++	}
++	if err == nil {
++		r.logger.DebugContext(ctx, "fixed-exit datagram path confirmed")
++	}
++	return err
++}
+diff --git a/route/route.go b/route/route.go
+index cab6e881..900eb276 100644
+--- a/route/route.go
++++ b/route/route.go
+@@ -162,6 +162,15 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
+ 		conn = r.tracker.RoutedConnection(ctx, conn, metadata, selectedRule, selectedOutbound)
+ 	}
+ 	release()
++	if request, ok := P.StreamRequestFrom(ctx); ok && metadata.Execution != nil {
++		visited := metadata.Execution.Path.Visited
++		if len(visited) > 0 && visited[len(visited)-1] == metadata.Execution.Path.FinalExitID {
++			if request.Datagram {
++				return r.routePacketControl(ctx, conn, metadata, selectedOutbound, request, onClose)
++			}
++			return r.routeStream(ctx, conn, metadata, selectedOutbound, request, onClose)
++		}
++	}
+ 	if outboundHandler, isHandler := selectedOutbound.(adapter.ConnectionHandlerEx); isHandler {
+ 		outboundHandler.NewConnectionEx(ctx, conn, metadata, onClose)
+ 	} else {
+@@ -191,6 +200,10 @@ func (r *Router) RoutePacketConnection(ctx context.Context, conn N.PacketConn, m
+ }
+ 
+ func (r *Router) RoutePacketConnectionEx(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
++	_, attachedCarrier := P.DatagramBindingFrom(ctx)
++	if attachedCarrier && onClose != nil {
++		onClose = N.OnceClose(onClose)
++	}
+ 	err := r.routePacketConnection(ctx, conn, metadata, onClose)
+ 	if err != nil {
+ 		N.CloseOnHandshakeFailure(conn, onClose, err)
+@@ -199,7 +212,7 @@ func (r *Router) RoutePacketConnectionEx(ctx context.Context, conn N.PacketConn,
+ 		} else {
+ 			r.logger.ErrorContext(ctx, err)
+ 		}
+-	} else if onClose != nil {
++	} else if onClose != nil && !attachedCarrier {
+ 		onClose(nil)
+ 	}
+ }
+@@ -300,6 +313,12 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
+ 	if metadata.FakeIP {
+ 		conn = bufio.NewNATPacketConn(bufio.NewNetPacketConn(conn), metadata.OriginDestination, metadata.Destination)
+ 	}
++	if binding, ok := P.DatagramBindingFrom(ctx); ok && metadata.Execution != nil {
++		visited := metadata.Execution.Path.Visited
++		if len(visited) > 0 && visited[len(visited)-1] == metadata.Execution.Path.FinalExitID {
++			return r.routePacketCarrier(ctx, conn, metadata, binding, onClose)
++		}
++	}
+ 	if outboundHandler, isHandler := selectedOutbound.(adapter.PacketConnectionHandlerEx); isHandler {
+ 		outboundHandler.NewPacketConnectionEx(ctx, conn, metadata, onClose)
+ 	} else {
+diff --git a/route/router.go b/route/router.go
+index 2e9cc38f..85973564 100644
+--- a/route/router.go
++++ b/route/router.go
+@@ -35,6 +35,8 @@ import (
+ var _ adapter.Router = (*Router)(nil)
+ 
+ type Router struct {
++	multipath               exitStreams
++	multipathPackets        exitPackets
+ 	ctx                     context.Context
+ 	logger                  log.ContextLogger
+ 	dnsLogger               log.ContextLogger
+@@ -459,6 +461,8 @@ func (r *Router) Start(stage adapter.StartStage) error {
+ }
+ 
+ func (r *Router) Close() error {
++	r.multipath.close()
++	r.multipathPackets.close()
+ 	monitor := taskmonitor.New(r.logger, C.StopTimeout)
+ 	var err error
+ 	for i, rule := range r.rules {
+diff --git a/option/execution.go b/option/execution.go
+index 56c6d44f..98751f18 100644
+--- a/option/execution.go
++++ b/option/execution.go
+@@ -16,6 +16,7 @@ type ExecutionOptions struct {
+ 	Bindings                    []ExecutionBinding `json:"bindings"`
+ }
+ type ExecutionPolicy struct {
++	FixedExit       string                  `json:"fixed_exit,omitempty"`
+ 	AllowDirect     bool                    `json:"allow_direct"`
+ 	LocalEgress     bool                    `json:"local_egress"`
+ 	Policy          P.HopPolicy             `json:"policy"`
+diff --git a/.loom-sing/service/pause/default.go b/.loom-sing/service/pause/default.go
+index c7cfc2ad..7bf7e816 100644
+--- a/.loom-sing/service/pause/default.go
++++ b/.loom-sing/service/pause/default.go
+@@ -120,20 +120,32 @@ func (d *defaultManager) IsPaused() bool {
+ }
+ 
+ func (d *defaultManager) WaitActive() {
+-	d.access.Lock()
+-	devicePause := d.devicePause
+-	d.access.Unlock()
+-	select {
+-	case <-devicePause:
+-	case <-d.ctx.Done():
+-	}
++	_ = d.WaitActiveContext(d.ctx)
++}
+ 
+-	d.access.Lock()
+-	networkPause := d.networkPause
+-	d.access.Unlock()
+-	select {
+-	case <-networkPause:
+-	case <-d.ctx.Done():
++func (d *defaultManager) WaitActiveContext(ctx context.Context) error {
++	for {
++		d.access.Lock()
++		device, network := d.devicePause, d.networkPause
++		d.access.Unlock()
++		for _, awake := range [...]<-chan struct{}{device, network} {
++			select {
++			case <-awake:
++			case <-ctx.Done():
++				return ctx.Err()
++			case <-d.ctx.Done():
++				return d.ctx.Err()
++			}
++		}
++		if err := ctx.Err(); err != nil {
++			return err
++		}
++		if err := d.ctx.Err(); err != nil {
++			return err
++		}
++		if !d.devicePaused.Load() && !d.networkPaused.Load() {
++			return nil
++		}
+ 	}
+ }
+ 
+diff --git a/.loom-sing/service/pause/manager.go b/.loom-sing/service/pause/manager.go
+index 6f5058ed..0cd0af17 100644
+--- a/.loom-sing/service/pause/manager.go
++++ b/.loom-sing/service/pause/manager.go
+@@ -1,6 +1,10 @@
+ package pause
+ 
+-import "github.com/sagernet/sing/common/x/list"
++import (
++	"context"
++
++	"github.com/sagernet/sing/common/x/list"
++)
+ 
+ type Manager interface {
+ 	DevicePause()
+@@ -11,6 +15,7 @@ type Manager interface {
+ 	IsNetworkPaused() bool
+ 	IsPaused() bool
+ 	WaitActive()
++	WaitActiveContext(context.Context) error
+ 	RegisterCallback(callback Callback) *list.Element[Callback]
+ 	UnregisterCallback(element *list.Element[Callback])
+ }
+diff --git a/.loom-wireguard/device/timers.go b/.loom-wireguard/device/timers.go
+index 58395576..3bf81919 100644
+--- a/.loom-wireguard/device/timers.go
++++ b/.loom-wireguard/device/timers.go
+@@ -8,6 +8,7 @@
+ package device
+ 
+ import (
++	"context"
+ 	"sync"
+ 	"time"
+ 	_ "unsafe"
+@@ -23,6 +24,7 @@ type Timer struct {
+ 	modifyingLock sync.RWMutex
+ 	runningLock   sync.Mutex
+ 	isPending     bool
++	cancelWait    context.CancelFunc
+ }
+ 
+ func (peer *Peer) NewTimer(expirationFunction func(*Peer)) *Timer {
+@@ -37,10 +39,24 @@ func (peer *Peer) NewTimer(expirationFunction func(*Peer)) *Timer {
+ 			return
+ 		}
+ 		timer.isPending = false
++		pauseManager := peer.device.pauseManager
++		var wait context.Context
++		var cancel context.CancelFunc
++		if pauseManager != nil && (pauseManager.IsDevicePaused() || pauseManager.IsNetworkPaused()) {
++			wait, cancel = context.WithCancel(context.Background())
++			timer.cancelWait = cancel
++		}
+ 		timer.modifyingLock.Unlock()
+ 
+-		if pauseManager := peer.device.pauseManager; pauseManager != nil {
+-			pauseManager.WaitActive()
++		if wait != nil {
++			err := pauseManager.WaitActiveContext(wait)
++			timer.modifyingLock.Lock()
++			timer.cancelWait = nil
++			timer.modifyingLock.Unlock()
++			cancel()
++			if err != nil {
++				return
++			}
+ 		}
+ 		expirationFunction(peer)
+ 	})
+@@ -50,6 +66,9 @@ func (peer *Peer) NewTimer(expirationFunction func(*Peer)) *Timer {
+ 
+ func (timer *Timer) Mod(d time.Duration) {
+ 	timer.modifyingLock.Lock()
++	if timer.cancelWait != nil {
++		timer.cancelWait()
++	}
+ 	timer.isPending = true
+ 	timer.Reset(d)
+ 	timer.modifyingLock.Unlock()
+@@ -57,6 +76,11 @@ func (timer *Timer) Mod(d time.Duration) {
+ 
+ func (timer *Timer) Del() {
+ 	timer.modifyingLock.Lock()
++	// A paused expiry holds runningLock until it returns. Cancel its wait
++	// before DelSync joins it during peer removal or device shutdown.
++	if timer.cancelWait != nil {
++		timer.cancelWait()
++	}
+ 	timer.isPending = false
+ 	timer.Stop()
+ 	timer.modifyingLock.Unlock()
+diff --git a/.loom-wireguard/device/timers_pause_test.go b/.loom-wireguard/device/timers_pause_test.go
+new file mode 100644
+index 00000000..a95443fb
+--- /dev/null
++++ b/.loom-wireguard/device/timers_pause_test.go
+@@ -0,0 +1,57 @@
++package device
++
++import (
++	"context"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing/service"
++	"github.com/sagernet/sing/service/pause"
++)
++
++func TestPausedPeerTimerCanBeRemovedBeforeNetworkWake(t *testing.T) {
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	manager := service.FromContext[pause.Manager](pause.WithDefaultManager(ctx))
++	manager.NetworkPause()
++	peer := &Peer{device: &Device{pauseManager: manager}}
++	fired := make(chan struct{}, 1)
++	timer := peer.NewTimer(func(*Peer) { fired <- struct{}{} })
++	timer.Mod(0)
++	deadline := time.Now().Add(time.Second)
++	for {
++		timer.modifyingLock.RLock()
++		waiting := timer.cancelWait != nil
++		timer.modifyingLock.RUnlock()
++		if waiting {
++			break
++		}
++		if !time.Now().Before(deadline) {
++			t.Fatal("timer did not reach the network pause")
++		}
++		time.Sleep(time.Millisecond)
++	}
++	stopped := make(chan struct{})
++	go func() {
++		timer.DelSync()
++		close(stopped)
++	}()
++	select {
++	case <-stopped:
++	case <-time.After(time.Second):
++		t.Fatal("removing a peer waited for the network to wake")
++	}
++	manager.NetworkWake()
++	select {
++	case <-fired:
++		t.Fatal("the deleted timer fired after wake")
++	default:
++	}
++	timer.Mod(0)
++	select {
++	case <-fired:
++	case <-time.After(time.Second):
++		t.Fatal("a new expiry could not run after wake")
++	}
++	timer.DelSync()
++}

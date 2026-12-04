@@ -22,6 +22,11 @@ const (
 	ResolveTarget Operation = 3
 	ConnectTCP    Operation = 4
 	RegisterUDP   Operation = 5
+	OpenStream    Operation = 6
+	JoinStream    Operation = 7
+	OpenDatagram  Operation = 8
+	JoinDatagram  Operation = 9
+	BindDatagram  Operation = 10
 )
 
 var requestMagic = []byte{'L', 'O', 'O', 'M', Schema}
@@ -34,6 +39,8 @@ type Request struct {
 	Host      string
 	Port      uint16
 	SessionID uint32
+	Stream    *StreamIdentity
+	PathToken [16]byte
 }
 
 func (value Request) Validate(maxNodes int) error {
@@ -45,15 +52,22 @@ func (value Request) Validate(maxNodes int) error {
 		if value.Context != nil || value.Host != "" || value.Port != 0 || value.SessionID != 0 {
 			return errors.New("echo cannot request business forwarding")
 		}
-	case ResolveTarget, ConnectTCP, RegisterUDP:
+	case ResolveTarget, ConnectTCP, RegisterUDP, OpenStream, JoinStream, OpenDatagram, JoinDatagram, BindDatagram:
 		if ValidateID(value.PolicyID) != nil || value.Context == nil || value.Context.Validate(maxNodes) != nil || !CanonicalHost(value.Host) || value.Port == 0 {
 			return errors.New("business execution requires its context and exact target")
 		}
 	default:
 		return errors.New("unknown execution operation")
 	}
-	if value.Operation != RegisterUDP && value.SessionID != 0 {
+	if value.Operation != RegisterUDP && value.Operation != BindDatagram && value.SessionID != 0 {
 		return errors.New("session ID requires UDP registration")
+	}
+	stream := value.Operation == OpenStream || value.Operation == JoinStream || value.Operation == OpenDatagram || value.Operation == JoinDatagram || value.Operation == BindDatagram
+	if stream != (value.Stream != nil) || stream && !value.Stream.Valid() {
+		return errors.New("invalid multipath stream identity")
+	}
+	if (value.Operation == BindDatagram) != (value.PathToken != [16]byte{}) {
+		return errors.New("invalid multipath datagram binding")
 	}
 	return nil
 }
@@ -75,8 +89,15 @@ func (value Request) Marshal(maxNodes int) ([]byte, error) {
 		body = append(body, context...)
 		body = appendText(body, value.Host)
 		body = binary.BigEndian.AppendUint16(body, value.Port)
-		if value.Operation == RegisterUDP {
+		if value.Operation == RegisterUDP || value.Operation == BindDatagram {
 			body = binary.BigEndian.AppendUint32(body, value.SessionID)
+		}
+		if value.Stream != nil {
+			body = append(body, value.Stream.ID[:]...)
+			body = append(body, value.Stream.PublicKey[:]...)
+		}
+		if value.Operation == BindDatagram {
+			body = append(body, value.PathToken[:]...)
 		}
 	}
 	if len(body) > MaxFrameBytes {
@@ -98,7 +119,8 @@ func UnmarshalRequest(body []byte, maxNodes int) (Request, error) {
 			return Request{}, err
 		}
 	}
-	if value.Operation == ResolveTarget || value.Operation == ConnectTCP || value.Operation == RegisterUDP {
+	switch value.Operation {
+	case ResolveTarget, ConnectTCP, RegisterUDP, OpenStream, JoinStream, OpenDatagram, JoinDatagram, BindDatagram:
 		context, err := r.context(maxNodes)
 		if err != nil {
 			return Request{}, err
@@ -114,12 +136,24 @@ func UnmarshalRequest(body []byte, maxNodes int) (Request, error) {
 		}
 		value.Port = binary.BigEndian.Uint16(body[r.offset:])
 		r.offset += 2
-		if value.Operation == RegisterUDP {
+		if value.Operation == RegisterUDP || value.Operation == BindDatagram {
 			if len(body)-r.offset < 4 {
 				return Request{}, errors.New("truncated UDP session ID")
 			}
 			value.SessionID = binary.BigEndian.Uint32(body[r.offset:])
 			r.offset += 4
+		}
+		if value.Operation >= OpenStream && value.Operation <= BindDatagram {
+			value.Stream, err = readStreamIdentity(&r)
+			if err != nil {
+				return Request{}, err
+			}
+		}
+		if value.Operation == BindDatagram {
+			if len(body)-r.offset < len(value.PathToken) {
+				return Request{}, io.ErrUnexpectedEOF
+			}
+			r.offset += copy(value.PathToken[:], body[r.offset:])
 		}
 	}
 	if r.offset != len(body) {

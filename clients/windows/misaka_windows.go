@@ -365,12 +365,17 @@ func (app *portableGUI) misakaPathHeightAt(index int) int32 {
 		return 112
 	}
 	path := app.skin.lastPaths[index]
-	rows := misakaPathNodeRows(path)
-	needed := s(misakaPathBaseHeight(path) + (rows-1)*88)
-	if app.pathsExpanded {
-		width := max(s(40), app.misakaContentEnd()-s(200)-s(32))
-		details := app.misakaPathDetails(path, width)
-		needed = s(misakaPathBaseHeight(path)+(rows-1)*88+16) + details.height + s(16)
+	width := app.misakaContentEnd() - s(200)
+	var needed int32
+	if path.Observed != nil {
+		needed = app.misakaObservedPaths(path, width).height
+	} else {
+		rows := misakaPathNodeRows(path)
+		needed = s(misakaPathBaseHeight(path) + (rows-1)*88)
+		if app.pathsExpanded {
+			details := app.misakaPathDetails(path, max(s(40), width-s(32)))
+			needed += details.height + s(32)
+		}
 	}
 	return (needed*96 + app.dpi() - 1) / app.dpi()
 }
@@ -395,7 +400,7 @@ func (app *portableGUI) updateMisakaPaths(snapshot portableGUISnapshot, force bo
 		rows = nil
 	}
 	text := formatWindowsPaths(rows, app.pathsExpanded)
-	if !force && slices.Equal(app.skin.lastPaths, rows) && text == app.skin.pathsText {
+	if !force && equalWindowsPaths(app.skin.lastPaths, rows) && text == app.skin.pathsText {
 		return
 	}
 	app.skin.lastPaths, app.skin.pathsText = slices.Clone(rows), text

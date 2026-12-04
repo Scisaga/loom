@@ -1,7 +1,10 @@
 package io.github.scisaga.loom
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
@@ -16,6 +19,7 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -70,6 +74,48 @@ class ConnectionLayoutInstrumentedTest {
         )),
         running = true,
     )
+
+    @Test
+    fun fixedExitPathsShowBothDirectionsAndOpenPhoneDetails() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val selected = route.copy(fixedExits = mapOf(domestic.service to domestic.finalExit, international.service to international.finalExit),
+            services = listOf(
+                ServicePolicyStatus("demo-domestic", "demo-domestic", "demo-policy-domestic", emptyList(), scopedInternet = true),
+                ServicePolicyStatus("demo-international", "demo-international", "demo-policy", emptyList(), scopedInternet = true),
+            ))
+        val paths = (0..3).map { index ->
+            ObservedPathTraffic("demo-international", "demo-policy", international.finalExit,
+                if (index == 0) listOf(international.finalExit) else listOf("demo-relay-$index", international.finalExit),
+                if (index % 2 == 0) "WG" else "Hy2", (index + 18).toULong() * 1048576uL, (680 - index).toULong() * 1024uL,
+                0uL, 1)
+        }
+        val state = home(first).copy(status = VpnStatus(ConnectionPhase.CONNECTED, activeProfileId = first.id),
+            activeRoute = selected,
+            pathTraffic = PathTrafficSnapshot(Instant.parse("2030-01-02T03:04:20Z"), paths))
+        compose.setContent {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                LoomTheme { LoomHomeScreen(state.copy(wideWindow = maxWidth >= 1044.dp)) }
+            }
+        }
+        compose.onNodeWithText("680 KiB").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("18 MiB").assertIsDisplayed()
+        compose.onNodeWithText("单连接聚合", substring = true).assertDoesNotExist()
+        if (UiDevice.getInstance(instrumentation).executeShellCommand("getprop ro.kernel.qemu").trim() == "1") {
+            val screenshot = compose.onRoot().captureToImage().asAndroidBitmap()
+            File(instrumentation.targetContext.getExternalFilesDir(null), "demo-fixed-exit-paths.png").outputStream().use {
+                assertTrue(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+        if (compose.onAllNodesWithTag("tablet-connections").fetchSemanticsNodes().isNotEmpty()) {
+            compose.onNodeWithText("有效上行").assertIsDisplayed()
+            compose.onNodeWithText("补发字节").assertIsDisplayed()
+            return
+        }
+        compose.onNodeWithTag("open-path-traffic-${international.service}").performScrollTo().performClick()
+        compose.onAllNodesWithText("补发字节").assertCountEquals(4)
+        compose.onNodeWithTag("close-path-traffic").performClick()
+        compose.onNodeWithText("680 KiB").performScrollTo().assertIsDisplayed()
+    }
 
     @Test
     fun phoneOneProfileStartsDirectlyAndShowsSelectorWhenThereAreTwo() {

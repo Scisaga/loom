@@ -113,98 +113,161 @@
           <rect x="282" y="243" width="568" height="25" rx="4" fill="#FFFFFF" data-fill-role="surface" />
           <rect x="816" y="245" width="1" height="21" fill="#E3E3E7" />
           <rect x="820" y="245" width="28" height="21" rx="4" fill="#EBEBF6" />
-          <text x="290" y="255.5" font-size="12" fill="#242527" font-weight="500" text-anchor="start" dominant-baseline="central">境外 API / 最优出口 ✓</text>
+          <text x="290" y="255.5" font-size="12" fill="#242527" font-weight="500" text-anchor="start" dominant-baseline="central">境外 API / 固定出口 demo-intl-exit ✓</text>
           <path d="M828 258L834 252L840 258" fill="none" stroke="#62646B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
         </g>
       </a>
       <g data-ui="panel" data-kind="routes">
-        <rect x="200" y="296" width="652" height="288" rx="12" fill="#FFFFFF" data-fill-role="surface" />
-        <text x="216" y="320" font-size="14" fill="#242527" font-weight="500" text-anchor="start" dominant-baseline="central">当前选路</text>
+        <rect x="200" y="296" width="652" height="408" rx="12" fill="#FFFFFF" data-fill-role="surface" />
+        <text x="216" y="320" font-size="14" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">当前路径</text>
         <g data-ui="button" data-state="secondary">
           <rect x="740" y="304" width="96" height="32" rx="8" fill="#FFFFFF" stroke="#7C7F89" data-fill-role="surface" stroke-width="1" />
           <text x="788.0" y="320.0" font-size="12" fill="#242527" font-weight="500" text-anchor="middle" dominant-baseline="central">详细信息</text>
         </g>
         <line x1="200" y1="344" x2="852" y2="344" stroke="#E3E3E7" stroke-width="1" data-ui="panel-divider" />
-        <g data-ui="route-row" data-service="demo-web">
-          <text x="216" y="364" font-size="12" fill="#242527" font-weight="500" text-anchor="start" dominant-baseline="central">demo-web</text>
-          <text x="748" y="364" font-size="11" fill="#62646B" font-weight="400" text-anchor="end" dominant-baseline="central">TCP/TLS 与 UDP/DNS 已验证</text>
-          <g data-ui="status-badge" data-state="available">
-            <rect x="778" y="352" width="58" height="24" rx="12" fill="#F2F2F1" />
-            <path d="M788 364l3 3 6-7" fill="none" stroke="#242527" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-            <text x="802" y="364" font-size="11" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">可用</text>
-          </g>
-          <line x1="280" y1="408.5" x2="412" y2="408.5" stroke="#7C7F89" stroke-width="1" />
-          <line x1="460" y1="408.5" x2="592" y2="408.5" stroke="#7C7F89" stroke-width="1" />
-          <line x1="640" y1="408.5" x2="772" y2="408.5" stroke="#7C7F89" stroke-width="1" />
-          <circle cx="256" cy="408" r="16.5" fill="#FCFAF7" stroke="#E3E3E7" stroke-width="1" />
-          <g transform="translate(256 408)">
-            <path d="M-7.5 -7.5h15v10h-15zM0 3v4M-4 7H4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
-          </g>
-          <text x="256" y="441" font-size="11" fill="#242527" font-weight="400" text-anchor="middle" dominant-baseline="central">本机</text>
-          <circle cx="436" cy="408" r="16.5" fill="#FCFAF7" stroke="#E3E3E7" stroke-width="1" />
-          <g transform="translate(436 408)">
-            <rect x="-6.5" y="-8" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
-            <path d="M-3 -5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
-            <rect x="-6.5" y="2" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
-            <path d="M-3 5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
-          </g>
-          <text x="436" y="441" font-size="11" fill="#242527" font-weight="400" text-anchor="middle" dominant-baseline="central">demo-prefix-a</text>
-          <circle cx="616" cy="408" r="16.5" fill="#FCFAF7" stroke="#E3E3E7" stroke-width="1" />
-          <g transform="translate(616 408)">
-            <rect x="-6.5" y="-8" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
-            <path d="M-3 -5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
-            <rect x="-6.5" y="2" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
-            <path d="M-3 5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
-          </g>
-          <text x="616" y="441" font-size="11" fill="#242527" font-weight="400" text-anchor="middle" dominant-baseline="central">demo-exit</text>
-          <circle cx="796" cy="408" r="16.5" fill="#FCFAF7" stroke="#E3E3E7" stroke-width="1" />
-          <g transform="translate(796 408)">
-            <circle cx="0" cy="0" r="7.5" fill="none" stroke="#62646B" stroke-width="1" />
-            <ellipse cx="0" cy="0" rx="3.5" ry="7.5" fill="none" stroke="#62646B" />
-            <path d="M-7 0H7" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
-          </g>
-          <text x="796" y="441" font-size="11" fill="#242527" font-weight="400" text-anchor="middle" dominant-baseline="central">目标地址</text>
-        </g>
-        <line x1="200" y1="456" x2="852" y2="456" stroke="#E3E3E7" stroke-width="1" data-ui="panel-divider" />
         <g data-ui="route-row" data-service="demo-api">
-          <text x="216" y="476" font-size="12" fill="#242527" font-weight="500" text-anchor="start" dominant-baseline="central">demo-api</text>
-          <text x="748" y="476" font-size="11" fill="#62646B" font-weight="400" text-anchor="end" dominant-baseline="central">尚无真实业务结果</text>
-          <g data-ui="status-badge" data-state="unknown">
-            <rect x="756" y="464" width="80" height="24" rx="12" fill="#F2F2F1" />
-            <circle cx="770" cy="476" r="2" fill="#62646B" />
-            <text x="780" y="476" font-size="11" fill="#62646B" font-weight="400" text-anchor="start" dominant-baseline="central">测量未知</text>
+          <text x="216" y="360" font-size="12" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">demo-api</text>
+          <text x="836" y="360" font-size="12" fill="#4D4E9B" font-weight="400" text-anchor="end" dominant-baseline="central">4 条路径使用中</text>
+          <text x="216" y="380" font-size="12" fill="#62646B" font-weight="400" text-anchor="start" dominant-baseline="central">固定出口  demo-intl-exit</text>
+          <g data-ui="multipath-table">
+            <text x="228" y="399" font-size="11" fill="#62646B" font-weight="400" text-anchor="start" dominant-baseline="central">首跳</text>
+            <text x="307" y="399" font-size="11" fill="#62646B" font-weight="400" text-anchor="start" dominant-baseline="central">实际路径</text>
+            <text x="748" y="399" font-size="11" fill="#62646B" font-weight="400" text-anchor="end" dominant-baseline="central">有效下行</text>
+            <text x="824" y="399" font-size="11" fill="#62646B" font-weight="400" text-anchor="end" dominant-baseline="central">有效上行</text>
+            <g data-ui="observed-path">
+              <rect x="216" y="410" width="620" height="34" rx="8" fill="#FCFAF7" />
+              <text x="228" y="427" font-size="11" fill="#62646B" font-weight="400" text-anchor="start" dominant-baseline="central">WG 直达</text>
+              <g data-ui="path-node-icon" transform="translate(314 427) scale(.8)">
+                <path d="M-7.5 -7.5h15v10h-15zM0 3v4M-4 7H4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+              </g>
+              <text x="327" y="427" font-size="11" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">本机</text>
+              <path d="M357 424l3 3-3 3" fill="none" stroke="#7C7F89" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+              <g data-ui="path-node-icon" transform="translate(378 427) scale(.8)">
+                <rect x="-6.5" y="-8" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
+                <path d="M-3 -5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+                <rect x="-6.5" y="2" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
+                <path d="M-3 5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+              </g>
+              <text x="391" y="427" font-size="11" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">demo-intl-exit</text>
+              <text x="748" y="427" font-size="12" fill="#4D4E9B" font-weight="400" text-anchor="end" dominant-baseline="central">18.4 MiB</text>
+              <text x="824" y="427" font-size="12" fill="#4D4E9B" font-weight="400" text-anchor="end" dominant-baseline="central">680 KiB</text>
+            </g>
+            <g data-ui="observed-path">
+              <rect x="216" y="450" width="620" height="34" rx="8" fill="#FCFAF7" />
+              <text x="228" y="467" font-size="11" fill="#62646B" font-weight="400" text-anchor="start" dominant-baseline="central">Hy2 首跳</text>
+              <g data-ui="path-node-icon" transform="translate(314 467) scale(.8)">
+                <path d="M-7.5 -7.5h15v10h-15zM0 3v4M-4 7H4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+              </g>
+              <text x="327" y="467" font-size="11" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">本机</text>
+              <path d="M357 464l3 3-3 3" fill="none" stroke="#7C7F89" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+              <g data-ui="path-node-icon" transform="translate(378 467) scale(.8)">
+                <rect x="-6.5" y="-8" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
+                <path d="M-3 -5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+                <rect x="-6.5" y="2" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
+                <path d="M-3 5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+              </g>
+              <text x="391" y="467" font-size="11" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">demo-relay-a</text>
+              <path d="M467 464l3 3-3 3" fill="none" stroke="#7C7F89" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+              <g data-ui="path-node-icon" transform="translate(491 467) scale(.8)">
+                <rect x="-6.5" y="-8" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
+                <path d="M-3 -5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+                <rect x="-6.5" y="2" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
+                <path d="M-3 5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+              </g>
+              <text x="504" y="467" font-size="11" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">demo-intl-exit</text>
+              <text x="748" y="467" font-size="12" fill="#4D4E9B" font-weight="400" text-anchor="end" dominant-baseline="central">10.7 MiB</text>
+              <text x="824" y="467" font-size="12" fill="#4D4E9B" font-weight="400" text-anchor="end" dominant-baseline="central">420 KiB</text>
+            </g>
+            <g data-ui="observed-path">
+              <rect x="216" y="490" width="620" height="34" rx="8" fill="#FCFAF7" />
+              <text x="228" y="507" font-size="11" fill="#62646B" font-weight="400" text-anchor="start" dominant-baseline="central">WG 首跳</text>
+              <g data-ui="path-node-icon" transform="translate(314 507) scale(.8)">
+                <path d="M-7.5 -7.5h15v10h-15zM0 3v4M-4 7H4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+              </g>
+              <text x="327" y="507" font-size="11" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">本机</text>
+              <path d="M357 504l3 3-3 3" fill="none" stroke="#7C7F89" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+              <g data-ui="path-node-icon" transform="translate(378 507) scale(.8)">
+                <rect x="-6.5" y="-8" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
+                <path d="M-3 -5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+                <rect x="-6.5" y="2" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
+                <path d="M-3 5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+              </g>
+              <text x="391" y="507" font-size="11" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">demo-relay-b</text>
+              <path d="M467 504l3 3-3 3" fill="none" stroke="#7C7F89" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+              <g data-ui="path-node-icon" transform="translate(491 507) scale(.8)">
+                <rect x="-6.5" y="-8" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
+                <path d="M-3 -5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+                <rect x="-6.5" y="2" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
+                <path d="M-3 5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+              </g>
+              <text x="504" y="507" font-size="11" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">demo-intl-exit</text>
+              <text x="748" y="507" font-size="12" fill="#4D4E9B" font-weight="400" text-anchor="end" dominant-baseline="central">6.2 MiB</text>
+              <text x="824" y="507" font-size="12" fill="#4D4E9B" font-weight="400" text-anchor="end" dominant-baseline="central">160 KiB</text>
+            </g>
+            <g data-ui="observed-path">
+              <rect x="216" y="530" width="620" height="34" rx="8" fill="#FCFAF7" />
+              <text x="228" y="547" font-size="11" fill="#62646B" font-weight="400" text-anchor="start" dominant-baseline="central">Hy2 首跳</text>
+              <g data-ui="path-node-icon" transform="translate(314 547) scale(.8)">
+                <path d="M-7.5 -7.5h15v10h-15zM0 3v4M-4 7H4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+              </g>
+              <text x="327" y="547" font-size="11" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">本机</text>
+              <path d="M357 544l3 3-3 3" fill="none" stroke="#7C7F89" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+              <g data-ui="path-node-icon" transform="translate(378 547) scale(.8)">
+                <rect x="-6.5" y="-8" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
+                <path d="M-3 -5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+                <rect x="-6.5" y="2" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
+                <path d="M-3 5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+              </g>
+              <text x="391" y="547" font-size="11" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">demo-relay-c</text>
+              <path d="M467 544l3 3-3 3" fill="none" stroke="#7C7F89" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+              <g data-ui="path-node-icon" transform="translate(491 547) scale(.8)">
+                <rect x="-6.5" y="-8" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
+                <path d="M-3 -5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+                <rect x="-6.5" y="2" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
+                <path d="M-3 5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+              </g>
+              <text x="504" y="547" font-size="11" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">demo-intl-exit</text>
+              <text x="748" y="547" font-size="12" fill="#4D4E9B" font-weight="400" text-anchor="end" dominant-baseline="central">3.8 MiB</text>
+              <text x="824" y="547" font-size="12" fill="#4D4E9B" font-weight="400" text-anchor="end" dominant-baseline="central">88 KiB</text>
+            </g>
           </g>
-          <line x1="280" y1="520.5" x2="412" y2="520.5" stroke="#7C7F89" stroke-width="1" />
-          <line x1="460" y1="520.5" x2="592" y2="520.5" stroke="#7C7F89" stroke-width="1" />
-          <line x1="640" y1="520.5" x2="772" y2="520.5" stroke="#7C7F89" stroke-width="1" />
-          <circle cx="256" cy="520" r="16.5" fill="#FCFAF7" stroke="#E3E3E7" stroke-width="1" />
-          <g transform="translate(256 520)">
+        </g>
+        <line x1="200" y1="576" x2="852" y2="576" stroke="#E3E3E7" stroke-width="1" data-ui="panel-divider" />
+        <g data-ui="route-row" data-service="demo-web">
+          <text x="216" y="596" font-size="12" fill="#242527" font-weight="500" text-anchor="start" dominant-baseline="central">demo-web</text>
+          <text x="748" y="596" font-size="11" fill="#62646B" font-weight="400" text-anchor="end" dominant-baseline="central">默认候选 · 暂无业务观测</text>
+          <g data-ui="status-badge" data-state="unknown">
+            <rect x="756" y="584" width="80" height="24" rx="12" fill="#F2F2F1" />
+            <circle cx="770" cy="596" r="2" fill="#62646B" />
+            <text x="780" y="596" font-size="11" fill="#62646B" font-weight="400" text-anchor="start" dominant-baseline="central">测量未知</text>
+          </g>
+          <line x1="269" y1="640.5" x2="423" y2="640.5" stroke="#7C7F89" stroke-width="1" />
+          <line x1="449" y1="640.5" x2="603" y2="640.5" stroke="#7C7F89" stroke-width="1" />
+          <line x1="629" y1="640.5" x2="783" y2="640.5" stroke="#7C7F89" stroke-width="1" />
+          <g data-ui="path-node-icon" transform="translate(256 640) scale(.8)">
             <path d="M-7.5 -7.5h15v10h-15zM0 3v4M-4 7H4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
           </g>
-          <text x="256" y="553" font-size="11" fill="#242527" font-weight="400" text-anchor="middle" dominant-baseline="central">本机</text>
-          <circle cx="436" cy="520" r="16.5" fill="#FCFAF7" stroke="#E3E3E7" stroke-width="1" />
-          <g transform="translate(436 520)">
+          <text x="256" y="665" font-size="11" fill="#242527" font-weight="400" text-anchor="middle" dominant-baseline="central">本机</text>
+          <g data-ui="path-node-icon" transform="translate(436 640) scale(.8)">
             <rect x="-6.5" y="-8" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
             <path d="M-3 -5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
             <rect x="-6.5" y="2" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
             <path d="M-3 5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
           </g>
-          <text x="436" y="553" font-size="11" fill="#242527" font-weight="400" text-anchor="middle" dominant-baseline="central">demo-prefix-b</text>
-          <circle cx="616" cy="520" r="16.5" fill="#FCFAF7" stroke="#E3E3E7" stroke-width="1" />
-          <g transform="translate(616 520)">
+          <text x="436" y="665" font-size="11" fill="#242527" font-weight="400" text-anchor="middle" dominant-baseline="central">demo-prefix-b</text>
+          <g data-ui="path-node-icon" transform="translate(616 640) scale(.8)">
             <rect x="-6.5" y="-8" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
             <path d="M-3 -5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
             <rect x="-6.5" y="2" width="13" height="6" rx="1" fill="none" stroke="#62646B" stroke-width="1" />
             <path d="M-3 5h0.5m3.5 0h4" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
           </g>
-          <text x="616" y="553" font-size="11" fill="#242527" font-weight="400" text-anchor="middle" dominant-baseline="central">demo-exit</text>
-          <circle cx="796" cy="520" r="16.5" fill="#FCFAF7" stroke="#E3E3E7" stroke-width="1" />
-          <g transform="translate(796 520)">
+          <text x="616" y="665" font-size="11" fill="#242527" font-weight="400" text-anchor="middle" dominant-baseline="central">demo-exit</text>
+          <g data-ui="path-node-icon" transform="translate(796 640) scale(.8)">
             <circle cx="0" cy="0" r="7.5" fill="none" stroke="#62646B" stroke-width="1" />
             <ellipse cx="0" cy="0" rx="3.5" ry="7.5" fill="none" stroke="#62646B" />
             <path d="M-7 0H7" fill="none" stroke="#62646B" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
           </g>
-          <text x="796" y="553" font-size="11" fill="#242527" font-weight="400" text-anchor="middle" dominant-baseline="central">目标地址</text>
+          <text x="796" y="665" font-size="11" fill="#242527" font-weight="400" text-anchor="middle" dominant-baseline="central">目标地址</text>
         </g>
       </g>
       <g data-ui="service-policy-menu">
@@ -213,9 +276,9 @@
         <text x="290" y="305.5" font-size="12" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">国内站点 / 出口 A ✓</text>
         <text x="290" y="328.5" font-size="12" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">国内站点 / 出口 B</text>
         <text x="290" y="351.5" font-size="12" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">境外 API / 停用</text>
-        <rect x="281" y="363" width="570" height="23" fill="#EBEBF6" />
-        <text x="290" y="374.5" font-size="12" fill="#4D4E9B" font-weight="400" text-anchor="start" dominant-baseline="central">境外 API / 最优出口 ✓</text>
-        <text x="290" y="397.5" font-size="12" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">境外 API / 固定德国出口</text>
+        <text x="290" y="374.5" font-size="12" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">境外 API / 最优出口</text>
+        <rect x="281" y="386" width="570" height="23" fill="#EBEBF6" />
+        <text x="290" y="397.5" font-size="12" fill="#4D4E9B" font-weight="400" text-anchor="start" dominant-baseline="central">境外 API / 固定出口 demo-intl-exit ✓</text>
         <text x="290" y="420.5" font-size="12" fill="#242527" font-weight="400" text-anchor="start" dominant-baseline="central">全网兜底 / 出口 C</text>
       </g>
     </g>

@@ -46,6 +46,13 @@ its fallback. Services keep explicit traffic ranges and separate HTTPS probe
 URLs. LAN authorization and choices remain independent.
 [Current business baseline](../../docs/core/control-model.md#服务与策略的当前业务基线)
 
+For a fixed exit, Current Paths shows the exit, the active paths, and delivered
+download and upload bytes for each path. The phone display stacks the two
+values. The tablet display aligns them in columns. Path details show the full
+chain, connection count, and reinjected bytes. The app reads current path
+traffic while the connection page is in the foreground.
+[Android 0.5.42 release record](../../docs/progress.md#android-和-windows-固定出口路径界面发布)
+
 For a profile that predates explicit ranges, the existing signed configuration
 import performs the authenticated forward replacement. It preserves the device
 identity, original signed material, high-water/floor, latch and report sequence.
@@ -246,10 +253,12 @@ The production Compose tree is the sole rendering source for native visual
 regression screenshots. `LoomHomeRoute` owns
 `StateFlow`, managers, Android permissions, and side effects;
 `LoomHomeScreen` consumes only an immutable UI projection and is shared by the
-Activity and screenshot fixtures. The twelve committed references are rendered
-by Compose screenshot alpha16 at Chinese/light/`412×915dp`/font scale 1.0.
-The set includes `connection-business-failed` and the empty configuration and
-connection pages. References come from the native renderers and are strictly verified.
+Activity and screenshot fixtures. The fourteen committed references use Compose
+Screenshot alpha16 with Chinese, light appearance, and font scale 1.0. Phone
+scenes use `412×915dp`. The fixed-exit tablet scene uses `1280×800dp`. The set
+covers a four-path fixed exit, a failed business observation, and empty connection
+and configuration pages. The review tool compares each scene with its reference.
+[Phone Current Paths](app/src/screenshotTestDebug/reference/io/github/scisaga/loom/HomeScreenshotTestKt/connectionFixedPaths_connection-fixed-paths_19522f27_0.png) · [Tablet Current Paths](app/src/screenshotTestDebug/reference/io/github/scisaga/loom/HomeScreenshotTestKt/connectionFixedPathsTablet_connection-fixed-paths-tablet_be5ea333_0.png)
 
 The editable SVGs cover scan-first profile creation and enrollment, VPN
 connection and switching, per-Service policy controls, and diagnostics.

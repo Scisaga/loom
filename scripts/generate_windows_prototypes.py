@@ -34,6 +34,7 @@ INNER_LEFT, INNER_RIGHT = LEFT + PANEL_INSET, RIGHT - PANEL_INSET
 PROFILE_ROW_HEIGHT = 64
 PROFILE_ROW_GAP = 8
 ROUTE_HEIGHT = 112
+ROUTE_NODE_CENTERS = tuple(LEFT + 56 + index * ((CONTENT_WIDTH - 112) // 3) for index in range(4))
 RULE = 1
 CANVAS = LIGHT["canvas"]
 SURFACE = LIGHT["surface"]
@@ -44,7 +45,14 @@ OUTLINE = LIGHT["outline"]
 ACCENT = LIGHT["accent"]
 SELECTED = LIGHT["selected"]
 ERROR = LIGHT["error"]
-DEMO_ACTIVE_POLICY = "境外 API / 最优出口 ✓"
+DEMO_FIXED_EXIT = "demo-intl-exit"
+DEMO_ACTIVE_POLICY = f"境外 API / 固定出口 {DEMO_FIXED_EXIT} ✓"
+DEMO_PATHS = (
+    ("WG 直达", "", "18.4 MiB", "680 KiB", "0 KiB"),
+    ("Hy2 首跳", "demo-relay-a", "10.7 MiB", "420 KiB", "64 KiB"),
+    ("WG 首跳", "demo-relay-b", "6.2 MiB", "160 KiB", "0 KiB"),
+    ("Hy2 首跳", "demo-relay-c", "3.8 MiB", "88 KiB", "16 KiB"),
+)
 SCENES = (
     "connected", "service-policy-picker", "fixed-tun", "path-expanded", "profile-rename",
     "profiles-empty", "join-draft", "join-empty", "join-error", "viewport-bottom",
@@ -219,7 +227,7 @@ def connection_summary(parent, fixed=False):
     return 112 + extra
 
 
-def service_policies(parent, top, fixed=False, *, picker_open=False, href=None):
+def service_policies(parent, top, *, picker_open=False, href=None):
     text(parent, LEFT, top + 16, "服务策略", 14, weight=500)
     if href:
         parent = element(parent, "a", href=href, aria_label="收起服务策略" if picker_open else "展开服务策略")
@@ -236,8 +244,7 @@ def service_policies(parent, top, fixed=False, *, picker_open=False, href=None):
     rect(group, divider, field_top + 4, 1, POLICY_FIELD_HEIGHT - 8, LINE)
     rect(group, divider + 4, field_top + 4, 28, POLICY_FIELD_HEIGHT - 8,
          SELECTED if picker_open else LIGHT["subtle"], radius=4)
-    label = "境外 API / 固定德国出口" if fixed else DEMO_ACTIVE_POLICY
-    text(group, left + 10, field_top + POLICY_FIELD_HEIGHT / 2, label, 12, INK, 500)
+    text(group, left + 10, field_top + POLICY_FIELD_HEIGHT / 2, DEMO_ACTIVE_POLICY, 12, INK, 500)
     cx, cy = RIGHT - 18, field_top + POLICY_FIELD_HEIGHT // 2
     rise = -3 if picker_open else 3
     path(group, f"M{cx-6} {cy-rise}L{cx} {cy+rise}L{cx+6} {cy-rise}", MUTED, 2)
@@ -249,8 +256,8 @@ def service_policy_menu(parent, top):
         "国内站点 / 出口 A ✓",
         "国内站点 / 出口 B",
         "境外 API / 停用",
+        "境外 API / 最优出口",
         DEMO_ACTIVE_POLICY,
-        "境外 API / 固定德国出口",
         "全网兜底 / 出口 C",
     )
     left = LEFT + 80
@@ -266,8 +273,7 @@ def service_policy_menu(parent, top):
 
 
 def route_node(parent, x, y, label, kind):
-    circle(parent, x, y, 16.5, LIGHT["subtle"], stroke=LINE, stroke_width=RULE)
-    group = element(parent, "g", transform=f"translate({x} {y})")
+    group = element(parent, "g", data_ui="path-node-icon", transform=f"translate({x} {y}) scale(.8)")
     if kind == "device":
         path(group, "M-7.5 -7.5h15v10h-15zM0 3v4M-4 7H4")
     elif kind == "server":
@@ -278,13 +284,14 @@ def route_node(parent, x, y, label, kind):
         circle(group, 0, 0, 7.5, "none", stroke=MUTED, stroke_width=1)
         element(group, "ellipse", cx=0, cy=0, rx=3.5, ry=7.5, fill="none", stroke=MUTED)
         path(group, "M-7 0H7")
-    text(parent, x, y + 33, label, 11, anchor="middle")
+    if label:
+        text(parent, x, y + 25, label, 11, anchor="middle")
 
 
 def route_row(parent, top, service, healthy=True, expanded=False):
     group = element(parent, "g", data_ui="route-row", data_service=service)
     text(group, INNER_LEFT, top + 20, service, 12, weight=500)
-    evidence = "TCP/TLS 与 UDP/DNS 已验证" if healthy else "尚无真实业务结果"
+    evidence = "TCP/TLS 与 UDP/DNS 已验证" if healthy else "默认候选 · 暂无业务观测"
     text(group, RIGHT - 104, top + 20, evidence, 11, MUTED, anchor="end")
     status = "可用" if healthy else "测量未知"
     # Reserve the same space for the check and the unknown-state dot.
@@ -297,14 +304,11 @@ def route_row(parent, top, service, healthy=True, expanded=False):
     else:
         circle(badge, status_left + 14, top + 20, 2, MUTED)
     text(badge, status_left + 24, top + 20, status, 11, INK if healthy else MUTED)
-    first, last = LEFT + 56, RIGHT - 56
-    step = (last - first) // 3
-    centers = tuple(first + index * step for index in range(4))
-    for start, end in zip(centers, centers[1:]):
-        line(group, start + 24, top + 64.5, end - 24, top + 64.5, OUTLINE)
+    for start, end in zip(ROUTE_NODE_CENTERS, ROUTE_NODE_CENTERS[1:]):
+        line(group, start + 13, top + 64.5, end - 13, top + 64.5, OUTLINE)
     prefix = "demo-prefix-a" if healthy else "demo-prefix-b"
     labels = ("本机", prefix, "demo-exit", "目标地址")
-    for x, label, kind in zip(centers, labels, ("device", "server", "server", "target")):
+    for x, label, kind in zip(ROUTE_NODE_CENTERS, labels, ("device", "server", "server", "target")):
         route_node(group, x, top + 64, label, kind)
     if not expanded:
         return ROUTE_HEIGHT
@@ -314,7 +318,7 @@ def route_row(parent, top, service, healthy=True, expanded=False):
         "业务目标：https://web.example/ · 可用",
         "观测范围：demo-web · 候选 demo-candidate-a · 网络 demo-network",
         "业务采样：2030-01-01 10:00:00 UTC · 有效至：2030-01-01 10:05:00 UTC",
-    ) if healthy else ("业务目标：https://api.example/ · 未知（没有对应唯一样本）",)
+    ) if healthy else ("业务目标：https://web.example/ · 未知（没有对应唯一样本）",)
     for index, observation in enumerate(observations):
         text(group, INNER_LEFT, detail_top + 23 + index * 24, observation, 11, MUTED)
     reason_y = detail_top + 56 + len(observations) * 24
@@ -324,17 +328,82 @@ def route_row(parent, top, service, healthy=True, expanded=False):
     return reason_y + 64 - top
 
 
-def route_panel(parent, top, services, expanded=False):
+def multipath_route_row(parent, top, service, expanded):
+    group = element(parent, "g", data_ui="route-row", data_service=service)
+    text(group, INNER_LEFT, top + 16, service, 12)
+    text(group, INNER_RIGHT, top + 16, f"{len(DEMO_PATHS)} 条路径使用中", 12,
+         LIGHT["accent_ink"], anchor="end")
+    text(group, INNER_LEFT, top + 36, f"固定出口  {DEMO_FIXED_EXIT}", 12, MUTED)
+
+    table = element(group, "g", data_ui="multipath-table")
+    first_hop_x = INNER_LEFT + 12
+    path_x = 307
+    connection_x, retry_x = 625, INNER_RIGHT - 12
+    down_x, up_x = (698, 763) if expanded else (748, retry_x)
+    heading_y = top + 55
+    text(table, first_hop_x, heading_y, "首跳", 11, MUTED)
+    text(table, path_x, heading_y, "实际路径", 11, MUTED)
+    text(table, down_x, heading_y, "有效下行", 11, MUTED, anchor="end")
+    text(table, up_x, heading_y, "有效上行", 11, MUTED, anchor="end")
+    if expanded:
+        text(table, connection_x, heading_y, "连接数", 11, MUTED, anchor="end")
+        text(table, retry_x, heading_y, "补发字节", 11, MUTED, anchor="end")
+
+    row_top = heading_y + 11
+    row_height, row_gap = 34, 6
+    for transport, relay, down, up, retry in DEMO_PATHS:
+        row = element(table, "g", data_ui="observed-path")
+        rect(row, INNER_LEFT, row_top, INNER_RIGHT - INNER_LEFT, row_height, LIGHT["subtle"], radius=8)
+        y = row_top + row_height // 2
+        text(row, first_hop_x, y, transport, 11, MUTED)
+        route_node(row, path_x + 7, y, "", "device")
+        text(row, path_x + 20, y, "本机", 11)
+        path(row, f"M357 {y - 3}l3 3-3 3", OUTLINE, 1.3)
+        exit_x = 378
+        if relay:
+            route_node(row, 378, y, "", "server")
+            text(row, 391, y, relay, 11)
+            path(row, f"M467 {y - 3}l3 3-3 3", OUTLINE, 1.3)
+            exit_x = 491
+        route_node(row, exit_x, y, "", "server")
+        text(row, exit_x + 13, y, DEMO_FIXED_EXIT, 11)
+        text(row, down_x, y, down, 12, LIGHT["accent_ink"], anchor="end")
+        text(row, up_x, y, up, 12, LIGHT["accent_ink"], anchor="end")
+        if expanded:
+            text(row, connection_x, y, "1 条", 11, anchor="end")
+            text(row, retry_x, y, retry, 11, anchor="end")
+        row_top += row_height + row_gap
+    row_bottom = row_top - row_gap
+    if not expanded:
+        return row_bottom + 12 - top
+
+    text(group, INNER_LEFT, row_bottom + 20, "默认候选  WG 直达", 11, MUTED)
+    text(group, 602, row_bottom + 20, "选择回读  10:00:19 UTC", 11, MUTED, anchor="end")
+    text(group, INNER_RIGHT, row_bottom + 20, "业务回读  10:00:20 UTC", 11, MUTED, anchor="end")
+    panel_divider(group, row_bottom + 35)
+    text(group, INNER_LEFT, row_bottom + 52, "HTTPS 探测", 12)
+    text(group, 308, row_bottom + 52, "https://api.example/health  ·  可用  ·  96 ms", 11, MUTED)
+    text(group, INNER_LEFT, row_bottom + 76, "候选 demo-intl-wg   采样 10:00:18 UTC   有效至 10:01:18 UTC", 11, MUTED)
+    return row_bottom + 97 - top
+
+
+def route_panel(parent, top, services, expanded=False, *, fixed_paths=False, details_link=None):
     group = element(parent, "g", data_ui="panel", data_kind="routes")
     background = rect(group, LEFT, top, CONTENT_WIDTH, 0, SURFACE, radius=PANEL_RADIUS)
-    text(group, INNER_LEFT, top + 24, "当前选路", 14, weight=500)
-    button(group, 740, top + 8, 96, "收起详情" if expanded else "详细信息")
+    text(group, INNER_LEFT, top + 24, "当前路径" if fixed_paths else "当前选路", 14,
+         weight=400 if fixed_paths else 500)
+    detail_label = "收起详情" if expanded else "详细信息"
+    action = element(group, "a", href=details_link, aria_label=detail_label) if details_link else group
+    button(action, 740, top + 8, 96, detail_label)
     panel_divider(group, top + PANEL_HEADER_HEIGHT)
     row_top = top + PANEL_HEADER_HEIGHT
     for index, (service, healthy) in enumerate(services):
         if index:
             panel_divider(group, row_top)
-        row_top += route_row(group, row_top, service, healthy, expanded)
+        if fixed_paths and service == "demo-api":
+            row_top += multipath_route_row(group, row_top, service, expanded)
+        else:
+            row_top += route_row(group, row_top, service, healthy, expanded)
     background.set("height", str(row_top - top + PANEL_INSET))
 
 
@@ -356,10 +425,11 @@ def connected(parent, defs, scene):
     summary_height = connection_summary(content, fixed)
     mode_top = 104 + summary_height + 24
     picker_link = {"connected": "service-policy-picker.svg", "service-policy-picker": "connected.svg"}.get(scene)
-    service_policies(content, mode_top, fixed, picker_open=picker_open, href=picker_link)
-    services = [("demo-web", True)] if fixed else [("demo-web", True), ("demo-api", False)]
+    service_policies(content, mode_top, picker_open=picker_open, href=picker_link)
+    services = [("demo-api", True)] if fixed else [("demo-api", True), ("demo-web", False)]
     routes_top = mode_top + CONTROL_HEIGHT + 24
-    route_panel(content, routes_top, services, expanded)
+    details_link = {"connected": "path-expanded.svg", "path-expanded": "connected.svg"}.get(scene)
+    route_panel(content, routes_top, services, expanded, fixed_paths=True, details_link=details_link)
     if picker_open:
         service_policy_menu(content, mode_top + POLICY_FIELD_INSET + POLICY_FIELD_HEIGHT)
 
@@ -438,13 +508,14 @@ def render(scene, canonical):
         description += " The selected entry shows an import error and offers a new invitation file or clipboard input."
     elif scene == "path-expanded":
         description += (
-            " The details action expands every Service row. The right pane scrolls to show "
-            "selector readback time and the remaining Services."
+            " The expanded view shows delivered bytes per route and the default choice. "
+            "The right pane scrolls to show the remaining Service details."
         )
     elif scene == "service-policy-picker":
         description += " The shared dropdown overlays the current paths and lists individual Service choices."
     if scene in ("connected", "fixed-tun", "path-expanded", "profile-rename"):
         description += " The shared Service policy dropdown displays one entry when closed. Its options are per Service."
+        description += " Four observed business routes are listed under the selected Service's fixed exit."
     element(root, "desc", id="scene-description").text = description
     defs = element(root, "defs")
     logo_definitions(defs, canonical)

@@ -59,7 +59,7 @@ func TestStoppedReportBindingOwnsPublicMetadataOfTheExactPreparedOriginal(t *tes
 		t.Fatal(err)
 	}
 	runtime := []byte(`{"state":"stopped","applied_view_digest":"","error_code":""}`)
-	request, err := NewAndroidReportRequest(reserved, nil, nil, []byte("[]"), []byte("[]"), runtime, []byte("[]"), nil, "demo-underlay", "2030-01-01T00:00:00.000Z")
+	request, err := NewAndroidReportRequest(reserved, nil, nil, []byte("[]"), []byte("[]"), runtime, []byte("[]"), nil, nil, "demo-underlay", "2030-01-01T00:00:00.000Z")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestAndroidPrivateRequestCancellationAndConcurrentProgress(t *testing.T) {
 	}
 	currentBytes, _ := deviceclient.EncodeIdentityState(current)
 	reportRequest, err := NewAndroidReportRequest(currentBytes, nil, nil, []byte("[]"), []byte("[]"),
-		[]byte(`{"state":"stopped","applied_view_digest":"","error_code":""}`), []byte("[]"), nil, "demo-underlay", "2030-01-01T00:00:00.000Z")
+		[]byte(`{"state":"stopped","applied_view_digest":"","error_code":""}`), []byte("[]"), nil, nil, "demo-underlay", "2030-01-01T00:00:00.000Z")
 	if err != nil {
 		t.Fatal(err)
 	}
