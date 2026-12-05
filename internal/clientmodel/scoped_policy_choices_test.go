@@ -63,7 +63,7 @@ func TestScopedPolicyChoiceKeepsOtherServicesAndOneDefault(t *testing.T) {
 	}
 }
 
-func TestNodeServiceRequiresExplicitSelection(t *testing.T) {
+func TestNewlyAuthorizedNodeServiceEnablesItsOnlyPolicy(t *testing.T) {
 	for _, scoped := range []bool{false, true} {
 		view := control.DeviceView{Responsibilities: []string{"access"}, PolicyIDs: []string{"demo-policy"},
 			Services: []control.Service{{ID: "demo-service", Kind: "node", NodeService: &control.NodeService{}}},
@@ -73,16 +73,29 @@ func TestNodeServiceRequiresExplicitSelection(t *testing.T) {
 		}
 		const scope = "node:demo-service"
 		initial := InitialPreference(view)
-		if initial.PolicyForScope(scope) != "" || !slices.Contains(SelectorScopes(view), scope) {
-			t.Fatal("a grant implicitly selected Node Service or omitted its selector")
+		if initial.PolicyForScope(scope) != "demo-policy" || !slices.Contains(SelectorScopes(view), scope) {
+			t.Fatal("first configuration did not enable the single granted Node Service policy")
 		}
-		selected, err := ChoosePolicy(initial, view, "demo-policy")
-		if err != nil || selected.PolicyForScope(scope) != "demo-policy" || !slices.Equal(ChangedSelectorScopes(initial, selected, view), []string{scope}) {
-			t.Fatal("node policy did not select the real native scope", err)
+		before := view
+		before.PolicyIDs = []string{}
+		ungranted := InitialPreference(before)
+		selected, err := ReconcilePreference(ungranted, view, before)
+		if err != nil || !selected.Equal(initial) || !slices.Equal(ChangedSelectorScopes(ungranted, selected, view), []string{scope}) {
+			t.Fatal("receiving a new grant did not select its real native scope", err)
 		}
 		inactive, err := DisableService(selected, view, "demo-service")
-		if err != nil || !inactive.Equal(initial) || ValidatePreferenceChange(selected, inactive, view) != nil {
+		if err != nil || !inactive.Equal(ungranted) || ValidatePreferenceChange(selected, inactive, view) != nil {
 			t.Fatal("node Service did not return to its disabled choice", err)
+		}
+		refreshed, err := ReconcilePreference(inactive, view, view)
+		if err != nil || !refreshed.Equal(inactive) {
+			t.Fatal("refresh re-enabled a service the user disabled", err)
+		}
+		view.PolicyIDs = append(view.PolicyIDs, "demo-second")
+		view.Policies = append(view.Policies, control.NetworkPolicy{ID: "demo-second", ServiceID: "demo-service", Action: "allow"})
+		refreshed, err = ReconcilePreference(ungranted, view, before)
+		if err != nil || refreshed.PolicyForScope(scope) != "" || InitialPreference(view).PolicyForScope(scope) != "" {
+			t.Fatal("automatic activation selected between distinct granted Policies", err)
 		}
 	}
 }

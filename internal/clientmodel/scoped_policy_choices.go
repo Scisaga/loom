@@ -57,7 +57,7 @@ func initialScopedPreference(view control.DeviceView) Preference {
 	}
 	for _, service := range services {
 		choices := byService[service.ID]
-		if service.Kind == "local_network" && len(choices) == 1 {
+		if (service.Kind == "local_network" || service.NodeService != nil) && len(choices) == 1 {
 			(*result.ServicePolicyIDs)[service.ID] = choices[0]
 		}
 	}
@@ -69,12 +69,13 @@ func reconcileScopedPreference(preference Preference, view control.DeviceView, p
 		return Preference{}, errors.New("per-Service choices require explicit policy selection migration")
 	}
 	result := EmptyScopedPreference()
-	_, options := PolicyOptions(view)
+	services, options := PolicyOptions(view)
 	for _, policy := range options {
 		if preference.SavedPolicyID(policy.ServiceID) == policy.ID {
 			(*result.ServicePolicyIDs)[policy.ServiceID] = policy.ID
 		}
 	}
+	result.enableNewNodeServices(services, options, previous)
 	fallback := ""
 	for _, serviceID := range *preference.EnabledInternetServiceIDs {
 		ref, exists := view.InternetRangeFor(serviceID)

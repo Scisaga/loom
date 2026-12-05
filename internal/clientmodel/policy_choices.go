@@ -25,7 +25,7 @@ func InitialPreference(view control.DeviceView) Preference {
 	lan := map[string][]string{}
 	for _, policy := range options {
 		switch kinds[policy.ServiceID] {
-		case "local_network":
+		case "local_network", "node":
 			lan[policy.ServiceID] = append(lan[policy.ServiceID], policy.ID)
 		case "internet":
 			internet = append(internet, policy.ID)
@@ -68,8 +68,8 @@ func PolicyOptions(view control.DeviceView) ([]control.Service, []control.Networ
 	return services, policies
 }
 
-// Missing grants clear the single current choice. Reauthorization or a new
-// Service cannot choose another Policy on the user's behalf.
+// Missing grants clear the current choice. A newly authorized node Service
+// selects its sole usable Policy when an authenticated View first offers it.
 func ReconcilePreference(preference Preference, view control.DeviceView, previous ...control.DeviceView) (Preference, error) {
 	if err := preference.Validate(); err != nil {
 		return Preference{}, err
@@ -96,7 +96,49 @@ func ReconcilePreference(preference Preference, view control.DeviceView, previou
 			result.LANPolicyIDs[policy.ServiceID] = policy.ID
 		}
 	}
+	result.enableNewNodeServices(services, options, previous)
 	return result, nil
+}
+
+func (preference *Preference) enableNewNodeServices(services []control.Service, options []control.NetworkPolicy, previous []control.DeviceView) {
+	if len(previous) == 0 {
+		return
+	}
+	old, _ := PolicyOptions(previous[0])
+	prior := map[string]bool{}
+	for _, service := range old {
+		prior[service.ID] = true
+	}
+	added := map[string]bool{}
+	for _, service := range services {
+		if service.NodeService != nil && !prior[service.ID] && preference.SavedPolicyID(service.ID) == "" {
+			added[service.ID] = true
+		}
+	}
+	choices := map[string]string{}
+	for _, policy := range options {
+		if !added[policy.ServiceID] {
+			continue
+		}
+		if _, ambiguous := choices[policy.ServiceID]; ambiguous {
+			choices[policy.ServiceID] = ""
+		} else {
+			choices[policy.ServiceID] = policy.ID
+		}
+	}
+	for serviceID, policyID := range choices {
+		if policyID == "" {
+			continue
+		}
+		if preference.HasScopedChoices() {
+			(*preference.ServicePolicyIDs)[serviceID] = policyID
+		} else {
+			if preference.LANPolicyIDs == nil {
+				preference.LANPolicyIDs = map[string]string{}
+			}
+			preference.LANPolicyIDs[serviceID] = policyID
+		}
+	}
 }
 func ChoosePolicy(preference Preference, view control.DeviceView, policyID string) (Preference, error) {
 	if err := preference.Validate(); err != nil {
