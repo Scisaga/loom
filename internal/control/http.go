@@ -157,11 +157,7 @@ func (server *Server) Serve(ctx context.Context) (retErr error) {
 					log.Print("control: LAN allocation follow-up pending; original facts retained")
 				}
 				cancelLAN()
-				scopeCheck, cancelScopes := context.WithTimeout(ctx, 4*time.Second)
-				if err := server.Runtime.reconcileNodeScopes(scopeCheck, server.now()); err != nil && ctx.Err() == nil {
-					log.Print("control: node name registration or release pending; will retry")
-				}
-				cancelScopes()
+				server.reconcileNodeScopes(ctx)
 			}
 			memberCheck, cancelMembers := context.WithTimeout(ctx, 5*time.Second)
 			if err := server.Runtime.ReconcileControlChanges(memberCheck, server.now()); err != nil && ctx.Err() == nil {

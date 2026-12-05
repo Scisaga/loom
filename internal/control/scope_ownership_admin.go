@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net/http"
 	"slices"
@@ -126,6 +127,33 @@ func (a *Authority) unregisteredScopeNamesLocked() ([]ScopeOwnershipEdit, error)
 		return compareScopeOwners(left.owner(), right.owner())
 	})
 	return result, nil
+}
+
+const nodeScopeSlotDuration = time.Minute
+const nodeScopeAttemptDuration = 30 * time.Second
+
+// Automatic proposers take turns. Each slot leaves time for the three quorum
+// calls to finish before another member starts a competing background round.
+// All current members still vote, and an unavailable proposer loses its slot.
+func nodeScopeProposer(members []Member, now time.Time) string {
+	start := now.Truncate(nodeScopeSlotDuration)
+	if len(members) == 0 || now.Sub(start) >= nodeScopeSlotDuration-nodeScopeAttemptDuration-3*time.Second {
+		return ""
+	}
+	index := uint64(start.Unix()/int64(nodeScopeSlotDuration/time.Second)) % uint64(len(members))
+	return members[index].ControlID
+}
+
+func (server *Server) reconcileNodeScopes(ctx context.Context) {
+	now := server.now()
+	if nodeScopeProposer(server.Runtime.Authority.Snapshot().Config.Members, now) != server.Config.ControlID {
+		return
+	}
+	check, cancel := context.WithTimeout(ctx, nodeScopeAttemptDuration)
+	defer cancel()
+	if err := server.Runtime.reconcileNodeScopes(check, now); err != nil && ctx.Err() == nil {
+		log.Print("control: node name registration or release pending; will retry")
+	}
 }
 
 func (runtime *Runtime) reconcileNodeScopes(ctx context.Context, now time.Time) error {

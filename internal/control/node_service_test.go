@@ -234,3 +234,17 @@ func TestControlAutomaticallyRegistersAnExistingNode(t *testing.T) {
 	}
 	t.Fatal("the registered name was missing from the normal management readback")
 }
+
+func TestAutomaticNodeScopeProposersTakeTurns(t *testing.T) {
+	members := newMaterialFixtureWithMembers(t, "a", "b", "c").members
+	now := time.Unix(0, 0)
+	for _, member := range members {
+		if proposer := nodeScopeProposer(members, now); proposer != member.ControlID {
+			t.Fatalf("unexpected automatic proposer: %s", proposer)
+		}
+		if proposer := nodeScopeProposer(members, now.Add(nodeScopeAttemptDuration)); proposer != "" {
+			t.Fatal("automatic proposal started too late to finish before the next slot")
+		}
+		now = now.Add(nodeScopeSlotDuration)
+	}
+}
