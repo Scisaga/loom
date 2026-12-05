@@ -14,6 +14,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.system.OsConstants
@@ -38,8 +39,10 @@ import io.github.scisaga.loom.enrollment.ManagedProfile
 import io.github.scisaga.loom.enrollment.ManagedProfileStore
 import io.github.scisaga.loom.enrollment.privateCall
 import io.github.scisaga.loom.profiles.ProfileCatalog
+import io.github.scisaga.loom.route.ConfirmedRouteReport
 import io.github.scisaga.loom.route.RouteManager
 import io.github.scisaga.loom.route.SelectionSuperseded
+import io.github.scisaga.loom.route.SelectorClient
 import io.github.scisaga.loomcore.Loomcore
 import io.github.scisaga.loomcore.AndroidDeviceRequest
 import kotlinx.coroutines.CoroutineScope
@@ -579,19 +582,27 @@ class LoomVpnService : VpnService(), PlatformInterface {
         val wakeups = Channel<Unit>(Channel.CONFLATED)
         val reportWakeups = Channel<Unit>(Channel.CONFLATED)
         val measurementCheckMillis = Loomcore.androidMeasurementCheckIntervalMillis().also { check(it > 0) }
+        val traffic = FirstHopTrafficPriority(measurementCheckMillis * 2)
+        val power = getSystemService<PowerManager>()
         measurementWakeups = wakeups
         val reporterSession = sessionID
         fun activeSession(): Boolean = reporterSession == sessionID && boxService != null && runtimeProfileId == profileID &&
             VpnRuntime.status.value.phase in setOf(ConnectionPhase.STARTING, ConnectionPhase.CONNECTED)
         reportJob = scope.launch {
             val reporter = HealthReporter(this@LoomVpnService, profileID)
+            val routing = RouteManager.get(this@LoomVpnService)
+            val routeStatus = routing.runtimeStatus(profileID)
             launch {
-                RouteManager.get(this@LoomVpnService).runtimeStatus(profileID).collect {
+                var lastConfirmation: Triple<ConfirmedRouteReport, String, Boolean>? = null
+                routeStatus.collect {
                     if (!activeSession()) return@collect
-                    // A measurement can report while its selector CAS is still
-                    // pending. Completion must wake the same bounded worker so
-                    // that the later confirmed execution is also reported.
-                    if (!it.busy) reportWakeups.trySend(Unit)
+                    if (!it.busy) it.confirmedReport?.let { report ->
+                        val confirmation = Triple(report, it.networkGeneration, runtimeResourcesReady && runtimePermissionCurrent)
+                        if (confirmation != lastConfirmation) {
+                            lastConfirmation = confirmation
+                            reportWakeups.trySend(Unit)
+                        }
+                    }
                     if (VpnRuntime.status.value.phase != ConnectionPhase.STARTING) return@collect
                     runtimeOwner(profileID)?.let { owner -> confirmFirstSelection(owner) }
                 }
@@ -617,7 +628,7 @@ class LoomVpnService : VpnService(), PlatformInterface {
                     if (!activeSession()) break
                     retryRuntimeResources(profileID)
                     activeManagedProfile?.let { profile ->
-                        runCatching { RouteManager.get(this@LoomVpnService).refreshNativeObservations(profileID,profile) }
+                        runCatching { routing.refreshNativeObservations(profileID, profile) }
                             .onFailure { Log.w(TAG,"本机连接结果未应用；下轮重读",it) }
                     }
                 }
@@ -637,34 +648,50 @@ class LoomVpnService : VpnService(), PlatformInterface {
                 while (isActive && reporterSession == sessionID) {
                     if (!activeSession()) break
                     activeManagedProfile?.let { profile ->
-                        val routing = RouteManager.get(this@LoomVpnService)
-                        routing.refreshLinkObservations(profileID, profile)
+                        val changed = routing.refreshLinkObservations(profileID, profile)
                         if (!isActive || reporterSession != sessionID) return@launch
-                        runCatching { routing.refreshFromMeasurements(profileID, profile) }
+                        if (changed) runCatching { routing.refreshFromMeasurements(profileID, profile) }
                             .onFailure { Log.w(TAG,"共享测量推荐未应用；下轮重读",it) }
                     }
                     delay(REPORT_INTERVAL_MS)
                 }
             }
+            var woken = true
             while (isActive && reporterSession == sessionID) {
                 if (!activeSession()) break
                 val roundStarted = SystemClock.elapsedRealtime()
                 var checkFrom = roundStarted
                 // A choice only wakes this VPN-owned loop; rapid choices
                 // coalesce and never start another sampler in application scope.
-                wakeups.tryReceive()
+                val queued = wakeups.tryReceive().isSuccess
                 activeManagedProfile?.let { profile ->
-                    val routing = RouteManager.get(this@LoomVpnService)
-                    val completedAt = routing.sampleFirstHops(profileID, profile) { reportWakeups.trySend(Unit) }
-                    if (!isActive || reporterSession != sessionID) return@launch
-                    if (completedAt != null) {
-                        checkFrom = completedAt
+                    val status = routeStatus.value
+                    val stable = runtimeResourcesReady && runtimePermissionCurrent && !status.busy &&
+                        status.confirmedReport?.let { it.complete && it.viewDigest == profile.viewDigest } == true
+                    val prioritize = if (power?.isInteractive != false || !stable) {
+                        traffic.reset()
+                        true
+                    } else woken || queued || traffic.prioritize(profile, status.networkGeneration, roundStarted) {
+                        try {
+                            SelectorClient(profile.selectorConfig).readRoutedTraffic()
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
+                        }
                     }
-                    runCatching { routing.refreshFromMeasurements(profileID, profile) }
-                        .onFailure { Log.w(TAG,"本机测量推荐未应用；下轮重读",it) }
+                    if (!activeSession() || activeManagedProfile !== profile) return@let
+                    val sampled = routing.sampleFirstHops(profileID, profile, prioritize) { reportWakeups.trySend(Unit) }
+                    if (!isActive || reporterSession != sessionID) return@launch
+                    checkFrom = sampled.completedAt ?: roundStarted
+                    if (!sampled.evaluated) {
+                        // Check expiry, an elapsed performance hold or a delta whose callback lost the selector race.
+                        runCatching { routing.refreshFromMeasurements(profileID, profile) }
+                            .onFailure { Log.w(TAG,"本机测量推荐未应用；下轮重读",it) }
+                    }
                 }
                 val remaining = (measurementCheckMillis - (SystemClock.elapsedRealtime() - checkFrom)).coerceAtLeast(1)
-                withTimeoutOrNull(remaining) { wakeups.receive() }
+                woken = withTimeoutOrNull(remaining) { wakeups.receive() } != null
             }
         }
     }

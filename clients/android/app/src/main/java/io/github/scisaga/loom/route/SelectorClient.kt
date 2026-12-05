@@ -6,6 +6,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.TimeoutCancellationException
 import io.github.scisaga.loom.enrollment.privateCall
+import io.github.scisaga.loom.vpn.RoutedTraffic
 import org.json.JSONObject
 import org.json.JSONArray
 import io.github.scisaga.loomcore.AndroidDeviceRequest
@@ -175,6 +176,11 @@ internal class SelectorClient(
     suspend fun readMultipath(): ByteArray = requestRaw("GET", "/loom/multipath", null)
 
     suspend fun readResourceDiagnostics(): ByteArray = requestRaw("GET", "/loom/resources", null)
+
+    suspend fun readRoutedTraffic(): RoutedTraffic {
+        val snapshot = JSONObject(requestRaw("GET", "/connections/", null).decodeToString())
+        return RoutedTraffic(snapshot.getLong("uploadTotal"), snapshot.getLong("downloadTotal"))
+    }
 
     /** §7.3.3：只读投影 libbox 的实际 selector 状态。 */
     suspend fun readCurrent(targets: List<AppliedSelector>): Map<String, String> = selectorStartupRead {

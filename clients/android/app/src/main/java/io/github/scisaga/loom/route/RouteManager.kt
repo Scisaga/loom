@@ -78,7 +78,21 @@ data class RouteStatus(
     internal val fixedExits: Map<String, String> = emptyMap(),
     internal val networkGeneration: String = "",
     internal val presentation: RoutePresentation? = null,
+    internal val confirmedReport: ConfirmedRouteReport? = null,
 )
+
+/** The report's confirmed selection, without UI strings, probe timestamps or CAS revisions. */
+@ConsistentCopyVisibility
+data class ConfirmedRouteReport internal constructor(
+    val viewDigest: String,
+    val policies: Map<String, String>,
+    val enabledInternetServices: Set<String>?,
+    val scopes: Map<String, Scope>,
+    val complete: Boolean,
+) {
+    @ConsistentCopyVisibility
+    data class Scope internal constructor(val policyID: String, val candidate: String, val targets: Map<String, String>)
+}
 
 class VisibleRouteStatus internal constructor(private val source: StateFlow<RouteStatus>) {
     val value: RouteStatus get() = present(source.value)
@@ -139,20 +153,51 @@ internal fun tcpObservationDetail(action: String, target: String, result: String
     return "$source · $target · $outcome · $metricMillis ms\n采样 $observedAt · 有效至 $validUntil"
 }
 
-internal fun AppliedRoute.matchesReadback(
+private fun AppliedSelector.matchesReadback(
     candidates: Map<String, String>,
     targets: Map<String, Map<String, String>>,
     policies: Map<String, String>,
     choices: Map<String, RouteChoices>,
-): Boolean = execution().all {
-    candidates[it.selector] == it.candidate && targets[it.selector] == it.targets &&
-        policies[it.selector] == it.policyID && choices[it.selector] == it.choices
-}
+): Boolean = candidates[selector] == candidate && targets[selector] == this.targets &&
+    policies[selector] == policyID && choices[selector] == this.choices
+
+internal fun AppliedRoute.matchesReadback(
+    candidates: Map<String, String>, targets: Map<String, Map<String, String>>,
+    policies: Map<String, String>, choices: Map<String, RouteChoices>,
+): Boolean = execution().all { it.matchesReadback(candidates, targets, policies, choices) }
 
 internal fun AppliedRoute.hasCompleteReadback(
     scopes: Set<String>, candidates: Map<String, String>, targets: Map<String, Map<String, String>>,
     policies: Map<String, String>, choices: Map<String, RouteChoices>,
 ): Boolean = execution().map { it.selector }.toSet() == scopes && matchesReadback(candidates, targets, policies, choices)
+
+internal fun AppliedRoute.confirmedReport(
+    viewDigest: String, scopes: Set<String>, candidates: Map<String, String>, targets: Map<String, Map<String, String>>,
+    policies: Map<String, String>, choices: Map<String, RouteChoices>,
+): ConfirmedRouteReport {
+    val execution = execution()
+    val confirmed = execution.filter { it.matchesReadback(candidates, targets, policies, choices) }.associate { selected ->
+        selected.selector to ConfirmedRouteReport.Scope(selected.policyID, selected.candidate, selected.targets)
+    }
+    return ConfirmedRouteReport(viewDigest, this.choices, enabledInternetServices, confirmed,
+        complete = confirmed.size == execution.size && confirmed.keys == scopes)
+}
+
+/** The input is the validated native resource cache, not a new source of health. */
+internal fun resourceObservationOutcomeChanged(previous: ByteArray, batch: ByteArray): Boolean {
+    fun samples(body: ByteArray): List<JSONObject> = if (body.isEmpty()) emptyList() else
+        JSONObject(body.decodeToString()).getJSONArray("observations").objects()
+    fun key(sample: JSONObject): List<String> = listOf("network_generation", "resource_id", "target", "spec_digest")
+        .map(sample::getString)
+    val known = samples(previous).associateBy(::key)
+    return samples(batch).any { sample ->
+        val prior = known[key(sample)]
+        prior == null || (sample.getLong("observed_at") > prior.getLong("observed_at") &&
+            sample.getString("result") != prior.getString("result"))
+    }
+}
+
+internal data class FirstHopRound(val completedAt: Long? = null, val evaluated: Boolean = false)
 
 internal fun AppliedRoute.confirmedReportSelectors(
     preferredPolicies: Map<String, String>, pendingScopes: Set<String>,
@@ -161,7 +206,7 @@ internal fun AppliedRoute.confirmedReportSelectors(
 ): List<AppliedSelector> = selectors.filter { selected ->
     selected.selector !in pendingScopes && !revisions[selected.selector].isNullOrBlank() &&
         selected.policyID == preferredPolicies[selected.selector] &&
-        copy(selectors = listOf(selected), blockedScopes = emptyList()).matchesReadback(candidates, targets, policies, choices)
+        selected.matchesReadback(candidates, targets, policies, choices)
 }
 
 internal fun AppliedRoute.blockedSelectedScopes(
@@ -316,7 +361,11 @@ class RouteManager private constructor(context: Context) {
         val client = SelectorClient(profile.selectorConfig)
         planSelectorScopes(runtime, client, plannedScopes)
         runtime.selectorClient = client
-        if (client.mayWrite("access")) runtime.mutableStatus.value = runtime.mutableStatus.value.copy(busy = true)
+        if (plannedScopes.isNotEmpty()) {
+            runtime.mutableStatus.value = runtime.mutableStatus.value.copy(
+                busy = runtime.mutableStatus.value.busy || client.mayWrite("access"), confirmedReport = null,
+            )
+        }
         return SelectorInput(profile, runtime.runningProfile, runtime.generation, state, profilePreference(profileId, state), client, hostCurrent)
     }
 
@@ -376,7 +425,9 @@ class RouteManager private constructor(context: Context) {
                             // publish kept busy while this owner could still
                             // write. Its release is the existing completion
                             // notification used by the startup observer.
-                            runtime.mutableStatus.value = runtime.mutableStatus.value.copy(busy = false)
+                            runtime.mutableStatus.value = runtime.mutableStatus.value.copy(
+                                busy = false, confirmedReport = confirmedReport(runtime),
+                            )
                         } else {
                             // A timed-out PUT may already have taken effect. The
                             // previous GET cannot confirm the current selection.
@@ -720,6 +771,7 @@ class RouteManager private constructor(context: Context) {
                     .onFailure { error ->
                         runtime.mutableStatus.value = runtime.mutableStatus.value.copy(
                             available = false, currentPaths = emptyList(), businessEvidence = emptyList(), running = false,
+                            confirmedReport = null,
                             presentation = runtime.mutableStatus.value.presentation?.copy(samples = null),
                             detail = "认证配置已保存；运行投影不可用：${error.message ?: error.javaClass.simpleName}",
                             observationDetail = "尚无本机 TCP 建连观测",
@@ -751,6 +803,7 @@ class RouteManager private constructor(context: Context) {
         protected.put(ProfileStorage.networkIdentity(profileId), identity.encodeToByteArray())
         saveObservations(profileId, runtime, "[]")
         runtime.mutableStatus.value = runtime.mutableStatus.value.copy(currentPaths = emptyList(), businessEvidence = emptyList(),
+            networkGeneration = runtime.generation, confirmedReport = null,
             presentation = runtime.mutableStatus.value.presentation?.copy(samples = null))
         true
     }
@@ -962,7 +1015,7 @@ class RouteManager private constructor(context: Context) {
         }
     }
 
-    internal suspend fun refreshLinkObservations(profileId: String, profile: ManagedProfile) {
+    internal suspend fun refreshLinkObservations(profileId: String, profile: ManagedProfile): Boolean {
         val identity = ManagedProfileStore.get(applicationContext, profileId)
         val requestContext=currentCoroutineContext()
         val input=operation.withLock {
@@ -972,7 +1025,7 @@ class RouteManager private constructor(context: Context) {
             if(running.recordID!=profile.recordID)return@withLock null
             val body=currentRouteState(identity,profile.viewDigest) ?: return@withLock null
             Triple(owner,owner.generation,owner.measurementSnapshot) to (running to body)
-        } ?: return
+        } ?: return false
         val (ownership,requestData)=input
         val (owner,generation,base)=ownership
         val (running,body)=requestData
@@ -983,25 +1036,29 @@ class RouteManager private constructor(context: Context) {
             throw error
         } catch (error: Exception) {
             Log.w("Loom", "中继观测读取不可用；保留原样本截止时间")
-            return
+            return false
         }
         val received=JSONObject(response.decodeToString())
         val receivedSamples=received.getJSONArray("observations").toString().encodeToByteArray()
         val hidden=JSONObject(Loomcore.hiddenAndroidInternetPolicies(body,receivedSamples,System.currentTimeMillis()).decodeToString())
             .let { value -> value.keys().asSequence().associateWith(value::getLong) }
-        operation.withLock {
+        return operation.withLock {
             requestContext.ensureActive()
             val runtime = runtime(profileId)
             if (runtime !== owner || runtime.generation!=generation || runtime.measurementSnapshot !== base ||
-                runtime.runningProfile !== running || runtime.runningProfile?.recordID != profile.recordID || identity.acceptedViewDigest() != profile.viewDigest) return@withLock
+                runtime.runningProfile !== running || runtime.runningProfile?.recordID != profile.recordID || identity.acceptedViewDigest() != profile.viewDigest) return@withLock false
             val value = received
             check(value.getString("view_digest") == profile.viewDigest && value.getString("device_id") == profile.nodeID)
+            val changed = runtime.linkObservationViewDigest != profile.viewDigest ||
+                runtime.linkObservations?.contentEquals(receivedSamples) != true
+            val hiddenChanged = runtime.hiddenPolicyViewDigest != profile.viewDigest || runtime.hiddenPolicies != hidden
             runtime.linkObservationViewDigest = profile.viewDigest
             runtime.measurementSnapshot = response
-            runtime.linkObservations = value.getJSONArray("observations").toString().encodeToByteArray()
+            if (changed) runtime.linkObservations = receivedSamples
             runtime.hiddenPolicies=hidden
             runtime.hiddenPolicyViewDigest=profile.viewDigest
-            runtime.application?.let { publish(profileId,runtime,it,running=true) }
+            if (changed || hiddenChanged) runtime.application?.let { publish(profileId,runtime,it,running=true) }
+            changed
         }
     }
 
@@ -1009,11 +1066,14 @@ class RouteManager private constructor(context: Context) {
         runtime.runningProfile?.recordID == profile.recordID ||
             runtime.runningProfile == null && runtime.availableProfile?.recordID == profile.recordID
 
-    internal suspend fun sampleFirstHops(profileId: String, profile: ManagedProfile, onCompleted: () -> Unit): Long? {
+    internal suspend fun sampleFirstHops(
+        profileId: String, profile: ManagedProfile, prioritize: Boolean, onHealthChange: () -> Unit,
+    ): FirstHopRound {
         val identity = ManagedProfileStore.get(applicationContext, profileId)
         val ownerContext = currentCoroutineContext()
         val owner = ownerContext[Job]
         var completedAtElapsed: Long? = null
+        var evaluated = false
         lateinit var request: AndroidDeviceRequest
         val input = operation.withLock {
             val runtime = runtime(profileId)
@@ -1021,6 +1081,7 @@ class RouteManager private constructor(context: Context) {
             val state = currentRouteState(identity, profile.viewDigest) ?: return@withLock null
             val generation = runtime.generation
             val selections = JSONArray(runtime.application?.selectors.orEmpty().filter {
+                prioritize &&
                 it.candidate != "reject" && runtime.actual[it.selector] == it.candidate
             }.sortedBy { it.selector }.map {
                 JSONObject().put("scope", it.selector).put("candidate_id", it.candidate).put("targets",JSONObject(it.targets))
@@ -1036,20 +1097,23 @@ class RouteManager private constructor(context: Context) {
                     if (BuildConfig.DEBUG) emitEchoDiagnostic(line) { Log.d("Loom", it) }
                 }
                 override fun completed(body: ByteArray) = runBlocking(ownerContext) {
-                    operation.withLock {
+                    val healthChanged = operation.withLock {
                         check(owner?.isActive != false && catalog.contains(profileId) && runtime.firstHopRequest === request &&
                             measurementProfileCurrent(runtime, profile) && runtime.generation == generation &&
                             currentRouteState(identity, profile.viewDigest)?.let { profilePreference(profileId, it).contentEquals(preference) } == true) { "首跳测量输入已替换" }
+                        val original = runtime.resourceObservations ?: previous
                         runtime.resourceObservations = Loomcore.mergeAndroidResourceObservations(
-                            runtime.resourceObservations ?: previous, body, profile.resourceCacheIdentity, generation)
+                            original, body, profile.resourceCacheIdentity, generation)
                         completedAtElapsed = SystemClock.elapsedRealtime()
+                        resourceObservationOutcomeChanged(original, body)
                     }
-                    // Reporting consumes this already accepted batch without
-                    // waiting for selector I/O or another measurement task.
-                    onCompleted()
+                    // New health results can be reported before selector I/O.
+                    // Routine refreshes keep their original times in the next heartbeat.
+                    if (healthChanged) onHealthChange()
                     if (BuildConfig.DEBUG) emitMeasurementCompletionDiagnostics(body,
                         emit = { Log.i("Loom", it) }, failed = { Log.w("Loom", "measurement-completed diagnostic unavailable") })
-                    refreshFromMeasurements(profileId, profile)
+                    // During a quiet round, coalesce unchanged health samples into one evaluation.
+                    evaluated = (healthChanged || prioritize) && refreshFromMeasurements(profileId, profile)
                 }
                 override fun calibrated(body: ByteArray) = runBlocking(ownerContext) {
                     val changed=operation.withLock {
@@ -1062,13 +1126,13 @@ class RouteManager private constructor(context: Context) {
                         runtime.selectionMemory=result.getJSONObject("memory").toString().encodeToByteArray()
                         result.getBoolean("needs_routing")
                     }
-                    if(changed) refreshFromMeasurements(profileId,profile)
+                    if (changed) evaluated = refreshFromMeasurements(profileId, profile)
                 }
             })
             runtime.firstHopRequest?.cancel()
             runtime.firstHopRequest = request
             Triple(previous, generation, preference)
-        } ?: return null
+        } ?: return FirstHopRound()
         try {
             val sampled = privateCall(request::run, request::cancel)
             operation.withLock {
@@ -1095,7 +1159,7 @@ class RouteManager private constructor(context: Context) {
                 }
             }
         }
-        return operation.withLock { completedAtElapsed }
+        return operation.withLock { FirstHopRound(completedAtElapsed, evaluated) }
     }
 
     internal suspend fun reportData(profileId: String, state: ByteArray, acceptedView: String, appliedView: String,
@@ -1161,6 +1225,7 @@ class RouteManager private constructor(context: Context) {
         previousRoute?.let { publish(profileId,runtime,it,running=false) }
         saveObservations(profileId, runtime, "[]")
         runtime.mutableStatus.value = runtime.mutableStatus.value.copy(running = false, busy = false, currentPaths = emptyList(),
+            confirmedReport = null,
             observationDetail = "尚无本机 TCP 建连观测")
     }
 
@@ -1178,7 +1243,7 @@ class RouteManager private constructor(context: Context) {
         protected.remove(ProfileStorage.networkIdentity(profileId))
     }
 
-    internal suspend fun refreshFromMeasurements(profileId: String, profile: ManagedProfile, onlyScopes: Set<String>? = null) {
+    internal suspend fun refreshFromMeasurements(profileId: String, profile: ManagedProfile, onlyScopes: Set<String>? = null): Boolean {
         val runtime = runtime(profileId)
         val input = operation.withLock {
             if (runtime.runningProfile !== profile || runtime.application == null ||
@@ -1186,13 +1251,15 @@ class RouteManager private constructor(context: Context) {
                 !catalog.contains(profileId)
             ) return@withLock null
             selectorInputIfCurrent(profileId, runtime, profile, plannedScopes = onlyScopes ?: profile.selectorScopes)
-        } ?: return
-        try {
+        } ?: return false
+        return try {
             selectorIO(profileId, runtime, input) {
                 rereadSelector(profileId, runtime, input) { applySelector(profileId, runtime, it, onlyScopes) }
             }
+            true
         } catch (error: SelectionSuperseded) {
             // Cancellation/supersession cannot publish or close another choice.
+            false
         }
     }
 
@@ -1288,7 +1355,7 @@ class RouteManager private constructor(context: Context) {
                     val route = !result.getBoolean("binding_current") || result.getBoolean("needs_routing") && !checkNotNull(runtime.application).nativeFixedExit
                     if (route) {
                         planSelectorScopes(runtime, input.client, listOf("access"))
-                        runtime.mutableStatus.value = runtime.mutableStatus.value.copy(busy = true)
+                        runtime.mutableStatus.value = runtime.mutableStatus.value.copy(busy = true, confirmedReport = null)
                     }
                     route
                 } } catch(error: Exception) {
@@ -1418,6 +1485,14 @@ class RouteManager private constructor(context: Context) {
         protected.put(ProfileStorage.networkGeneration(profileId), runtime.generation.encodeToByteArray())
     }
 
+    private fun confirmedReport(runtime: ProfileRuntime): ConfirmedRouteReport? {
+        if (runtime.selectorClient != null) return null
+        val profile = runtime.runningProfile ?: return null
+        val route = runtime.application ?: return null
+        return route.confirmedReport(profile.viewDigest, profile.selectorScopes.toSet(),
+            runtime.actual, runtime.actualTargets, runtime.actualPolicies, runtime.actualChoices)
+    }
+
     private fun publish(
         profileId: String,
         runtime: ProfileRuntime,
@@ -1456,6 +1531,7 @@ class RouteManager private constructor(context: Context) {
             currentPaths = currentPaths,
             running = running,
             networkGeneration = runtime.generation,
+            confirmedReport = if (running) confirmedReport(runtime) else null,
             presentation = RoutePresentation(profile?.routeCatalog, (if (running) runtime.runningProfile else runtime.availableProfile)?.routeCatalog,
                 route.choices, route.enabledInternetServices, hidden,
                 route.selectors.filter { runtime.actual[it.selector] == it.candidate }.associate { it.selector to it.candidate },
