@@ -124,7 +124,7 @@ func (a *Authority) rangeAccept(ctx context.Context, request internetRangeAccept
 		}
 		if len(request.Submission.Value.Edits.Ownership) != 0 {
 			if inherited == "" && a.internetRanges.ownership == nil {
-				initial, err := a.initialScopeOwnershipLocked()
+				initial, err := a.unregisteredScopeNamesLocked()
 				if err != nil {
 					return err
 				}

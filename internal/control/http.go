@@ -158,8 +158,8 @@ func (server *Server) Serve(ctx context.Context) (retErr error) {
 				}
 				cancelLAN()
 				scopeCheck, cancelScopes := context.WithTimeout(ctx, 4*time.Second)
-				if err := server.Runtime.reconcileEndedNodeScopes(scopeCheck, server.now()); err != nil && ctx.Err() == nil {
-					log.Print("control: ended node name remains reserved pending majority confirmation")
+				if err := server.Runtime.reconcileNodeScopes(scopeCheck, server.now()); err != nil && ctx.Err() == nil {
+					log.Print("control: node name registration or release pending; will retry")
 				}
 				cancelScopes()
 			}

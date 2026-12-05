@@ -2,12 +2,16 @@ package control
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -106,12 +110,11 @@ func TestScopeOwnershipUsesExistingCertifiedHistory(t *testing.T) {
 	runtime := &Runtime{Authority: a, Config: configs[0]}
 	now := time.Now()
 	member := a.Snapshot().Config.Members[0]
-	initialize := scopeNameOperation{Schema: 3, Operation: "scope_ownership.initialize", RequestID: "demo-init"}
-	initial, err := runtime.changeNodeName(t.Context(), initialize, now)
-	if err != nil || a.Snapshot().NodeDNSName(member.NodeID) != member.NodeID+".loom" {
+	if err := runtime.reconcileNodeScopes(t.Context(), now); err != nil || a.Snapshot().NodeDNSName(member.NodeID) != member.NodeID+".loom" {
 		t.Fatalf("control-only name was not initialized: %v", err)
 	}
-	if _, err := runtime.changeNodeName(t.Context(), initialize, now); err != nil {
+	initial := a.internetRanges.proof[0]
+	if err := runtime.reconcileNodeScopes(t.Context(), now); err != nil || len(a.internetRanges.proof) != 1 {
 		t.Fatalf("could not retry activation: %v", err)
 	}
 	old := a.Snapshot().NodeDNSName(member.NodeID)
@@ -179,4 +182,55 @@ func TestScopeOwnershipUsesExistingCertifiedHistory(t *testing.T) {
 			t.Fatalf("accepted reserved or invalid node label %q", label)
 		}
 	}
+}
+
+func TestControlAutomaticallyRegistersAnExistingNode(t *testing.T) {
+	server, invite, _, claim, _, _ := enrollmentAuthorityFixture(t)
+	if response := enrollmentHTTP(t, server, "/enrollment/claim", claim, enrollmentTunnel(invite)); response.Code != http.StatusOK {
+		t.Fatalf("could not enroll the fixture before name registration: %d", response.Code)
+	}
+	record := DNSRecord{ID: "demo-legacy-dns", Name: "demo-access.loom", Addresses: []string{"192.0.2.41"}}
+	submitAuthority(t, server.Runtime, Operation{Schema: 3, RequestID: "demo-create-legacy-dns",
+		Operation: "dns_record.put", TargetKind: "dns_record", TargetID: record.ID, Dependencies: []string{}, Payload: record})
+	a := server.Runtime.Authority
+	server.AdminSocket = filepath.Join(a.root, "admin.sock")
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	name := availableNodeName(invite.DeviceID, invite.Name, map[string]bool{record.Name: true})
+	for deadline := time.Now().Add(5 * time.Second); a.Snapshot().NodeDNSName(invite.DeviceID) != name; {
+		if time.Now().After(deadline) {
+			t.Fatal("starting control did not register the existing device")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", server.AdminSocket)
+	}}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	response, err := client.Get("http://localhost/api/control/ui/snapshot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var snapshot WebSnapshot
+	if err := json.NewDecoder(response.Body).Decode(&snapshot); response.StatusCode != http.StatusOK || err != nil {
+		t.Fatalf("name readback failed: %d %v", response.StatusCode, err)
+	}
+	if name == record.Name || !slices.ContainsFunc(snapshot.DNSRecords, func(value DNSRecord) bool { return value.Name == record.Name }) {
+		t.Fatal("automatic registration took a name held by an existing DNS record")
+	}
+	for _, device := range snapshot.Devices {
+		if device.ID == invite.DeviceID && device.DomainName == name {
+			return
+		}
+	}
+	t.Fatal("the registered name was missing from the normal management readback")
 }

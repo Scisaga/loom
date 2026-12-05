@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -19,35 +21,35 @@ type scopeNameOperation struct {
 }
 
 func (request scopeNameOperation) Validate() error {
-	if request.Schema != 3 || ValidateID(request.RequestID) != nil {
+	if request.Schema != 3 || request.Operation != "node_name.put" || ValidateID(request.RequestID) != nil || ValidateID(request.NodeID) != nil {
 		return errors.New("invalid scope name request")
 	}
-	switch request.Operation {
-	case "scope_ownership.initialize":
-		if request.NodeID == "" && request.Name == "" {
-			return nil
-		}
-	case "node_name.put":
-		if _, err := NodeDNSName(request.Name); ValidateID(request.NodeID) == nil && err == nil {
-			return nil
-		}
-	}
-	return errors.New("invalid scope name operation")
+	_, err := NodeDNSName(request.Name)
+	return err
 }
 
-func (a *Authority) initialScopeOwnershipLocked() ([]ScopeOwnershipEdit, error) {
+func (a *Authority) unregisteredScopeNamesLocked() ([]ScopeOwnershipEdit, error) {
 	p := a.projection
+	confirmed := a.internetRanges.ownership
+	type candidate struct{ label, invite string }
+	nodes := map[scopeOwner]candidate{}
 	owners := scopeOwnership{}
 	recordNode := func(id, label, invite string) error {
 		key := scopeOwner{"node", id}
-		name, err := NodeDNSName(label)
-		if err != nil {
-			return fmt.Errorf("node %q: %w", id, err)
+		if _, registered := confirmed[key]; registered {
+			return nil
 		}
-		if prior, found := owners[key]; found && (!slices.Equal(prior.keys, []string{name}) || prior.invite != invite) {
+		if _, ended := a.endedNodeScopeLocked(key, scopeClaim{}); ended {
+			return nil
+		}
+		if name, err := NodeDNSName(label); err == nil {
+			label = strings.TrimSuffix(name, ".loom")
+		}
+		value := candidate{label, invite}
+		if prior, found := nodes[key]; found && prior != value {
 			return fmt.Errorf("node %q has conflicting initial names", id)
 		}
-		owners[key] = scopeClaim{[]string{name}, invite}
+		nodes[key] = value
 		return nil
 	}
 	for _, member := range p.Config.Members {
@@ -63,6 +65,9 @@ func (a *Authority) initialScopeOwnershipLocked() ([]ScopeOwnershipEdit, error) 
 		}
 	}
 	for _, invite := range p.Invites {
+		if _, registered := confirmed[scopeOwner{"node", invite.DeviceID}]; registered {
+			continue
+		}
 		status, err := a.enrollmentStateLocked(invite.ID)
 		if err != nil {
 			return nil, err
@@ -74,7 +79,7 @@ func (a *Authority) initialScopeOwnershipLocked() ([]ScopeOwnershipEdit, error) 
 		}
 	}
 	for _, member := range p.Config.Members {
-		if _, found := owners[scopeOwner{"node", member.NodeID}]; !found {
+		if _, found := nodes[scopeOwner{"node", member.NodeID}]; !found {
 			if err := recordNode(member.NodeID, member.NodeID, ""); err != nil {
 				return nil, err
 			}
@@ -82,15 +87,36 @@ func (a *Authority) initialScopeOwnershipLocked() ([]ScopeOwnershipEdit, error) 
 	}
 	for _, state := range p.Targets {
 		if state.TargetKind == "device" && state.DeviceForReview != nil {
-			if _, found := owners[scopeOwner{"node", state.TargetID}]; !found {
+			if _, found := nodes[scopeOwner{"node", state.TargetID}]; !found {
 				if err := recordNode(state.TargetID, state.DeviceForReview.Name, ""); err != nil {
 					return nil, err
 				}
 			}
 		}
 	}
-	for _, record := range p.NetworkIntent.DNSRecords {
-		owners[scopeOwner{"dns_record", record.ID}] = scopeClaim{keys: []string{record.Name}}
+	used := confirmed.occupiedNames()
+	if confirmed == nil {
+		for _, record := range p.NetworkIntent.DNSRecords {
+			owners[scopeOwner{"dns_record", record.ID}] = scopeClaim{keys: []string{record.Name}}
+			used[record.Name] = true
+		}
+	}
+	ordered := slices.SortedFunc(maps.Keys(nodes), compareScopeOwners)
+	for _, owner := range ordered {
+		value := nodes[owner]
+		if name, err := NodeDNSName(value.label); err == nil && !used[name] {
+			used[name] = true
+			owners[owner] = scopeClaim{keys: []string{name}, invite: value.invite}
+		}
+	}
+	for _, owner := range ordered {
+		if _, registered := owners[owner]; registered {
+			continue
+		}
+		value := nodes[owner]
+		name := availableNodeName(owner.id, value.label, used)
+		used[name] = true
+		owners[owner] = scopeClaim{keys: []string{name}, invite: value.invite}
 	}
 	result := make([]ScopeOwnershipEdit, 0, len(owners))
 	for owner, claim := range owners {
@@ -100,6 +126,29 @@ func (a *Authority) initialScopeOwnershipLocked() ([]ScopeOwnershipEdit, error) 
 		return compareScopeOwners(left.owner(), right.owner())
 	})
 	return result, nil
+}
+
+func (runtime *Runtime) reconcileNodeScopes(ctx context.Context, now time.Time) error {
+	if err := runtime.reconcileEndedNodeScopes(ctx, now); err != nil {
+		return err
+	}
+	a := runtime.Authority
+	a.mu.RLock()
+	edits, err := a.unregisteredScopeNamesLocked()
+	sequence := a.internetRanges.frontier.Sequence
+	a.mu.RUnlock()
+	if err != nil || len(edits) == 0 {
+		return err
+	}
+	request, err := digestContractValue("loom-unregistered-scope-names-v3\x00", struct {
+		Sequence U64                  `json:"sequence"`
+		Edits    []ScopeOwnershipEdit `json:"edits"`
+	}{sequence, edits})
+	if err != nil {
+		return err
+	}
+	_, err = runtime.changeScopeOwnership(ctx, request, edits, now)
+	return err
 }
 
 func (runtime *Runtime) changeScopeOwnership(ctx context.Context, requestID string, edits []ScopeOwnershipEdit, now time.Time) (InternetRangeCertificate, error) {
@@ -130,16 +179,13 @@ func (runtime *Runtime) prepareNameOwnership(ctx context.Context, operation Oper
 	business := effectiveOperation(operation)
 	switch value := business.Payload.(type) {
 	case Invite:
-		name, err := NodeDNSName(value.Name)
-		if err != nil {
-			return err
-		}
 		owner = scopeOwner{"node", value.DeviceID}
 		if prior := projection.scopeOwnership[owner].invite; prior != "" && prior != value.ID {
 			return errors.New("another invitation already holds the name for this node")
 		}
-		if current := projection.NodeDNSName(value.DeviceID); current != "" && current != name {
-			return errors.New("invitation must use the name already reserved for this node")
+		name := projection.NodeDNSName(value.DeviceID)
+		if name == "" {
+			name = availableNodeName(value.DeviceID, value.Name, projection.scopeOwnership.occupiedNames())
 		}
 		keys, inviteID = []string{name}, value.ID
 	case DNSRecord:
@@ -242,9 +288,9 @@ func (runtime *Runtime) reconcileEndedNodeScopes(ctx context.Context, now time.T
 
 func (runtime *Runtime) changeNodeName(ctx context.Context, request scopeNameOperation, now time.Time) (InternetRangeCertificate, error) {
 	a := runtime.Authority
-	name, nameErr := NodeDNSName(request.Name)
-	if request.Operation == "node_name.put" && nameErr != nil {
-		return InternetRangeCertificate{}, nameErr
+	name, err := NodeDNSName(request.Name)
+	if err != nil {
+		return InternetRangeCertificate{}, err
 	}
 	if prior, ok := a.rangeCertificateForRequest(request.RequestID); ok {
 		digest, err := prior.Proposal.Digest()
@@ -256,30 +302,12 @@ func (runtime *Runtime) changeNodeName(ctx context.Context, request scopeNameOpe
 			return InternetRangeCertificate{}, err
 		}
 		edits := original.Value.Edits.Ownership
-		if request.Operation == "node_name.put" && (len(edits) != 1 || edits[0].Kind != "node" ||
-			edits[0].ID != request.NodeID || !slices.Equal(edits[0].After, []string{name})) {
-			return InternetRangeCertificate{}, errors.New("request identity already names another ownership change")
-		}
-		if request.Operation == "scope_ownership.initialize" && prior.Proposal.Position.Sequence != a.firstScopeOwnershipPosition() {
+		if len(edits) != 1 || edits[0].Kind != "node" || edits[0].ID != request.NodeID || !slices.Equal(edits[0].After, []string{name}) {
 			return InternetRangeCertificate{}, errors.New("request identity already names another ownership change")
 		}
 		return prior, nil
 	}
-	a.mu.RLock()
-	if request.Operation == "scope_ownership.initialize" {
-		if a.internetRanges.ownership != nil {
-			a.mu.RUnlock()
-			return InternetRangeCertificate{}, errors.New("scope ownership has already been initialized")
-		}
-		edits, err := a.initialScopeOwnershipLocked()
-		a.mu.RUnlock()
-		if err != nil {
-			return InternetRangeCertificate{}, err
-		}
-		return runtime.changeScopeOwnership(ctx, request.RequestID, edits, now)
-	}
-	projection := a.projection
-	a.mu.RUnlock()
+	projection := a.Snapshot()
 	_, active := identityFor(projection, request.NodeID)
 	for _, member := range projection.Config.Members {
 		active = active || member.NodeID == request.NodeID
@@ -294,22 +322,11 @@ func (runtime *Runtime) changeNodeName(ctx context.Context, request scopeNameOpe
 	}}, now)
 }
 
-func (a *Authority) firstScopeOwnershipPosition() U64 {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	for _, certificate := range a.internetRanges.proof {
-		if len(certificate.Proposal.Services) == 0 {
-			return certificate.Proposal.Position.Sequence
-		}
-	}
-	return 0
-}
-
 func (server *Server) handleScopeNameOperation(w http.ResponseWriter, r *http.Request, body []byte) bool {
 	var header struct {
 		Operation string `json:"operation"`
 	}
-	if json.Unmarshal(body, &header) != nil || header.Operation != "scope_ownership.initialize" && header.Operation != "node_name.put" {
+	if json.Unmarshal(body, &header) != nil || header.Operation != "node_name.put" {
 		return false
 	}
 	var request scopeNameOperation

@@ -1,6 +1,7 @@
 package control
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -107,6 +108,31 @@ type scopeClaim struct {
 }
 
 type scopeOwnership map[scopeOwner]scopeClaim
+
+func (ownership scopeOwnership) occupiedNames() map[string]bool {
+	used := map[string]bool{}
+	for owner, claim := range ownership {
+		if owner.kind != "node_service" && len(claim.keys) == 1 {
+			used[claim.keys[0]] = true
+		}
+	}
+	return used
+}
+
+func availableNodeName(id, label string, used map[string]bool) string {
+	for _, preferred := range []string{label, id} {
+		if name, err := NodeDNSName(preferred); err == nil && !used[name] {
+			return name
+		}
+	}
+	digest := sha256.Sum256([]byte(id))
+	base := fmt.Sprintf("node-%x", digest[:12])
+	name := base + ".loom"
+	for suffix := 1; used[name]; suffix++ {
+		name = base + "-" + strconv.Itoa(suffix) + ".loom"
+	}
+	return name
+}
 
 func applyScopeOwnership(current scopeOwnership, edits []ScopeOwnershipEdit) (scopeOwnership, error) {
 	next := maps.Clone(current)

@@ -547,12 +547,16 @@ func (a *Authority) validateScopedOrdinaryWrite(operation Operation) error {
 	if a.internetRanges.ownership != nil {
 		switch value := business.Payload.(type) {
 		case Invite:
-			if name, err := NodeDNSName(value.Name); err != nil || a.projection.NodeDNSName(value.DeviceID) != name ||
-				a.internetRanges.ownership[scopeOwner{"node", value.DeviceID}].invite != value.ID {
+			claim := a.internetRanges.ownership[scopeOwner{"node", value.DeviceID}]
+			if len(claim.keys) != 1 || claim.invite != value.ID {
 				return errors.New("invitation requires the confirmed node name")
 			}
 		case DevicePut:
-			if name, err := NodeDNSName(value.Name); err != nil || a.projection.NodeDNSName(value.ID) != name {
+			current, authorized := authorizationFor(a.projection, value.ID)
+			state, _ := a.projection.CurrentTarget("device", value.ID)
+			preserved := authorized && current.Name == value.Name || state.DeviceForReview != nil && state.DeviceForReview.Name == value.Name
+			name, err := NodeDNSName(value.Name)
+			if !preserved && (err != nil || a.projection.NodeDNSName(value.ID) != name) {
 				return errors.New("edit the confirmed node name through the rename operation")
 			}
 		case DNSRecord:

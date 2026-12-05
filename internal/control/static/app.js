@@ -1405,9 +1405,7 @@ function dnsPage(){
  const nameCount=new Set(['control.loom',...all.map(v=>v.name)]).size,answers=all.reduce((total,v)=>total+v.addresses.length,0)+new Set(entries.map(v=>v.host)).size,unknown=selected&&!all.some(v=>v.id===selected);
  const names=list(projection.devices).filter(device=>device.authorized&&device.domain_name);
  const nodeNames=names.map(device=>`<li><a href="/devices/${encodeURIComponent(device.id)}?section=identity" data-nav>${esc(device.domain_name)}</a></li>`).join('');
- const naming=canOperate('scope_ownership.initialize')?
-  '<form data-scope-initialize class="intent-actions"><button type="submit">Confirm existing node names</button><span role="status"></span></form>':
-  nodeNames?`<section><h2>Node names</h2><ul>${nodeNames}</ul></section>`:'';
+ const naming=nodeNames?`<section><h2>Node names</h2><ul>${nodeNames}</ul></section>`:'';
  app.innerHTML=heading('Private DNS','Manage private names and their addresses. Service access is granted separately.',canOperate('dns_record.put')?'<a class="button primary" href="/services?tab=dns&new=1" data-nav>＋ Add record</a>':'')+intentTabs('dns')+`${unknown?'<p class="note">This DNS record is unavailable. No other record has been opened.</p>':''}<section class="card dns-records"><div class="panel-heading"><h2>${headingIcon('dns')}Private names</h2><span class="tiny dim">${nameCount} names · ${answers} answers</span></div><form class="dns-filters" data-page-filter><input type="hidden" name="tab" value="dns"><label><input aria-label="Search a private name or address" type="search" name="q" value="${esc(params.get('q')||'')}" placeholder="Search a private name or address"></label><button type="submit">Search</button><span class="tiny dim">1 system · ${all.length} custom records</span></form>${table(['NAME','ADDRESSES','SOURCE','ACTION'],systemRow+rows+(creating?`<tr class="dns-expanded" data-key="dns-editor:new"><td colspan="4">${editor({id:'',name:'',addresses:[]})}</td></tr>`:''))}</section>`;
  app.insertAdjacentHTML('beforeend',naming);
 }
@@ -1589,15 +1587,13 @@ document.addEventListener('submit',async event=>{
 
  if(event.target.matches('[data-events-filter]')){event.preventDefault();eventHistory.submit(event.target);return}
  if(event.target.matches('[data-page-filter]')){event.preventDefault();const query=new URLSearchParams(new FormData(event.target));for(const [key,value]of [...query])if(!value)query.delete(key);history.pushState({},'',`${location.pathname}${query.size?'?'+query:''}`);render();return}
- if(event.target.matches('[data-node-name-form],[data-scope-initialize]')){
+ if(event.target.matches('[data-node-name-form]')){
   event.preventDefault();
   const form=event.target,status=form.querySelector('[role=status]'),button=form.querySelector('button');
   if(button.disabled)return;
   button.disabled=true;
   try{
-   const request=form.matches('[data-node-name-form]')?
-    {operation:'node_name.put',node_id:form.dataset.nodeId,name:form.elements.name.value}:
-    {operation:'scope_ownership.initialize'};
+   const request={operation:'node_name.put',node_id:form.dataset.nodeId,name:form.elements.name.value};
    const draft=canonical(request);
    if(form.scopeDraft!==draft){form.scopeDraft=draft;form.scopeRequest=crypto.randomUUID()}
    await api('/api/control/operations',{method:'POST',body:canonical({...request,schema:3,request_id:form.scopeRequest})});
