@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"loom/internal/clientmodel"
 	"loom/internal/control"
 	"sort"
 	"strings"
@@ -12,7 +13,9 @@ import (
 // ServiceConnectionIDs selects the pinned Service within its actual source
 // scope. Shared access chains alone cannot identify an older connection's Service.
 func ServiceConnectionIDs(body []byte, serviceID, scope string) ([]string, error) {
-	if control.ValidateID(serviceID) != nil || scope != "access" && scope != "local_network:"+serviceID || len(body) == 0 || len(body) > 8<<20 {
+	_, scopedID, _ := strings.Cut(scope, ":")
+	if control.ValidateID(serviceID) != nil || !clientmodel.ValidSelectorScope(scope) ||
+		scope != control.AccessSelectorScope && scopedID != serviceID || len(body) == 0 || len(body) > 8<<20 {
 		return nil, errors.New("invalid Service connection request")
 	}
 	var snapshot struct {

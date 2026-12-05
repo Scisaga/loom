@@ -50,14 +50,14 @@ import java.io.IOException
 data class ServicePolicyOption(val id: String, val name: String)
 data class ServicePolicyStatus(
     val serviceID: String, val name: String, val policyID: String, val options: List<ServicePolicyOption>,
-    val scopedInternet: Boolean = false, val enabled: Boolean = true,
+    val scopedInternet: Boolean = false, val enabled: Boolean = true, val nodeService: Boolean = false,
 )
 
 private fun JSONObject.policyForScope(scope: String): String {
     val choices = optJSONObject("service_policy_ids")
     val service = scope.substringAfter(':', "")
     if (choices != null) return when {
-        scope.startsWith("local_network:") -> choices.optString(service)
+        scope.startsWith("local_network:") || scope.startsWith("node:") -> choices.optString(service)
         scope.startsWith("internet:") && service in optJSONArray("enabled_internet_service_ids")?.strings().orEmpty() -> choices.optString(service)
         else -> ""
     }
@@ -168,7 +168,7 @@ internal fun AppliedRoute.blockedSelectedScopes(
     internetPolicyID: String, lanPolicyIDs: Map<String, String>, actual: Map<String, String>,
 ): Set<String> = blockedScopes.filterTo(linkedSetOf()) { scope ->
     actual[scope] == "reject" && if (scope == "access") internetPolicyID.isNotEmpty()
-        else scope.startsWith("local_network:") && !lanPolicyIDs[scope.removePrefix("local_network:")].isNullOrEmpty()
+        else (scope.startsWith("local_network:") || scope.startsWith("node:")) && !lanPolicyIDs[scope.substringAfter(':')].isNullOrEmpty()
 }
 
 internal fun <T> confirmScopeMemory(
@@ -250,7 +250,7 @@ internal fun serviceBusinessProbeInputs(
     return application?.selectors.orEmpty().sortedBy { it.selector }.flatMap { selected ->
         val group = groups.values.singleOrNull {
             application?.choices?.get(it.serviceID) == selected.policyID &&
-                (selected.selector == "access" || selected.selector == "local_network:${it.serviceID}" ||
+                (selected.selector == "access" || selected.selector == "local_network:${it.serviceID}" || selected.selector == "node:${it.serviceID}" ||
                     selected.selector == "internet:${it.serviceID}")
         } ?: return@flatMap emptyList()
         group.targets.map { target -> BusinessProbeInput(selected, networkGeneration, target) }
@@ -824,7 +824,7 @@ class RouteManager private constructor(context: Context) {
                 if (!catalog.contains(profileId) || runtime.mutableStatus.value.busy) return@withLock null
                 val profile = runtime.runningProfile ?: return@withLock null
                 val selected = runtime.application?.selectors?.singleOrNull {
-                    it.selector == "local_network:$serviceID" || it.selector == "internet:$serviceID" ||
+                    it.selector == "local_network:$serviceID" || it.selector == "node:$serviceID" || it.selector == "internet:$serviceID" ||
                         it.selector == "access" && runtime.application?.choices?.containsKey(serviceID) == true
                 } ?: return@withLock null
                 selectorInput(profileId, runtime, profile, plannedScopes = emptyList()) to selected
@@ -864,15 +864,16 @@ class RouteManager private constructor(context: Context) {
                 val internetScope = "internet:$serviceID"
                 val changedScope = when {
                     service.getString("kind") == "local_network" -> "local_network:$serviceID"
+                    service.getString("kind") == "node" -> "node:$serviceID"
                     internetScope in activeScopes -> internetScope
                     else -> "access"
                 }
-                val disable = policyID.isEmpty() && changedScope == internetScope
+                val disable = policyID.isEmpty() && (changedScope == internetScope || changedScope.startsWith("node:"))
                 if (!disable && JSONArray(profile.policyCatalog).objects().none { it.getString("id") == policyID && it.getString("service_id") == serviceID }) return@withLock null
                 runtime.firstHopRequest?.cancel()
                 try {
                     ManagedProfileStore.get(applicationContext, profileId).updateState { state ->
-                        if (disable) Loomcore.disableAndroidInternetService(state, serviceID) else Loomcore.chooseAndroidPolicy(state, policyID)
+                        if (disable) Loomcore.disableAndroidService(state, serviceID) else Loomcore.chooseAndroidPolicy(state, policyID)
                     }
                 } catch (error: CancellationException) {
                     throw error
@@ -924,11 +925,17 @@ class RouteManager private constructor(context: Context) {
                                     runtime.application = runtime.application?.let {
                                         val retainedChoices = if (changedScope == "access") it.choices.filterKeys { id ->
                                             JSONArray(call.profile.serviceCatalog).objects().any { service ->
-                                                service.getString("id") == id && service.getString("kind") == "local_network"
+                                                service.getString("id") == id && service.getString("kind") in setOf("local_network", "node")
                                             }
                                         } else it.choices
-                                        val updatedChoices = if (policyID.isEmpty()) retainedChoices else retainedChoices + (serviceID to policyID)
-                                        val enabled = it.enabledInternetServices?.let { if (policyID.isEmpty()) it - serviceID else it + serviceID }
+                                        val updatedChoices = when {
+                                            policyID.isNotEmpty() -> retainedChoices + (serviceID to policyID)
+                                            changedScope.startsWith("node:") -> retainedChoices - serviceID
+                                            else -> retainedChoices
+                                        }
+                                        val enabled = it.enabledInternetServices?.let {
+                                            if (!changedScope.startsWith("internet:")) it else if (policyID.isEmpty()) it - serviceID else it + serviceID
+                                        }
                                         it.copy(choices = updatedChoices, enabledInternetServices = enabled,
                                             selectors = it.selectors.filter { selected -> selected.selector != changedScope },
                                             blockedScopes = (it.blockedScopes + changedScope).distinct(),
@@ -1539,7 +1546,12 @@ data class RoutePresentation internal constructor(
             val current=choices[id].orEmpty()
             val kind = service.optString("kind")
             val scopedInternet = enabledInternetServices != null && kind == "internet"
-            val enabled = !scopedInternet || id in enabledInternetServices.orEmpty()
+            val nodeService = kind == "node"
+            val enabled = when {
+                scopedInternet -> id in enabledInternetServices.orEmpty()
+                nodeService -> current.isNotEmpty()
+                else -> true
+            }
             val options = profile?.allowedPoliciesByService?.get(id).orEmpty().filter {
                 val policyID = it.getString("id")
                 policyID == current || (hidden[policyID] ?: 0L) <= visibilityNow
@@ -1547,6 +1559,7 @@ data class RoutePresentation internal constructor(
             if (status.running && enabled && options.any { it.id == current }) {
                 val scope = when {
                     kind == "local_network" -> "local_network:$id"
+                    nodeService -> "node:$id"
                     scopedInternet -> "internet:$id"
                     else -> "access"
                 }
@@ -1560,7 +1573,7 @@ data class RoutePresentation internal constructor(
                     }
                 }
             }
-            ServicePolicyStatus(id, service.getString("name"), current, options, scopedInternet, enabled)
+            ServicePolicyStatus(id, service.getString("name"), current, options, scopedInternet, enabled, nodeService)
         }.filter { it.options.isNotEmpty() }
         return status.copy(available = status.available && services.isNotEmpty(), services = services,
             scopesWithoutPath = (selectedScopes - status.currentPaths.mapTo(hashSetOf(), RoutePathStatus::service)).toList(),

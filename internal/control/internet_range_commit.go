@@ -122,7 +122,29 @@ func (a *Authority) rangeAccept(ctx context.Context, request internetRangeAccept
 				return err
 			}
 		}
-		if _, _, err := evaluateRangeValue(a.root, request.Submission.Value, review, a.internetRanges.byService); err != nil {
+		if len(request.Submission.Value.Edits.Ownership) != 0 {
+			if inherited == "" && a.internetRanges.ownership == nil {
+				initial, err := a.initialScopeOwnershipLocked()
+				if err != nil {
+					return err
+				}
+				if !reflect.DeepEqual(initial, request.Submission.Value.Edits.Ownership) {
+					return errors.New("initial scope ownership must cover the reviewed nodes, invitations and DNS records")
+				}
+			} else if inherited == "" {
+				for _, edit := range request.Submission.Value.Edits.Ownership {
+					if edit.Kind == "node" && (len(edit.After) == 0 || edit.BeforeInvite != "" && edit.AfterInvite == "") {
+						expected, ended := a.endedNodeScopeLocked(edit.owner(), a.internetRanges.ownership[edit.owner()])
+						if !ended || !reflect.DeepEqual(edit, expected) {
+							return errors.New("node name release requires authenticated termination")
+						}
+					}
+				}
+			}
+			if _, err := a.internetRanges.verifyOwnershipEdit(request.Submission.Value); err != nil {
+				return err
+			}
+		} else if _, _, err := evaluateRangeValue(a.root, request.Submission.Value, review, a.internetRanges.byService); err != nil {
 			return err
 		}
 		if err := ctx.Err(); err != nil {

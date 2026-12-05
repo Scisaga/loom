@@ -47,7 +47,12 @@ func servicePermissionValues(view DeviceView) (map[string]Service, map[string]Ne
 		measuringExit := present && policy.Action == "allow" && policy.permitsEndpoint(service, view.DeviceID) &&
 			(service.Kind == "internet" && containsString(view.Responsibilities, "internet_egress") || service.Kind == "local_network" && containsString(view.Responsibilities, "forward"))
 		servingForward := containsString(view.Responsibilities, "forward") && policy.Action == "allow" && (policy.EntryScope.Allows(view.DeviceID) || policy.RelayScope.Allows(view.DeviceID))
-		if policy.Validate() != nil || index > 0 && view.Policies[index-1].ID >= policy.ID || !selected && !measuringExit && !servingForward {
+		servingNode := false
+		if present && service.NodeService != nil && policy.Action == "allow" {
+			route, found := view.NodeServiceRoute(service.NodeService.NodeID)
+			servingNode = found && (route.NodeID == view.DeviceID || route.GatewayNodeID == view.DeviceID)
+		}
+		if policy.Validate() != nil || index > 0 && view.Policies[index-1].ID >= policy.ID || !selected && !measuringExit && !servingForward && !servingNode {
 			return nil, nil, errors.New("view Policies are invalid, unassigned or not uniquely sorted")
 		}
 		if service, found := services[policy.ServiceID]; found && policy.ValidateForService(service) != nil {

@@ -64,6 +64,9 @@ func ValidateLocalNetworkPrefixes(localText, virtualText string) error {
 }
 
 func (service Service) Scope() string {
+	if service.NodeService != nil {
+		return "node:" + service.ID
+	}
 	if service.Kind == "local_network" {
 		return "local_network:" + service.ID
 	}
@@ -284,6 +287,13 @@ func executableServices(projection Projection) map[string]Service {
 }
 
 func validateServiceGateway(material Material, view Projection, service Service) error {
+	if service.NodeService != nil {
+		target, found := authorizationFor(view, service.NodeService.NodeID)
+		if !found || !containsString(target.Responsibilities, "access") {
+			return errors.New("node Service requires a current access authorization")
+		}
+		return requireTargetDependency(material, view, "device", target.ID, true)
+	}
 	if service.RestrictToProbeTargets != nil {
 		for _, target := range service.ProbeURLs {
 			if !targetMatchesService(target, service, view.NetworkIntent.DNSRecords...) {

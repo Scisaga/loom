@@ -147,6 +147,11 @@ func (server *Server) HandleOperation(ctx context.Context, operation Operation) 
 			}
 		}
 	}
+	if errors.Is(priorErr, os.ErrNotExist) {
+		if err := server.Runtime.prepareNameOwnership(ctx, operation, server.now()); err != nil {
+			return Submission{}, nil, err
+		}
+	}
 	var result Submission
 	if service, ok := business.Payload.(Service); ok && service.LocalNetwork != nil {
 		result, err = server.submitLocalNetworkOperation(ctx, operation, body)
@@ -155,6 +160,11 @@ func (server *Server) HandleOperation(ctx context.Context, operation Operation) 
 	}
 	if err != nil {
 		return Submission{}, nil, err
+	}
+	if business.Operation == "device.delete" || business.Operation == "invite.cancel" {
+		release, stop := context.WithTimeout(ctx, 4*time.Second)
+		_ = server.Runtime.reconcileEndedNodeScopes(release, server.now())
+		stop()
 	}
 	if operation.Operation != "invite.issue" {
 		return result, nil, nil

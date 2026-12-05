@@ -340,7 +340,8 @@ func generationConfigsWithRanges(view control.DeviceView, secret string, exclusi
 	for _, resource := range view.Resources {
 		ownsResources = ownsResources || resource.OwnerNodeID == view.DeviceID
 	}
-	if ownsResources {
+	_, receivesNodeService := view.NodeServiceRoute(view.DeviceID)
+	if ownsResources || receivesNodeService {
 		server, err = projectNodeRuntime(view, secret, nil, "mixed", executions, false, ranges)
 		if err != nil {
 			return "", "", err
@@ -601,7 +602,7 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 			return err
 		}
 	}
-	connected, _ := clientadapter.ConnectedIPv4Prefixes()
+	connected, _ := clientadapter.ConnectedUnderlayPrefixes()
 	var localNetworks []control.LocalNetworkPrefix
 	for _, service := range lkg.View.Services {
 		mapping := service.LocalNetwork
@@ -1261,8 +1262,8 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 		if website.Port != 0 && generation != websiteGeneration {
 			return errRuntimeAddressChanged
 		}
-		if runtimeHasLocalNetwork(lkg.View) {
-			current, _ := clientadapter.ConnectedIPv4Prefixes()
+		if runtimeHasLocalNetwork(lkg.View) || len(lkg.View.NodeServiceRoutes) != 0 {
+			current, _ := clientadapter.ConnectedUnderlayPrefixes()
 			if !reflect.DeepEqual(current, connected) {
 				return errRuntimeAddressChanged
 			}
@@ -1556,6 +1557,11 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 			}
 		}
 		readback = permissionReadback(lkg, readback)
+		if readback.State == "running" {
+			if native, err := clientadapter.NativeDiagnosticSelector(diagnosticContext); err == nil {
+				readback.NodeServiceChannels = native.NodeServiceChannels(ctx, lkg.View)
+			}
+		}
 		if readback.Resources != nil {
 			for i := range *readback.Resources {
 				value := &(*readback.Resources)[i]

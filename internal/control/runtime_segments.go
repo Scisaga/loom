@@ -77,6 +77,13 @@ func (r *segmentedRuntime) addServiceEgress(service Service) error {
 		return nil
 	}
 	value := map[string]any{"type": "direct", "tag": tag}
+	if service.NodeService != nil {
+		delivery, err := r.nodeDelivery(service)
+		if err != nil {
+			return err
+		}
+		value["node_delivery"] = delivery
+	}
 	if mapping := service.LocalNetwork; mapping != nil {
 		if !mapping.Enabled || mapping.GatewayNodeID != r.view.DeviceID {
 			return errors.New("local network translation requires its enabled fixed gateway")
@@ -252,7 +259,7 @@ func (r *segmentedRuntime) access(services map[string]Service, policies map[stri
 		}
 		service := services[policy.ServiceID]
 		scope := AccessSelectorScope
-		if service.Kind == "local_network" || service.HasInternetScope() {
+		if service.Kind == "local_network" || service.NodeService != nil || service.HasInternetScope() {
 			scope = service.Scope()
 		}
 		groups[scope] = append(groups[scope], policy)
@@ -274,7 +281,7 @@ func (r *segmentedRuntime) access(services map[string]Service, policies map[stri
 		sort.Slice(groups[scope], func(i, j int) bool { return groups[scope][i].ID < groups[scope][j].ID })
 		for _, policy := range groups[scope] {
 			service := services[policy.ServiceID]
-			if service.Kind == "local_network" || service.HasInternetScope() {
+			if service.Kind == "local_network" || service.NodeService != nil || service.HasInternetScope() {
 				serviceID, kind = service.ID, service.Kind
 			}
 			value, err := executionPolicyProjection(r.view, policy)
@@ -338,6 +345,14 @@ func (r *segmentedRuntime) access(services map[string]Service, policies map[stri
 	sort.Strings(ids)
 	for _, id := range ids {
 		service := services[id]
+		if service.NodeService != nil && groups[service.Scope()] != nil {
+			rules, err := r.nodeCaptureRules(service)
+			if err != nil {
+				return err
+			}
+			r.rules = append(r.rules, rules...)
+			continue
+		}
 		if service.Kind != "local_network" || groups[service.Scope()] == nil {
 			continue
 		}
@@ -458,6 +473,9 @@ func renderSegmentedRuntime(view DeviceExecution, credentials map[string]string,
 		}
 	}
 	if err := r.forwarding(); err != nil {
+		return nil, nil, err
+	}
+	if err := r.addNodeReceiver(); err != nil {
 		return nil, nil, err
 	}
 	incomingDNS, err := r.incoming()

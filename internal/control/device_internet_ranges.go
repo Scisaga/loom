@@ -64,8 +64,8 @@ func validateDeviceRangeReferences(view DeviceView) error {
 
 func verifyDeviceRangeProof(envelope DeviceViewEnvelope) error {
 	if envelope.RangeFrontier == nil {
-		if envelope.RangeProof != nil || envelope.View.InternetRanges != nil {
-			return errors.New("device Internet ranges require the authenticated range frontier")
+		if envelope.RangeProof != nil || envelope.View.InternetRanges != nil || len(envelope.View.NodeServiceRoutes) != 0 {
+			return errors.New("device scopes require the authenticated range frontier")
 		}
 		for _, successor := range envelope.ControlProof.Successors {
 			if successor.Config.RangeSeal != nil {
@@ -74,9 +74,9 @@ func verifyDeviceRangeProof(envelope DeviceViewEnvelope) error {
 		}
 		return nil
 	}
-	if envelope.RangeProof == nil || *envelope.RangeProof == nil || envelope.View.InternetRanges == nil ||
+	if envelope.RangeProof == nil || *envelope.RangeProof == nil ||
 		envelope.RangeFrontier.Validate() != nil {
-		return errors.New("device range proof and references must be explicit")
+		return errors.New("device range proof must be explicit")
 	}
 	point, digests, err := verifyInternetRangeHistory(envelope.ControlProof, *envelope.RangeProof)
 	if err != nil {
@@ -84,6 +84,37 @@ func verifyDeviceRangeProof(envelope DeviceViewEnvelope) error {
 	}
 	if point != *envelope.RangeFrontier {
 		return errors.New("range proof does not reach the signed device frontier")
+	}
+	var ownership scopeOwnership
+	for _, original := range *envelope.RangeProof {
+		if len(original.Proposal.Ownership) == 0 {
+			continue
+		}
+		ownership, err = applyScopeOwnership(ownership, original.Proposal.Ownership)
+		if err != nil {
+			return err
+		}
+	}
+	for _, route := range envelope.View.NodeServiceRoutes {
+		if !slices.Equal(ownership[scopeOwner{"node", route.NodeID}].keys, []string{route.Name}) {
+			return errors.New("node Service has no majority-confirmed name")
+		}
+	}
+	for _, service := range envelope.View.Services {
+		if service.NodeService != nil && !slices.Equal(ownership[scopeOwner{"node_service", service.ID}].keys, service.NodeService.ownershipKeys()) {
+			return errors.New("node Service has no majority-confirmed port ownership")
+		}
+	}
+	for _, record := range envelope.View.DNSRecords {
+		if ownership != nil && !slices.Equal(ownership[scopeOwner{"dns_record", record.ID}].keys, []string{record.Name}) {
+			return errors.New("DNS record has no majority-confirmed name")
+		}
+	}
+	if envelope.View.InternetRanges == nil {
+		if len(digests) != 0 || len(ownership) == 0 {
+			return errors.New("device View omits the Internet range references")
+		}
+		return nil
 	}
 	for _, ref := range *envelope.View.InternetRanges {
 		digest, present := digests[ref.ServiceID]

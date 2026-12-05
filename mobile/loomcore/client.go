@@ -176,7 +176,7 @@ func PrepareAndroidDeviceProfileWithRanges(body, interfaceAddresses []byte, rang
 	if err := json.Unmarshal(body, &profile); err != nil {
 		return nil, err
 	}
-	connected, _ := androidConnectedIPv4Prefixes(interfaceAddresses)
+	connected, _ := androidConnectedUnderlayPrefixes(interfaceAddresses)
 	profile.Config, err = clientadapter.WithLocalNetworkBoundary(profile.Config, connected)
 	if err != nil {
 		return nil, err
@@ -567,7 +567,7 @@ func androidReport(state deviceclient.State, preferenceBody, resourceBody, obser
 	if runtime.State == "running" && runtime.AppliedViewDigest != state.LKG.ViewDigest {
 		return control.DeviceReport{}, errors.New("running report is not the actual accepted configuration")
 	}
-	connected, _ := androidConnectedIPv4Prefixes(interfaceAddresses)
+	connected, _ := androidConnectedUnderlayPrefixes(interfaceAddresses)
 	report.LocalNetworks = clientadapter.UnderlayNetworkReport(connected)
 	if len(multipath) > 0 && len(multipath[0]) > 0 {
 		if value, err := clientadapter.DecodeMultipathReadback(multipath[0]); err == nil {

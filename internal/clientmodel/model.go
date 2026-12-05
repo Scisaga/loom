@@ -126,8 +126,8 @@ func (candidate RouteCandidate) Validate() error {
 	if len(candidate.Chain) > 0 && candidate.Chain[len(candidate.Chain)-1] != candidate.FinalExit {
 		return errors.New("route candidate final exit does not match its chain")
 	}
-	if strings.HasPrefix(candidate.Scope, "local_network:") && (candidate.Scope == "local_network:" || candidate.FinalExit == "direct") {
-		return errors.New("local network candidate requires its fixed gateway")
+	if privateServiceScope(candidate.Scope) && (!ValidSelectorScope(candidate.Scope) || candidate.FinalExit == "direct") {
+		return errors.New("private Service candidate requires its fixed gateway")
 	}
 	if ref := candidate.FirstHop; ref != nil && (len(candidate.Chain) == 0 || control.ValidateID(ref.ResourceID) != nil ||
 		control.ValidateDigest(ref.SpecDigest) != nil || !validName(ref.Target) || ref.Action != "hysteria2_echo" && ref.Action != "wireguard_echo") {
@@ -209,12 +209,17 @@ func (preference Preference) Clone() Preference {
 }
 func ValidSelectorScope(scope string) bool {
 	kind, service, scoped := strings.Cut(scope, ":")
-	return scope == control.AccessSelectorScope || scoped && (kind == "local_network" || kind == "internet") && control.ValidateID(service) == nil
+	return scope == control.AccessSelectorScope || scoped && (kind == "local_network" || kind == "node" || kind == "internet") && control.ValidateID(service) == nil
 }
+
+func privateServiceScope(scope string) bool {
+	return strings.HasPrefix(scope, "local_network:") || strings.HasPrefix(scope, "node:")
+}
+
 func (preference Preference) PolicyForScope(scope string) string {
 	if preference.HasScopedChoices() {
 		kind, service, scoped := strings.Cut(scope, ":")
-		if scoped && (kind == "local_network" || kind == "internet" && preference.InternetServiceEnabled(service)) {
+		if scoped && (kind == "local_network" || kind == "node" || kind == "internet" && preference.InternetServiceEnabled(service)) {
 			return (*preference.ServicePolicyIDs)[service]
 		}
 		return ""
@@ -222,10 +227,11 @@ func (preference Preference) PolicyForScope(scope string) string {
 	if scope == control.AccessSelectorScope {
 		return preference.PolicyID
 	}
-	return preference.LANPolicyIDs[strings.TrimPrefix(scope, "local_network:")]
+	_, service, _ := strings.Cut(scope, ":")
+	return preference.LANPolicyIDs[service]
 }
 func CandidateSelectorScope(candidate RouteCandidate) string {
-	if strings.HasPrefix(candidate.Scope, "local_network:") || strings.HasPrefix(candidate.Scope, "internet:") {
+	if ValidSelectorScope(candidate.Scope) {
 		return candidate.Scope
 	}
 	return control.AccessSelectorScope

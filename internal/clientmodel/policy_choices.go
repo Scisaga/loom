@@ -4,7 +4,6 @@ import (
 	"errors"
 	"slices"
 	"sort"
-	"strings"
 
 	"loom/internal/control"
 )
@@ -25,9 +24,10 @@ func InitialPreference(view control.DeviceView) Preference {
 	internet := []string{}
 	lan := map[string][]string{}
 	for _, policy := range options {
-		if kinds[policy.ServiceID] == "local_network" {
+		switch kinds[policy.ServiceID] {
+		case "local_network":
 			lan[policy.ServiceID] = append(lan[policy.ServiceID], policy.ID)
-		} else {
+		case "internet":
 			internet = append(internet, policy.ID)
 		}
 	}
@@ -89,7 +89,7 @@ func ReconcilePreference(preference Preference, view control.DeviceView, previou
 		if kinds[policy.ServiceID] == "internet" && policy.ID == preference.PolicyID {
 			result.PolicyID = policy.ID
 		}
-		if kinds[policy.ServiceID] == "local_network" && preference.LANPolicyIDs[policy.ServiceID] == policy.ID {
+		if kinds[policy.ServiceID] != "internet" && preference.LANPolicyIDs[policy.ServiceID] == policy.ID {
 			if result.LANPolicyIDs == nil {
 				result.LANPolicyIDs = map[string]string{}
 			}
@@ -113,7 +113,7 @@ func ChoosePolicy(preference Preference, view control.DeviceView, policyID strin
 	for _, policy := range options {
 		if policy.ID == policyID {
 			next := preference.Clone()
-			if kinds[policy.ServiceID] == "local_network" {
+			if kinds[policy.ServiceID] != "internet" {
 				if next.LANPolicyIDs == nil {
 					next.LANPolicyIDs = map[string]string{}
 				}
@@ -127,16 +127,48 @@ func ChoosePolicy(preference Preference, view control.DeviceView, policyID strin
 	return Preference{}, errors.New("requested Policy is not granted for this Service")
 }
 
+func DisableService(preference Preference, view control.DeviceView, serviceID string) (Preference, error) {
+	for _, service := range view.Services {
+		if service.ID != serviceID || service.NodeService == nil {
+			continue
+		}
+		next, err := ReconcilePreference(preference, view)
+		if err != nil {
+			return Preference{}, err
+		}
+		if next.PolicyForScope(service.Scope()) == "" {
+			return Preference{}, errors.New("node Service is not enabled")
+		}
+		if next.HasScopedChoices() {
+			delete(*next.ServicePolicyIDs, serviceID)
+		} else {
+			delete(next.LANPolicyIDs, serviceID)
+			if len(next.LANPolicyIDs) == 0 {
+				next.LANPolicyIDs = nil
+			}
+		}
+		return next, nil
+	}
+	return DisableInternetService(preference, view, serviceID)
+}
+
 // Exactly one granted user choice may change under the identity file lock.
 func ValidatePreferenceChange(before, after Preference, view control.DeviceView) error {
 	if after.Validate() != nil {
 		return errors.New("invalid saved Policy choices")
 	}
-	_, options := PolicyOptions(view)
+	services, options := PolicyOptions(view)
 	for _, policy := range options {
 		next, err := ChoosePolicy(before, view, policy.ID)
 		if err == nil && next.Equal(after) {
 			return nil
+		}
+	}
+	for _, service := range services {
+		if service.NodeService != nil {
+			if next, err := DisableService(before, view, service.ID); err == nil && next.Equal(after) {
+				return nil
+			}
 		}
 	}
 	if before.HasScopedChoices() && after.HasScopedChoices() {
@@ -182,7 +214,7 @@ func SelectorScopes(view control.DeviceView) []string {
 	}
 	services, _ := PolicyOptions(view)
 	for _, service := range services {
-		if service.Kind == "local_network" || view.InternetRanges != nil {
+		if service.Kind == "local_network" || service.NodeService != nil || view.InternetRanges != nil {
 			scopes = append(scopes, service.Scope())
 		}
 	}
@@ -223,7 +255,7 @@ func MeasurementPolicies(preference Preference, views ...control.DeviceView) []s
 }
 
 func PolicyForSelector(preference Preference, scope string) Preference {
-	if preference.HasScopedChoices() || strings.HasPrefix(scope, "local_network:") {
+	if preference.HasScopedChoices() || privateServiceScope(scope) {
 		return Preference{Schema: 3, PolicyID: preference.PolicyForScope(scope)}
 	}
 	return Preference{Schema: 3, PolicyID: preference.PolicyID}
@@ -246,9 +278,18 @@ func ChangedSelectorScopes(before, after Preference, views ...control.DeviceView
 	for service := range after.LANPolicyIDs {
 		services[service] = true
 	}
-	for service := range services {
-		if before.LANPolicyIDs[service] != after.LANPolicyIDs[service] {
-			scopes = append(scopes, "local_network:"+service)
+	for id := range services {
+		if before.LANPolicyIDs[id] != after.LANPolicyIDs[id] {
+			scope := "local_network:" + id
+			if len(views) != 0 {
+				for _, service := range views[0].Services {
+					if service.ID == id {
+						scope = service.Scope()
+						break
+					}
+				}
+			}
+			scopes = append(scopes, scope)
 		}
 	}
 	sort.Strings(scopes)

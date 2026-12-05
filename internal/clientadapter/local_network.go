@@ -17,6 +17,14 @@ import (
 // deliberate for conflict detection: their addresses must not enter Loom.
 // The platform's own fixed capture subnet is reserved by the allocator.
 func ConnectedIPv4Prefixes() (*[]string, error) {
+	return connectedInterfacePrefixes(false)
+}
+
+func ConnectedUnderlayPrefixes() (*[]string, error) {
+	return connectedInterfacePrefixes(true)
+}
+
+func connectedInterfacePrefixes(includeIPv6 bool) (*[]string, error) {
 	interfaces, err := net.Interfaces()
 	if err != nil {
 		return nil, err
@@ -34,7 +42,7 @@ func ConnectedIPv4Prefixes() (*[]string, error) {
 			addresses = append(addresses, address.String())
 		}
 	}
-	return InterfaceIPv4Prefixes(addresses)
+	return interfacePrefixes(addresses, includeIPv6)
 }
 
 // InterfaceIPv4Prefixes consumes a platform's UP, non-loopback interface
@@ -42,10 +50,19 @@ func ConnectedIPv4Prefixes() (*[]string, error) {
 // Resource addresses are remote coordinates and never identify owned local
 // interfaces. Only the platform capture addresses below are omitted.
 func InterfaceIPv4Prefixes(addresses []string) (*[]string, error) {
+	return interfacePrefixes(addresses, false)
+}
+
+func InterfaceUnderlayPrefixes(addresses []string) (*[]string, error) {
+	return interfacePrefixes(addresses, true)
+}
+
+func interfacePrefixes(addresses []string, includeIPv6 bool) (*[]string, error) {
 	if addresses == nil {
 		return nil, nil
 	}
-	ignored := map[netip.Addr]bool{netip.MustParseAddr("172.19.0.1"): true, netip.MustParseAddr("192.0.2.1"): true}
+	ignored := map[netip.Addr]bool{netip.MustParseAddr("172.19.0.1"): true, netip.MustParseAddr("192.0.2.1"): true,
+		netip.MustParseAddr("2001:db8::1"): true}
 
 	values := map[string]bool{}
 	for _, address := range addresses {
@@ -53,7 +70,7 @@ func InterfaceIPv4Prefixes(addresses []string) (*[]string, error) {
 		if err != nil {
 			return nil, errors.New("invalid platform interface address")
 		}
-		if !ignored[prefix.Addr()] && prefix.Addr().Is4() && prefix.Addr().IsGlobalUnicast() && prefix.Bits() >= 8 {
+		if !ignored[prefix.Addr()] && (prefix.Addr().Is4() || includeIPv6) && prefix.Addr().IsGlobalUnicast() && prefix.Bits() >= 8 {
 			values[prefix.Masked().String()] = true
 		}
 	}
@@ -73,7 +90,9 @@ func UnderlayNetworkReport(prefixes *[]string) *[]control.LocalNetworkPrefix {
 	}
 	values := make([]control.LocalNetworkPrefix, 0, len(*prefixes))
 	for _, prefix := range *prefixes {
-		values = append(values, control.LocalNetworkPrefix{Prefix: prefix})
+		if address, err := netip.ParsePrefix(prefix); err == nil && address.Addr().Is4() {
+			values = append(values, control.LocalNetworkPrefix{Prefix: prefix})
+		}
 	}
 	return &values
 }
@@ -103,7 +122,7 @@ func WithLocalNetworkBoundary(config string, connected *[]string, localNetworks 
 	if connected != nil {
 		for _, text := range *connected {
 			prefix, err := netip.ParsePrefix(text)
-			if err != nil || !prefix.Addr().Is4() || prefix != prefix.Masked() {
+			if err != nil || prefix != prefix.Masked() {
 				return "", errors.New("invalid connected prefix")
 			}
 			underlay = append(underlay, prefix)
@@ -188,7 +207,7 @@ func WithLocalNetworkBoundary(config string, connected *[]string, localNetworks 
 		for _, raw := range rules {
 			rule, _ := raw.(map[string]any)
 			tag, _ := rule["outbound"].(string)
-			if strings.HasPrefix(tag, "local_network:") && intersects(rule) {
+			if (strings.HasPrefix(tag, "local_network:") || strings.HasPrefix(tag, "node:")) && intersects(rule) {
 				blockedTags[tag] = true
 			}
 		}
@@ -234,7 +253,8 @@ func WithLocalNetworkBoundary(config string, connected *[]string, localNetworks 
 		for i, raw := range rules {
 			rule, _ := raw.(map[string]any)
 			outbound, _ := rule["outbound"].(string)
-			if strings.HasPrefix(outbound, "service:") || strings.HasPrefix(outbound, "local_network:") || strings.HasPrefix(outbound, "local-network-egress:") {
+			if strings.HasPrefix(outbound, "service:") || strings.HasPrefix(outbound, "local_network:") ||
+				strings.HasPrefix(outbound, "node:") || strings.HasPrefix(outbound, "local-network-egress:") {
 				index = i
 				break
 			}
@@ -300,7 +320,7 @@ func localRuntimePrefixes(document map[string]any) ([]string, bool) {
 	var visit func(map[string]any, bool)
 	visit = func(rule map[string]any, lan bool) {
 		tag, _ := rule["outbound"].(string)
-		lan = lan || strings.HasPrefix(tag, "local_network:")
+		lan = lan || strings.HasPrefix(tag, "local_network:") || strings.HasPrefix(tag, "node:")
 		if lan {
 			for _, value := range stringArray(rule["ip_cidr"]) {
 				values[value] = true

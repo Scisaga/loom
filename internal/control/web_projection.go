@@ -102,6 +102,10 @@ func projectWebDevices(projection Projection, releases ...ReleaseSet) []Device {
 	}
 	devices := make([]Device, 0, len(byID))
 	for _, device := range byID {
+		if device.Authorized {
+			device.DomainName = projection.NodeDNSName(device.ID)
+			device.Name = projection.confirmedNodeLabel(device.ID, device.Name)
+		}
 		device.ExpectedComponents, device.ExpectedReferences = []ComponentReadback{}, []ExpectedComponent{}
 		if device.Authorized && device.Platform != "" {
 			for _, value := range projection.NetworkIntent.ExpectedComponents {
@@ -230,6 +234,27 @@ func projectWebLinks(projection Projection) []Link {
 // Runtime comes from current reports; samples come from the shared original
 // index. Receipt is not liveness and report omission does not delete a sample.
 func projectWebObservations(snapshot *WebSnapshot, reports []DeviceReport, measurements map[string][]WebObservation, now time.Time) {
+	for i := range snapshot.NodeServiceRoutes {
+		route := &snapshot.NodeServiceRoutes[i]
+		if route.GatewayNodeID == route.NodeID {
+			continue
+		}
+		for _, report := range reports {
+			freshness, _ := webReportTime(report, now)
+			if report.DeviceID != route.GatewayNodeID || freshness != "current" || report.Runtime.State != "running" ||
+				report.Runtime.AppliedViewDigest != report.ViewDigest || report.Runtime.NodeServiceChannels == nil {
+				continue
+			}
+			route.Channel = "unavailable"
+			for _, channel := range *report.Runtime.NodeServiceChannels {
+				if channel.NodeID == route.NodeID {
+					route.Channel, route.Transport = "available", channel.Transport
+					break
+				}
+			}
+			break
+		}
+	}
 	for index := range snapshot.Devices {
 		device := &snapshot.Devices[index]
 		for _, report := range reports {
@@ -293,6 +318,28 @@ func projectWebObservations(snapshot *WebSnapshot, reports []DeviceReport, measu
 			}
 		}
 	}
+}
+
+func projectWebNodeServiceRoutes(projection Projection) []WebNodeServiceRoute {
+	seen := map[string]bool{}
+	var result []WebNodeServiceRoute
+	for _, service := range projection.NetworkIntent.Services {
+		if service.NodeService == nil || seen[service.NodeService.NodeID] {
+			continue
+		}
+		route, found := projection.nodeServiceRoute(service.NodeService.NodeID)
+		if !found {
+			continue
+		}
+		seen[route.NodeID] = true
+		channel := "unknown"
+		if route.GatewayNodeID == route.NodeID {
+			channel = "local"
+		}
+		result = append(result, WebNodeServiceRoute{NodeServiceRoute: route, Channel: channel})
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].NodeID < result[j].NodeID })
+	return result
 }
 
 func projectWebLastReportTimes(snapshot *WebSnapshot, reports []DeviceReport, projection Projection) {

@@ -153,7 +153,8 @@ func candidateEntries(view DeviceExecution, service Service, policy NetworkPolic
 	}
 	for _, exit := range policyExitNodes(view, policy.ID) {
 		if exit == view.DeviceID {
-			local := service.Kind == "internet" && containsString(view.Responsibilities, "internet_egress") && policy.permitsLocalEgress(view.DeviceID) || service.Kind == "local_network" && containsString(view.Responsibilities, "forward") && policy.EntryScope.Allows(view.DeviceID)
+			local := service.Kind == "internet" && containsString(view.Responsibilities, "internet_egress") && policy.permitsLocalEgress(view.DeviceID) ||
+				service.Kind != "internet" && containsString(view.Responsibilities, "forward") && policy.EntryScope.Allows(view.DeviceID)
 			if local {
 				if err := add(view.DeviceID, TransportResource{}, exit); err != nil {
 					return nil, err

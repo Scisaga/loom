@@ -24,7 +24,9 @@ type InternetRangeValue struct {
 
 func (value InternetRangeValue) Validate() error {
 	digest, err := value.Edits.Digest()
-	if err != nil || value.Proposal.Validate() != nil || value.Proposal.ChangesDigest != digest {
+	if err != nil || value.Edits.Validate() != nil || value.Proposal.Validate() != nil ||
+		value.Proposal.ChangesDigest != digest || len(value.Edits.Services) != len(value.Proposal.Services) ||
+		!reflect.DeepEqual(value.Proposal.Ownership, value.Edits.Ownership) {
 		return errors.New("range proposal lacks its exact canonical edits")
 	}
 	return nil
@@ -50,6 +52,7 @@ type rangeServiceMetadata struct {
 // Derived from confirmed original certificates, their edits, and existing
 // ordinary dependencies. This contains no independently writable progress.
 type confirmedInternetRanges struct {
+	ownership   scopeOwnership
 	index       *protocol.InternetRangeIndex
 	frontier    InternetRangeFrontier
 	proof       []InternetRangeCertificate
@@ -213,6 +216,15 @@ func applyInternetRangeOriginal(graph *materialGraph, state *confirmedInternetRa
 func (state *confirmedInternetRanges) applyReviewedRules(frontier InternetRangeFrontier, cert InternetRangeCertificate, value InternetRangeValue, review Projection,
 	compile func(InternetRangeDefinition) (protocol.InternetRangeManifest, error),
 ) error {
+	if len(value.Edits.Ownership) != 0 {
+		next, err := state.verifyOwnershipEdit(value)
+		if err != nil {
+			return err
+		}
+		state.ownership, state.frontier = next, frontier
+		state.proof = append(state.proof, cert)
+		return nil
+	}
 	manifests, index, err := verifyInternetRangeEdits(value.Proposal, value.Edits, review, state.byService, compile)
 	if err != nil {
 		return err
@@ -231,6 +243,13 @@ func (state *confirmedInternetRanges) applyReviewedRules(frontier InternetRangeF
 	state.byService, state.frontier, state.index = manifests, frontier, index
 	state.proof = append(state.proof, cert)
 	return nil
+}
+
+func (state confirmedInternetRanges) verifyOwnershipEdit(value InternetRangeValue) (scopeOwnership, error) {
+	if value.Validate() != nil || len(value.Edits.Ownership) == 0 {
+		return nil, errors.New("invalid scope ownership submission")
+	}
+	return applyScopeOwnership(state.ownership, value.Edits.Ownership)
 }
 
 func evaluateRangeValue(root string, value InternetRangeValue, projection Projection, current map[string]protocol.InternetRangeManifest) (map[string]protocol.InternetRangeManifest, *protocol.InternetRangeIndex, error) {
@@ -473,7 +492,18 @@ func (a *Authority) withRangeLock(ctx context.Context, apply func() error) error
 }
 
 func (state confirmedInternetRanges) project(ordinary Projection) Projection {
-	enabled := state.frontier.Sequence != 0
+	ordinary.scopeOwnership = state.ownership
+	if state.ownership != nil {
+		ordinary.NetworkIntent.DNSRecords = slices.DeleteFunc(slices.Clone(ordinary.NetworkIntent.DNSRecords), func(record DNSRecord) bool {
+			return !slices.Equal(state.ownership[scopeOwner{"dns_record", record.ID}].keys, []string{record.Name})
+		})
+	}
+	if slices.ContainsFunc(ordinary.NetworkIntent.Services, func(service Service) bool { return service.NodeService != nil }) {
+		ordinary.NetworkIntent.Services = slices.DeleteFunc(slices.Clone(ordinary.NetworkIntent.Services), func(service Service) bool {
+			return service.NodeService != nil && !slices.Equal(state.ownership[scopeOwner{"node_service", service.ID}].keys, service.NodeService.ownershipKeys())
+		})
+	}
+	enabled := state.index != nil
 	refs := []InternetRangeReference{}
 	summaries := []InternetRangeSummary{}
 	for _, service := range ordinary.NetworkIntent.Services {
@@ -493,9 +523,12 @@ func (state confirmedInternetRanges) project(ordinary Projection) Projection {
 		}
 		summaries = append(summaries, summary)
 	}
-	if enabled {
+	if enabled || state.frontier.Sequence != 0 {
 		frontier := state.frontier
-		ordinary.InternetRangeFrontier, ordinary.InternetRanges = &frontier, &refs
+		ordinary.InternetRangeFrontier = &frontier
+	}
+	if enabled {
+		ordinary.InternetRanges = &refs
 		ordinary.InternetRangeSummaries = summaries
 	}
 	return ordinary
@@ -511,15 +544,38 @@ func (a *Authority) graphWithRangeHistory(genesis Material, certificates []Contr
 
 func (a *Authority) validateScopedOrdinaryWrite(operation Operation) error {
 	business := effectiveOperation(operation)
+	if a.internetRanges.ownership != nil {
+		switch value := business.Payload.(type) {
+		case Invite:
+			if name, err := NodeDNSName(value.Name); err != nil || a.projection.NodeDNSName(value.DeviceID) != name ||
+				a.internetRanges.ownership[scopeOwner{"node", value.DeviceID}].invite != value.ID {
+				return errors.New("invitation requires the confirmed node name")
+			}
+		case DevicePut:
+			if name, err := NodeDNSName(value.Name); err != nil || a.projection.NodeDNSName(value.ID) != name {
+				return errors.New("edit the confirmed node name through the rename operation")
+			}
+		case DNSRecord:
+			if !slices.Equal(a.internetRanges.ownership[scopeOwner{"dns_record", value.ID}].keys, []string{value.Name}) {
+				return errors.New("DNS record requires confirmed name ownership")
+			}
+		}
+	}
 	switch value := business.Payload.(type) {
 	case Service:
+		if value.NodeService != nil {
+			if !slices.Equal(a.internetRanges.ownership[scopeOwner{"node_service", value.ID}].keys, value.NodeService.ownershipKeys()) {
+				return errors.New("node Service requires confirmed port ownership")
+			}
+			return nil
+		}
 		if value.Kind == "local_network" && len(value.ProbeURLs) != 0 {
 			return errors.New("Shared LAN does not accept probe URLs")
 		}
 		if value.Kind != "internet" {
 			return nil
 		}
-		if !value.HasInternetScope() && a.projection.InternetRangeFrontier != nil {
+		if !value.HasInternetScope() && a.projection.InternetRanges != nil {
 			return errors.New("Internet Service edits require current scope metadata")
 		}
 		if value.HasInternetScope() {
@@ -544,6 +600,10 @@ func (a *Authority) validateScopedOrdinaryWrite(operation Operation) error {
 			return value.ValidateForInternetRange(manifest)
 		}
 	case DeleteTarget:
+		if business.Operation == "dns_record.delete" && len(a.internetRanges.ownership[scopeOwner{"dns_record", value.ID}].keys) != 0 ||
+			business.Operation == "service.delete" && len(a.internetRanges.ownership[scopeOwner{"node_service", value.ID}].keys) != 0 {
+			return errors.New("deletion requires releasing the confirmed scope")
+		}
 		if business.Operation == "service.delete" && len(a.internetRanges.byService[value.ID].Rules) != 0 {
 			return errors.New("release the Service's range through a confirmed range edit")
 		}

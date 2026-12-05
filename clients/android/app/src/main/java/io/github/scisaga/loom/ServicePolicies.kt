@@ -59,7 +59,7 @@ internal fun ServicePolicyCard(status: RouteStatus, onRebuild: (String) -> Unit,
                             onSelect(service.serviceID, policyID)
                         }
                     }
-                    val canToggle = service.scopedInternet && service.policyID.isNotEmpty()
+                    val canToggle = (service.scopedInternet || service.nodeService) && service.policyID.isNotEmpty()
                     val canRebuild = status.running && service.enabled && service.policyID.isNotEmpty()
                     val actionsEnabled = status.available && !status.busy
                     if (canToggle || canRebuild) {

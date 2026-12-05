@@ -21,7 +21,7 @@ function syncDevicePolicyChoices(form){syncPolicyChoices(form,list(projection.se
 function policyCreateButton(){return canOperate('policy.put')?'<button type="button" data-new-device-policy>New Policy</button>':''}
 function policyExitSummary(policy){
  if(policy.action==='deny')return 'Access denied';
- if(!policy.exit_scope)return 'Fixed LAN gateway';
+ if(!policy.exit_scope)return list(projection.services).find(service=>service.id===policy.service_id)?.kind==='node'?'Automatic node gateway':'Fixed LAN gateway';
  return fixedPolicyExitLabel(policy,projection.devices)||(policy.exit_scope.mode==='none'?'No exit allowed':policy.allow_direct?'Direct or managed paths':'Managed paths only');
 }
 function intentTabs(selected){return `<nav class="service-tabs intent-tabs" aria-label="Access configuration">${[['services','Services','/services'],['policies','Policies','/policies'],['dns','Private DNS','/services?tab=dns']].map(([id,label,href])=>`<a class="${id===selected?'selected':''}" href="${href}" data-nav aria-current="${id===selected?'page':'false'}">${label}</a>`).join('')}</nav>`}
@@ -101,24 +101,25 @@ function policiesPage(){
  filterIntentCatalog();const form=document.querySelector('#policy-form');if(form){updatePolicyKind(form);updatePolicySummary(form)}
 }
 function fixedInternetExit(service){
- return service?.kind==='internet'&&!!projection.range_frontier&&rangeSummary(service.id)?.mode!=='endpoint';
+ return service?.kind==='internet'&&!!projection.scoped_internet&&rangeSummary(service.id)?.mode!=='endpoint';
 }
 function updatePolicyKind(form){
  updatePolicyIdentity(form);
- const service=list(projection.services).find(v=>v.id===form.elements.service_id.value),lan=service?.kind==='local_network';
+ const service=list(projection.services).find(v=>v.id===form.elements.service_id.value);
+ const lan=service?.kind==='local_network',node=service?.kind==='node',privateService=lan||node;
  for(const field of form.querySelectorAll('[data-policy-internet]')){
-  field.hidden=lan;
-  for(const input of field.querySelectorAll('input,select'))input.disabled=lan;
+  field.hidden=privateService;
+  for(const input of field.querySelectorAll('input,select'))input.disabled=privateService;
  }
  const info=form.querySelector('[data-policy-lan]');
- info.hidden=!lan;
- info.textContent=lan?'LAN gateway: '+service.local_network.gateway_node_id+' · '+service.local_network.virtual_prefix+' → '+service.local_network.local_prefix:'';
+ info.hidden=!privateService;
+ info.textContent=lan?'LAN gateway: '+service.local_network.gateway_node_id+' · '+service.local_network.virtual_prefix+' → '+service.local_network.local_prefix:node?'Automatic gateway for the target device':'';
  const fixed=fixedInternetExit(service),exit=form.querySelector('[data-policy-scope="exit_scope"]');
  const unrestricted=exit.querySelector('[value="any"]');
- unrestricted.disabled=lan||fixed;
+ unrestricted.disabled=privateService||fixed;
  if(fixed&&unrestricted.checked)exit.querySelector('[value="none"]').checked=true;
  if(fixed)form.elements.allow_direct.checked=form.elements.exit_scope_mode.value==='none';
- form.elements.allow_direct.disabled=lan||fixed;
+ form.elements.allow_direct.disabled=privateService||fixed;
  const hint=exit.querySelector('small'),nodes=form.elements.exit_scope_mode.value==='only';
  exit.querySelector('[data-scope-nodes]').hidden=!nodes;
  if(fixed)hint.textContent=nodes?'Select one fixed exit.':'Direct is the fixed exit.';
@@ -136,6 +137,7 @@ function updatePolicySummary(form){
  const path='entry '+scope('entry_scope')+' → transit '+scope('relay_scope');
  const direct=form.elements.allow_direct.checked;
  if(lan)output.textContent=path+' → fixed LAN gateway '+service.local_network.gateway_node_id;
+ else if(service?.kind==='node')output.textContent=path+' → automatic gateway → '+service.node_service.node_id;
  else if(form.elements.exit_scope_mode.value==='none')output.textContent=direct?'Direct':'No exit allowed';
  else output.textContent=(direct?'Direct, or ':'')+path+' → Internet exit '+scope('exit_scope');
 }
@@ -144,7 +146,7 @@ function appendDeviceEditor(id){
  const device=list(projection.devices).find(v=>v.id===id),target=list(projection.targets).find(v=>v.target_kind==='device'&&v.target_id===id),review=target?.deleted&&!target.conflicted?target.device_for_review:null;
  if(!device||!canOperate('device.put')||!review&&(!device.authorized||device.enrollment!=='completed'))return;
  const value=review?{...review,roles:review.responsibilities}:device,editing=new URLSearchParams(location.search).has('edit');
- container.innerHTML=`<details id="device-authorization-draft" ${editing||review?'open':''}><summary>${review?'Review revoked authorization':'Edit device authorization'}</summary>${review?`<p class="note">Not authorized · ordinary authorization is revoked.${device.roles.includes('control')?' Control membership remains active.':''} Review these previous settings before granting access again.</p>`:''}<form id="device-policy-form" ${draftAttributes()} data-device-id="${esc(id)}"><section data-device-access><div class="sectionhead"><h2>${headingIcon('ssot')}Available policies</h2>${policyCreateButton()}</div><div data-policy-choices>${policyChoices(value.policy_ids,list(projection.policies),id)}</div></section><details class="invitation-settings" ${new URLSearchParams(location.search).get('edit')==='identity'?'open':''}><summary>Name, roles and delivery inputs</summary><div class="field"><label>Display name</label><input name="name" required value="${esc(value.name)}"></div><fieldset class="field device-roles"><legend>Ordinary responsibilities</legend>${['access','forward','internet_egress'].map(role=>`<label class="choice"><input name="responsibility" type="checkbox" value="${role}" ${value.roles.includes(role)?'checked':''}>${role}</label>`).join('')}</fieldset><div class="field"><label>Public distribution URLs</label><textarea name="distribution_urls" rows="3">${esc(value.distribution_urls.join('\n'))}</textarea></div><div class="field"><label>DNS resolvers (HTTPS URLs or IP addresses)</label><textarea name="dns_servers" rows="2">${esc(list(value.dns_servers).join('\n'))}</textarea></div></details><div class="device-form-footer"><small data-device-selection-count></small><span id="operation-status" role="alert"></span>${editing?`<a href="/devices/${encodeURIComponent(id)}?section=${new URLSearchParams(location.search).get('edit')==='identity'?'identity':'access'}" data-nav>Cancel</a>`:''}<button class="primary" type="submit">${review?'Grant ordinary authorization':'Save device access'}</button>${review?'':`<button type="button" class="danger" data-revoke-device="${esc(id)}">Revoke ordinary authorization</button>`}</div></form></details>`;
+ container.innerHTML=`<details id="device-authorization-draft" ${editing||review?'open':''}><summary>${review?'Review revoked authorization':'Edit device authorization'}</summary>${review?`<p class="note">Not authorized · ordinary authorization is revoked.${device.roles.includes('control')?' Control membership remains active.':''} Review these previous settings before granting access again.</p>`:''}<form id="device-policy-form" ${draftAttributes()} data-device-id="${esc(id)}"><section data-device-access><div class="sectionhead"><h2>${headingIcon('ssot')}Available policies</h2>${policyCreateButton()}</div><div data-policy-choices>${policyChoices(value.policy_ids,list(projection.policies),id)}</div></section><details class="invitation-settings" ${new URLSearchParams(location.search).get('edit')==='identity'?'open':''}><summary>Name, roles and delivery inputs</summary><div class="field"><label>Display name</label><input name="name" required value="${esc(value.name)}" ${device.domain_name?'readonly':''}></div><fieldset class="field device-roles"><legend>Ordinary responsibilities</legend>${['access','forward','internet_egress'].map(role=>`<label class="choice"><input name="responsibility" type="checkbox" value="${role}" ${value.roles.includes(role)?'checked':''}>${role}</label>`).join('')}</fieldset><div class="field"><label>Public distribution URLs</label><textarea name="distribution_urls" rows="3">${esc(value.distribution_urls.join('\n'))}</textarea></div><div class="field"><label>DNS resolvers (HTTPS URLs or IP addresses)</label><textarea name="dns_servers" rows="2">${esc(list(value.dns_servers).join('\n'))}</textarea></div></details><div class="device-form-footer"><small data-device-selection-count></small><span id="operation-status" role="alert"></span>${editing?`<a href="/devices/${encodeURIComponent(id)}?section=${new URLSearchParams(location.search).get('edit')==='identity'?'identity':'access'}" data-nav>Cancel</a>`:''}<button class="primary" type="submit">${review?'Grant ordinary authorization':'Save device access'}</button>${review?'':`<button type="button" class="danger" data-revoke-device="${esc(id)}">Revoke ordinary authorization</button>`}</div></form></details>`;
  const form=container.querySelector('form');form.querySelector('[data-device-access]').hidden=!value.roles.includes('access');for(const choice of form.querySelectorAll('[name=policy_id]'))choice.disabled=!value.roles.includes('access')||choice.hasAttribute('data-policy-unavailable');syncDevicePolicyChoices(form);
 }
 
@@ -774,7 +776,7 @@ function devicePage(id){
  }).join('')||'<p class="dim">No policies assigned.</p>';
  const servicePaths=policyGroups.filter(group=>group.service).map(({service,items})=>{
   const chosen=paths.filter(value=>value.service_id===service.id&&items.some(item=>item.available&&item.id===value.policy_id)&&currentSelection(value));
-  return `<section class="device-service-path" data-device-service-path="${esc(service.id)}"><div class="sectionhead"><div><b>${esc(service.name||service.id)}</b><small>${service.kind==='local_network'?'Shared LAN':'Internet'}</small></div><a href="/routing?${new URLSearchParams({device:id,service:service.id})}" data-nav>View live paths →</a></div><p>${chosen.length===1?esc(pathLabel(chosen[0])):'Unknown · no current selected path'}</p><small>${chosen.length===1?badge(chosen[0].availability):'Awaiting path and business results for the current configuration.'}</small></section>`;
+  return `<section class="device-service-path" data-device-service-path="${esc(service.id)}"><div class="sectionhead"><div><b>${esc(service.name||service.id)}</b><small>${service.kind==='local_network'?'Shared LAN':service.kind==='node'?'Node service':'Internet'}</small></div><a href="/routing?${new URLSearchParams({device:id,service:service.id})}" data-nav>View live paths →</a></div><p>${chosen.length===1?esc(pathLabel(chosen[0])):'Unknown · no current selected path'}</p><small>${chosen.length===1?badge(chosen[0].availability):'Awaiting path and business results for the current configuration.'}</small></section>`;
  }).join('');
  const resources=list(runtime?.resources).map(resource=>`<tr><td>${resource.public_key?'WG listener':'TLS listener'}</td><td class="mono">${esc(resource.resource_id)}<small>${esc(resource.listener_id)}</small></td><td>${current?'Current signed listener readback':'Historical listener readback'}</td><td>${current?esc(runtime.state):'Unknown'}<small>A listener report is not transport availability</small></td></tr>`).join('');
  const links=list(projection.links).filter(link=>link.from===id||link.to===id).map(link=>`<tr><td>Relay link</td><td><a href="/topology?link=${encodeURIComponent(link.id)}" data-nav>${esc(link.id)}</a><small>${esc(link.from+' → '+link.to)}</small></td><td>${esc(link.transport)} · ${esc(short(link.spec_digest))}</td><td>${badge(link.availability)}${linkHistoryHTML(projection,link,histories.get('link:'+link.id))}</td></tr>`).join('');
@@ -859,10 +861,15 @@ function devicePage(id){
     <div class="sectionhead"><h2>${headingIcon('users')}Identity & actions</h2><a href="${url}?edit=identity" data-nav>Edit roles →</a></div>
     <dl class="device-facts">
      <dt>Device ID</dt><dd class="mono">${esc(id)}</dd>
+     ${device.domain_name?`<dt>Loom name</dt><dd class="mono">${esc(device.domain_name)}</dd>`:''}
      <dt>Roles</dt><dd>${esc(roles.join(' + '))}</dd>
      <dt>Authorization</dt><dd class="${authorizationTone}">${authorization}</dd>
      <dt>WG public key</dt><dd class="mono">${esc(device.wireguard_public_key||'Not registered')}</dd>
     </dl>
+    ${device.authorized&&canOperate('node_name.put')?`<form data-node-name-form data-node-id="${esc(id)}" class="intent-actions">
+     <label>Device name <input name="name" value="${esc(device.name)}" required></label>
+     <button type="submit">Rename device</button><span role="status"></span>
+    </form>`:''}
     ${inviteRecord?`<div class="device-identity-joining">${inviteRecord}</div>`:''}
     ${!hasAccess?'<div id="device-access-editor"></div>':''}
     ${readd||deleteAction?`<section class="device-open-section device-actions">
@@ -1046,7 +1053,12 @@ function reviewedLANMapping(form){
  return null;
 }
 function updateLANForm(form,changed=''){
- const kind=form.elements.kind.value,lan=kind==='local_network',original=JSON.parse(form.dataset.service||'{}');
+ const kind=form.elements.kind.value,lan=kind==='local_network',node=kind==='node',original=JSON.parse(form.dataset.service||'{}');
+ const nodeFields=form.querySelector('[data-node-service-fields]');
+ if(nodeFields){
+  nodeFields.hidden=!node;
+  for(const input of nodeFields.querySelectorAll('input,select'))input.disabled=!node;
+ }
  updateServiceIdentity(form,changed);
  form.querySelector('[data-internet-fields]').hidden=kind!=='internet';
  const probeFields=form.querySelector('[data-service-probe-fields]');
@@ -1108,7 +1120,7 @@ function rangeDraft(service){
 function rangeSummary(id){return list(projection.internet_range_summaries).find(value=>value.service_id===id)}
 function rangeLabel(summary){return summary.mode==='default'?'Default Internet':summary.mode==='endpoint'?'Exact endpoint':'Internet range'}
 function serviceAllowsProbes(kind,summary){
- return kind==='internet'&&(summary?['endpoint','group'].includes(summary.mode):!projection.range_frontier);
+ return kind==='internet'&&(summary?['endpoint','group'].includes(summary.mode):!projection.scoped_internet);
 }
 function serviceRangeSection(summary,tabPanel){
  if(!summary)return '';
@@ -1308,13 +1320,36 @@ function selectServiceTab(tab){
  history.replaceState(history.state,'',url);
  initServiceRange();
 }
+function nodeServiceFields(value){
+ const service=value.node_service||{};
+ const devices=list(projection.devices).filter(device=>device.authorized&&list(device.roles).includes('access')&&device.domain_name);
+ return `<section data-node-service-fields ${value.kind==='node'?'':'hidden'}>
+  <div class="field"><label>Target device
+   <select name="node_target" required><option value="">Select a device</option>${devices.map(device=>
+    `<option value="${esc(device.id)}" ${device.id===service.node_id?'selected':''}>${esc(device.domain_name)}</option>`
+   ).join('')}</select></label></div>
+  <div class="field"><label>Local service address
+   <select name="node_loopback">
+    <option value="127.0.0.1">127.0.0.1</option>
+    <option value="::1" ${service.loopback==='::1'?'selected':''}>::1</option>
+   </select></label></div>
+  <div class="field"><label>TCP ports <input name="node_tcp_ports" value="${esc(list(service.tcp_ports).join(', '))}"></label></div>
+  <div class="field"><label>UDP ports <input name="node_udp_ports" value="${esc(list(service.udp_ports).join(', '))}"></label></div>
+ </section>`;
+}
+function nodeServicePorts(input){
+ const values=String(input||'').split(/[,\s]+/).filter(Boolean);
+ if(values.some(value=>!/^[1-9][0-9]*$/.test(value)||Number(value)>65535))throw Error('Enter ports from 1 through 65535.');
+ return [...new Set(values.map(Number))].sort((left,right)=>left-right);
+}
 function servicesPage(){
  const params=new URLSearchParams(location.search);if(params.get('tab')==='dns'){dnsPage();return}if(params.get('tab')==='probes'){notFoundPage();return}
- const all=list(projection.services).sort((a,b)=>(a.name||a.id).localeCompare(b.name||b.id)),creating=params.get('new')==='1',value=creating?{id:'',name:'',kind:['internet','local_network'].includes(params.get('kind'))?params.get('kind'):'',restrict_to_probe_targets:false}:params.has('service')?all.find(v=>v.id===params.get('service')):all[0];
+ const all=list(projection.services).sort((a,b)=>(a.name||a.id).localeCompare(b.name||b.id)),creating=params.get('new')==='1',value=creating?{id:'',name:'',kind:['internet','local_network','node'].includes(params.get('kind'))?params.get('kind'):'',restrict_to_probe_targets:false}:params.has('service')?all.find(v=>v.id===params.get('service')):all[0];
  app.className='network-page page-services';
- const catalog=all.map(v=>{const related=list(projection.policies).filter(p=>p.service_id===v.id),used=list(projection.devices).filter(d=>d.authorized&&list(d.policy_ids).some(id=>related.some(p=>p.id===id))),search=[v.id,v.name,...list(v.probe_urls),v.local_network?.virtual_prefix,v.local_network?.local_prefix,v.local_network?.gateway_node_id].join(' ');return `<a class="service-item ${v.id===value?.id?'selected':''}" href="${esc(intentLink('/services',{service:v.id}))}" data-nav aria-current="${v.id===value?.id?'page':'false'}" data-catalog-search="${esc(search)}"><b>${esc(v.name||v.id)}</b><small>${v.kind==='local_network'?`Shared LAN · ${esc(v.local_network.virtual_prefix)}`:rangeSummary(v.id)?rangeLabel(rangeSummary(v.id)):typeof v.restrict_to_probe_targets!=='boolean'?'Historical definition':v.restrict_to_probe_targets?`Internet · ${list(v.probe_urls).length} probe URLs only`:'Ordinary Internet'}</small><small>${used.length} device(s) · ${related.length} policies</small></a>`}).join('');
+ const catalog=all.map(v=>{const related=list(projection.policies).filter(p=>p.service_id===v.id),used=list(projection.devices).filter(d=>d.authorized&&list(d.policy_ids).some(id=>related.some(p=>p.id===id))),search=[v.id,v.name,...list(v.probe_urls),v.local_network?.virtual_prefix,v.local_network?.local_prefix,v.local_network?.gateway_node_id].join(' ');return `<a class="service-item ${v.id===value?.id?'selected':''}" href="${esc(intentLink('/services',{service:v.id}))}" data-nav aria-current="${v.id===value?.id?'page':'false'}" data-catalog-search="${esc(search)}"><b>${esc(v.name||v.id)}</b><small>${v.kind==='local_network'?`Shared LAN · ${esc(v.local_network.virtual_prefix)}`:v.kind==='node'?'Node service':rangeSummary(v.id)?rangeLabel(rangeSummary(v.id)):typeof v.restrict_to_probe_targets!=='boolean'?'Historical definition':v.restrict_to_probe_targets?`Internet · ${list(v.probe_urls).length} probe URLs only`:'Ordinary Internet'}</small><small>${used.length} device(s) · ${related.length} policies</small></a>`}).join('');
  const related=list(projection.policies).filter(v=>v.service_id===value?.id);
  const summary=rangeSummary(value?.id),mapping=value?.local_network;
+ const nodeRoute=list(projection.node_service_routes).find(route=>route.node_id===value?.node_service?.node_id);
  const allowsProbes=serviceAllowsProbes(value?.kind,summary);
  const scope=summary?`<div class="service-scope internet-scope" role="group" aria-label="Saved traffic range">
    <b>${rangeLabel(summary)}</b>
@@ -1327,20 +1362,24 @@ function servicesPage(){
    <div><span class="label">Virtual prefix</span><b class="mono">${esc(mapping.virtual_prefix)}</b></div>
    <div><span class="label">Local prefix</span><b class="mono">${esc(mapping.local_prefix)}</b></div>
    <div><span class="label">Fixed gateway</span><b>${esc(list(projection.devices).find(device=>device.id===mapping.gateway_node_id)?.name||mapping.gateway_node_id)}</b></div>
-  </div>`:'';
+  </div>`:value?.kind==='node'&&!creating?`<div class="service-scope lan-scope" aria-label="Node service route">
+    <div><span class="label">Node name</span><b class="mono">${esc(nodeRoute?.name||'Unavailable')}</b></div>
+    <div><span class="label">Gateway</span><b>${esc(list(projection.devices).find(device=>device.id===nodeRoute?.gateway_node_id)?.name||nodeRoute?.gateway_node_id||'Unavailable')}</b></div>
+    <div><span class="label">Receive channel</span><b>${esc(({available:nodeRoute?.transport==='wireguard'?'Connected over WireGuard':'Connected over Hy2',unavailable:'Disconnected',local:'Local to gateway'})[nodeRoute?.channel]||'Unknown')}</b></div>
+   </div>`:'';
  const editor=value?`<section class="service-editor intent-editor"><div class="sectionhead"><h2>${headingIcon('services')}${creating?'New service':esc(value.name||value.id)}</h2><span class="tiny dim">${value.id?'Service ID · '+esc(value.id):'New draft'}</span></div>${scope}<form id="service-form" data-service="${esc(JSON.stringify(value))}" data-creating="${creating}" data-probes-supported="${allowsProbes}" ${draftAttributes()}>
- <div class="field service-kind" ${creating?'':'hidden'}><label for="service-kind">Service kind</label><select id="service-kind" name="kind" required ${creating?'':'disabled'}><option value="" disabled ${value.kind?'':'selected'}>Select a service kind</option><option value="internet" ${value.kind==='internet'?'selected':''}>Internet</option><option value="local_network" ${value.kind==='local_network'?'selected':''}>Local network</option></select></div>
+ <div class="field service-kind" ${creating?'':'hidden'}><label for="service-kind">Service kind</label><select id="service-kind" name="kind" required ${creating?'':'disabled'}><option value="" disabled ${value.kind?'':'selected'}>Select a service kind</option><option value="internet" ${value.kind==='internet'?'selected':''}>Internet</option><option value="local_network" ${value.kind==='local_network'?'selected':''}>Local network</option>${canOperate('node_name.put')||value.kind==='node'?`<option value="node" ${value.kind==='node'?'selected':''}>Node service</option>`:''}</select></div>
  <div class="service-basics">
   <div class="service-identity">${value.id?`<input type="hidden" name="id" value="${esc(value.id)}">`:`<div class="field"><label for="service-id">Service ID</label><div class="service-prefixed-input"><span id="service-id-prefix" data-service-prefix="id" hidden></span><input id="service-id" name="id" required aria-describedby="service-id-prefix" ${value.kind?'':'disabled'}></div></div>`}
    <div class="field"><label for="service-name">Display name</label><div class="service-prefixed-input"><span id="service-name-prefix" data-service-prefix="name" hidden></span><input id="service-name" name="name" required aria-describedby="service-name-prefix" ${value.kind?'':'disabled'} value="${esc(value.kind==='local_network'&&value.name.startsWith('Local-')?value.name.slice(6):value.name)}"></div></div>
   </div>
-  ${allowsProbes||creating&&!projection.range_frontier?`<section data-service-probe-fields ${allowsProbes?'':'hidden'}>
+  ${allowsProbes||creating&&!projection.scoped_internet?`<section data-service-probe-fields ${allowsProbes?'':'hidden'}>
    <div class="field"><div class="service-probe-label"><label for="service-probe-urls">Probe URLs (optional)</label><small id="service-probe-hint">HTTPS, space-separated</small></div>
     <input id="service-probe-urls" name="probe_urls" type="text" aria-describedby="service-probe-hint" placeholder="https://service.example/health" value="${esc(list(value.probe_urls).join(' '))}" ${allowsProbes?'':'disabled'}>
-   </div>${projection.range_frontier?'':`<label class="check"><input type="checkbox" name="restrict_to_probe_targets" ${value.restrict_to_probe_targets?'checked':''}> Only allow these probe targets</label><small>When enabled, access is limited to each URL’s exact domain/IP and port.</small>`}
+   </div>${projection.scoped_internet?'':`<label class="check"><input type="checkbox" name="restrict_to_probe_targets" ${value.restrict_to_probe_targets?'checked':''}> Only allow these probe targets</label><small>When enabled, access is limited to each URL’s exact domain/IP and port.</small>`}
   </section>`:''}
  </div>
- <section data-internet-fields ${value.kind==='internet'?'':'hidden'}>${projection.range_frontier?'':'<p class="dim">Ordinary Internet is allowed unless restricted below. LAN, Loom infrastructure and management access retain their separate authorization.</p>'}</section>${lanServiceFields(value,creating,params.get('gateway'))}
+ <section data-internet-fields ${value.kind==='internet'?'':'hidden'}>${projection.scoped_internet?'':'<p class="dim">Ordinary Internet is allowed unless restricted below. LAN, Loom infrastructure and management access retain their separate authorization.</p>'}</section>${lanServiceFields(value,creating,params.get('gateway'))}${nodeServiceFields(value)}
  <div class="intent-actions service-save">
   <span id="operation-status" role="alert"></span>
   <div class="service-save-context">${creating?'<small>Creates this service and its default access policy.</small>':policyImpact(related.map(p=>p.id))}<small id="lan-save-hint" hidden></small></div>
@@ -1364,7 +1403,13 @@ function dnsPage(){
  const rows=records.map(value=>`<tr data-key="dns-record:${esc(value.id)}" data-dns-record="${esc(value.id)}" ${selected===value.id?'class="selected" aria-selected="true"':''}><td><a href="/services?${esc(new URLSearchParams({tab:'dns',record:value.id,...(query?{q:params.get('q')}: {})}))}" data-nav><b>${esc(value.name)}</b></a><small class="mono">${esc(value.id)}</small></td><td>${value.addresses.map(address=>`<div class="mono">${esc(address)}</div>`).join('')}</td><td>Custom record<small>${counts.get(value.name)>1?'Name conflict · no device DNS answer':'Signed value · device consumption unconfirmed'}</small>${value.service_id?`<a href="/services?service=${encodeURIComponent(value.service_id)}" data-nav>View LAN service →</a>`:''}</td><td><a class="button" href="/services?${esc(new URLSearchParams({tab:'dns',record:value.id,...(query?{q:params.get('q')}: {})}))}" data-nav>${selected===value.id?'Editing':canOperate('dns_record.put')?'Edit':'Inspect'}</a></td></tr>${selected===value.id?`<tr class="dns-expanded" data-key="dns-editor:${esc(value.id)}"><td colspan="4">${editor(value)}</td></tr>`:''}`).join('');
  const systemRow=systemMatches?`<tr data-key="dns-system:control.loom" data-dns-system="control.loom"><td><b>control.loom</b><small>Serving private Web entries</small></td><td>${entries.length?entries.map(v=>`<div class="mono">${esc(v.host)}<small>${esc(controlName(v.control_id))} · port ${v.port}</small></div>`).join(''):'<span class="dim">No publishable entry answers</span>'}</td><td>System generated<small>Reserved · read only</small></td><td><a href="/ssot?section=certificates" data-nav>View Web entries →</a>${entries.length?`<a href="https://control.loom:${entries[0].port}/" target="_blank" rel="noreferrer">Open control.loom</a>`:''}</td></tr>`:'';
  const nameCount=new Set(['control.loom',...all.map(v=>v.name)]).size,answers=all.reduce((total,v)=>total+v.addresses.length,0)+new Set(entries.map(v=>v.host)).size,unknown=selected&&!all.some(v=>v.id===selected);
+ const names=list(projection.devices).filter(device=>device.authorized&&device.domain_name);
+ const nodeNames=names.map(device=>`<li><a href="/devices/${encodeURIComponent(device.id)}?section=identity" data-nav>${esc(device.domain_name)}</a></li>`).join('');
+ const naming=canOperate('scope_ownership.initialize')?
+  '<form data-scope-initialize class="intent-actions"><button type="submit">Confirm existing node names</button><span role="status"></span></form>':
+  nodeNames?`<section><h2>Node names</h2><ul>${nodeNames}</ul></section>`:'';
  app.innerHTML=heading('Private DNS','Manage private names and their addresses. Service access is granted separately.',canOperate('dns_record.put')?'<a class="button primary" href="/services?tab=dns&new=1" data-nav>＋ Add record</a>':'')+intentTabs('dns')+`${unknown?'<p class="note">This DNS record is unavailable. No other record has been opened.</p>':''}<section class="card dns-records"><div class="panel-heading"><h2>${headingIcon('dns')}Private names</h2><span class="tiny dim">${nameCount} names · ${answers} answers</span></div><form class="dns-filters" data-page-filter><input type="hidden" name="tab" value="dns"><label><input aria-label="Search a private name or address" type="search" name="q" value="${esc(params.get('q')||'')}" placeholder="Search a private name or address"></label><button type="submit">Search</button><span class="tiny dim">1 system · ${all.length} custom records</span></form>${table(['NAME','ADDRESSES','SOURCE','ACTION'],systemRow+rows+(creating?`<tr class="dns-expanded" data-key="dns-editor:new"><td colspan="4">${editor({id:'',name:'',addresses:[]})}</td></tr>`:''))}</section>`;
+ app.insertAdjacentHTML('beforeend',naming);
 }
 const configurationReview=createConfigurationReview({api,esc,table,canonical,canOperate,redraw:stableRender,refresh,toast});
 function administrationSidebar(section){
@@ -1411,7 +1456,7 @@ async function saveDefaultServicePolicy(form,service,accepted){
   const target=accepted.target;
   if(!target||target.target_kind!=='service'||target.target_id!==service.id||target.deleted||target.conflicted||target.material_ids.length!==1||target.material_ids[0]!==accepted.material_id)throw Error('Service saved, but its current definition changed. Reopen the service to review its policy.');
   const policy={...suggestPolicyIdentity(service,JSON.parse(form.dataset.targets)),service_id:service.id,action:'allow',entry_scope:{mode:'any',node_ids:[]},relay_scope:{mode:'any',node_ids:[]}};
-  if(service.kind==='internet')Object.assign(policy,{exit_scope:{mode:projection.range_frontier?'none':'any',node_ids:[]},allow_direct:true,local_egress_devices:[]});
+  if(service.kind==='internet')Object.assign(policy,{exit_scope:{mode:projection.scoped_internet?'none':'any',node_ids:[]},allow_direct:true,local_egress_devices:[]});
   form.submission.defaultPolicy=operationBody('policy.put',policy,JSON.parse(form.submission.body).request_id+'-default-policy',[accepted.material_id]);
  }
  const label='Adding default policy…';form.querySelector('[type=submit]').lastChild.textContent=label;form.closest('.intent-editor').querySelector('.submission-message>span:last-child').textContent=label;
@@ -1544,6 +1589,24 @@ document.addEventListener('submit',async event=>{
 
  if(event.target.matches('[data-events-filter]')){event.preventDefault();eventHistory.submit(event.target);return}
  if(event.target.matches('[data-page-filter]')){event.preventDefault();const query=new URLSearchParams(new FormData(event.target));for(const [key,value]of [...query])if(!value)query.delete(key);history.pushState({},'',`${location.pathname}${query.size?'?'+query:''}`);render();return}
+ if(event.target.matches('[data-node-name-form],[data-scope-initialize]')){
+  event.preventDefault();
+  const form=event.target,status=form.querySelector('[role=status]'),button=form.querySelector('button');
+  if(button.disabled)return;
+  button.disabled=true;
+  try{
+   const request=form.matches('[data-node-name-form]')?
+    {operation:'node_name.put',node_id:form.dataset.nodeId,name:form.elements.name.value}:
+    {operation:'scope_ownership.initialize'};
+   const draft=canonical(request);
+   if(form.scopeDraft!==draft){form.scopeDraft=draft;form.scopeRequest=crypto.randomUUID()}
+   await api('/api/control/operations',{method:'POST',body:canonical({...request,schema:3,request_id:form.scopeRequest})});
+   await refresh();
+   render();
+  }catch(error){status.textContent=error.message}
+  finally{button.disabled=false}
+  return;
+ }
  const element=event.target;if(!element.matches('#dns-record-form,#service-form,#policy-form,#device-policy-form,#expected-component-form,#enrollment-form,#admin-certificate-form,#public-trust-form'))return;
  event.preventDefault();if(element.submitting)return;element.submitting=true;const form=new FormData(element),output=element.querySelector('[role=alert]'),ids=name=>String(form.get(name)||'').split(',').map(v=>v.trim()).filter(Boolean).sort();const enrolling=element.id==='enrollment-form';output.textContent=enrolling?'':'Submitting…';
  const finishSubmission=enrolling?beginEnrollmentSubmission(element):beginIntentSubmission(element);
@@ -1568,17 +1631,24 @@ document.addEventListener('submit',async event=>{
   }else if(element.getAttribute('id')==='service-form'){
    operation='service.put';payload={...serviceIdentity(element),kind:element.elements.kind.value};
    if(payload.kind==='local_network')payload.restrict_to_probe_targets=false;
-   if(payload.kind==='internet'&&!projection.range_frontier)payload.restrict_to_probe_targets=form.has('restrict_to_probe_targets');
+   if(payload.kind==='internet'&&!projection.scoped_internet)payload.restrict_to_probe_targets=form.has('restrict_to_probe_targets');
    if(serviceAllowsProbes(payload.kind,rangeSummary(payload.id))){
     const probeURLs=[...new Set(String(form.get('probe_urls')||'').split(/\s+/).filter(Boolean))].sort();
     if(probeURLs.length)payload.probe_urls=probeURLs;
     if(payload.restrict_to_probe_targets&&!probeURLs.length)throw Error('Add a probe URL before restricting access.');
    }
    if(element.dataset.creating==='true'&&!canOperate('policy.put'))throw Error('Creating a service requires access to create its default policy.');
-   if(!['internet','local_network'].includes(payload.kind))throw Error('Choose a service kind before entering its ID and name.');
+   if(!['internet','local_network','node'].includes(payload.kind))throw Error('Choose a service kind before entering its ID and name.');
    if(element.dataset.creating==='true'&&JSON.parse(element.dataset.targets).some(t=>t.target_kind==='service'&&t.target_id===payload.id))throw Error('A new Service needs an unused ID.');
    if(payload.kind==='internet'){
-    dependencies=commandDependencies(element,'service',payload.id)
+    dependencies=commandDependencies(element,'service',payload.id);
+   }else if(payload.kind==='node'){
+    const tcp=nodeServicePorts(form.get('node_tcp_ports')),udp=nodeServicePorts(form.get('node_udp_ports'));
+    if(!tcp.length&&!udp.length)throw Error('Enter at least one TCP or UDP port.');
+    payload.node_service={node_id:String(form.get('node_target')),loopback:String(form.get('node_loopback'))};
+    if(tcp.length)payload.node_service.tcp_ports=tcp;
+    if(udp.length)payload.node_service.udp_ports=udp;
+    dependencies=commandDependencies(element,'service',payload.id,[],undefined,[payload.node_service.node_id]);
    }else{
     const reviewed=reviewedLANMapping(element);
     if(!reviewed||element.lanRequest||element.lanTimer)throw Error('Wait for the address mapping before saving this LAN service.');

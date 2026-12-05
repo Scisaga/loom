@@ -94,7 +94,7 @@ type InternetRangeMigrationGrant struct {
 // current authenticated control's admin projection. Each existing Service is
 // identified explicitly so name changes cannot change the migration target.
 func PreviewInitialInternetRangeMigration(snapshot WebSnapshot, inputs fs.FS, domesticID, internationalID, fallbackID string) (InternetRangeMigrationPreview, error) {
-	if !snapshot.Capabilities.Admin || ValidateID(domesticID) != nil || ValidateID(internationalID) != nil ||
+	if !snapshot.Capabilities.Admin || snapshot.ScopedInternet || ValidateID(domesticID) != nil || ValidateID(internationalID) != nil ||
 		ValidateID(fallbackID) != nil || domesticID == internationalID || domesticID == fallbackID || internationalID == fallbackID {
 		return InternetRangeMigrationPreview{}, errors.New("migration preview requires an admin snapshot and three distinct Service IDs")
 	}
@@ -141,6 +141,10 @@ func PreviewInitialInternetRangeMigration(snapshot WebSnapshot, inputs fs.FS, do
 			Sequence: 1, PreviousDigest: emptyInternetRangeDigest,
 		},
 		Services: []InternetRangeServiceChange{},
+	}
+	if frontier := snapshot.InternetRangeFrontier; frontier != nil {
+		preview.Proposal.Position.Sequence = frontier.Sequence + 1
+		preview.Proposal.Position.PreviousDigest = frontier.Digest
 	}
 	for _, scope := range []InternetRangeMigrationService{
 		{ID: domesticID, Name: current[domesticID].Name, Definition: domestic},

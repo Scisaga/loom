@@ -305,7 +305,7 @@ func cmdClientPolicy(args []string) error {
 	case "enable":
 		preference, err = clientmodel.EnableInternetService(current, lkg.View, rest[1])
 	case "disable":
-		preference, err = clientmodel.DisableInternetService(current, lkg.View, rest[1])
+		preference, err = clientmodel.DisableService(current, lkg.View, rest[1])
 	default:
 		preference, err = clientmodel.ChoosePolicy(current, lkg.View, rest[1])
 	}

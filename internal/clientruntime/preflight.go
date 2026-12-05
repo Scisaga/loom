@@ -80,7 +80,7 @@ func DeriveWindowsRuntimeConfig(view control.DeviceView, profile WindowsRuntimeP
 	if err != nil {
 		return WindowsRuntimeConfig{}, err
 	}
-	body, err := deriveWindowsCapture(source, profile, view.DNSServers, view.DNSRecords, website, connected, secret)
+	body, err := deriveWindowsCapture(source, profile, view.DNSServers, view.NodeServiceDNS(view.PolicyIDs), website, connected, secret)
 	if err != nil {
 		return WindowsRuntimeConfig{}, err
 	}

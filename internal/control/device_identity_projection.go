@@ -41,7 +41,7 @@ func controlOnlyIdentity(projection Projection, id string) (projectedDeviceIdent
 				if found {
 					return projectedDeviceIdentity{}, false
 				}
-				identity = projectedDeviceIdentity{ID: id, Name: invite.Name, DevicePublicKey: binding.DevicePublicKey, Platform: binding.Platform, TransactionID: invite.ID}
+				identity = projectedDeviceIdentity{ID: id, Name: projection.confirmedNodeLabel(id, invite.Name), DevicePublicKey: binding.DevicePublicKey, Platform: binding.Platform, TransactionID: invite.ID}
 				found = true
 			}
 		}
@@ -72,7 +72,7 @@ func controlOnlyIdentity(projection Projection, id string) (projectedDeviceIdent
 					if found {
 						return projectedDeviceIdentity{}, false
 					}
-					identity, found = projectedDeviceIdentity{ID: id, Name: target.DeviceForReview.Name, DevicePublicKey: binding.DevicePublicKey, Platform: binding.Platform, TransactionID: invite.ID}, true
+					identity, found = projectedDeviceIdentity{ID: id, Name: projection.confirmedNodeLabel(id, target.DeviceForReview.Name), DevicePublicKey: binding.DevicePublicKey, Platform: binding.Platform, TransactionID: invite.ID}, true
 				}
 			}
 		}
@@ -95,7 +95,7 @@ func memberBindingFor(projection Projection, id string) (ControlJoinBinding, boo
 
 func identityFor(projection Projection, id string) (projectedDeviceIdentity, bool) {
 	if authorization, found := authorizationFor(projection, id); found {
-		return projectedDeviceIdentity{ID: authorization.ID, Name: authorization.Name, DevicePublicKey: authorization.DevicePublicKey, Platform: authorization.Platform, TransactionID: authorization.TransactionID}, true
+		return projectedDeviceIdentity{ID: authorization.ID, Name: projection.confirmedNodeLabel(id, authorization.Name), DevicePublicKey: authorization.DevicePublicKey, Platform: authorization.Platform, TransactionID: authorization.TransactionID}, true
 	}
 	return controlOnlyIdentity(projection, id)
 }

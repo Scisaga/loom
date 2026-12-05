@@ -107,16 +107,18 @@ func TestTUNDomainDNSCrashRecovery(t *testing.T) {
 		func() {
 			defer func() { _ = command.Process.Kill(); _ = command.Wait() }()
 			deadline := time.Now().Add(5 * time.Second)
-			for {
-				connection, err := net.DialTimeout("tcp", address, 50*time.Millisecond)
-				if err == nil {
-					_ = connection.Close()
-					break
+			for _, listener := range []string{address, api} {
+				for {
+					connection, err := net.DialTimeout("tcp", listener, 50*time.Millisecond)
+					if err == nil {
+						_ = connection.Close()
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("DNS and selector listeners did not become ready", err)
+					}
+					time.Sleep(10 * time.Millisecond)
 				}
-				if time.Now().After(deadline) {
-					t.Fatal("DNS data plane did not become ready", err)
-				}
-				time.Sleep(10 * time.Millisecond)
 			}
 			for _, name := range names {
 				got := query(name)

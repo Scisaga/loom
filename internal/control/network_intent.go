@@ -21,6 +21,7 @@ type Service struct {
 	RestrictToProbeTargets *bool         `json:"restrict_to_probe_targets,omitempty"`
 	ProbeURLs              []string      `json:"probe_urls,omitempty"`
 	LocalNetwork           *LocalNetwork `json:"local_network,omitempty"`
+	NodeService            *NodeService  `json:"node_service,omitempty"`
 	// These two fields preserve exact schema-3 signed originals for historical
 	// signature and causal validation. Writers and runtime reject their shape.
 	AccessScope string           `json:"access_scope,omitempty"`
@@ -277,6 +278,12 @@ type BusinessProbeTarget struct {
 }
 
 func (service Service) Validate() error {
+	if service.Kind == "node" {
+		return service.ValidateCurrent()
+	}
+	if service.NodeService != nil {
+		return errors.New("node target requires a node Service")
+	}
 	if service.RestrictToProbeTargets == nil && !service.HasInternetScope() {
 		return validateHistoricalService(service)
 	}
@@ -284,6 +291,17 @@ func (service Service) Validate() error {
 }
 
 func (service Service) ValidateCurrent() error {
+	if service.Kind == "node" {
+		if ValidateID(service.ID) != nil || ValidateText(service.Name) != nil ||
+			service.NodeService == nil || service.LocalNetwork != nil || service.RestrictToProbeTargets != nil ||
+			service.ProbeURLs != nil || service.AccessScope != "" || service.Matchers != nil {
+			return errors.New("node Service requires only its complete local endpoint")
+		}
+		return service.NodeService.Validate()
+	}
+	if service.NodeService != nil {
+		return errors.New("node target requires a node Service")
+	}
 	if service.HasInternetScope() {
 		if ValidateID(service.ID) != nil {
 			return errors.New("Service identity is invalid")
@@ -389,7 +407,7 @@ func (policy NetworkPolicy) Validate() error {
 
 func (policy NetworkPolicy) ValidateForService(service Service) error {
 	if policy.Validate() != nil || service.Validate() != nil || service.ID != policy.ServiceID ||
-		(service.Kind == "local_network") != (policy.ExitScope == nil) {
+		(service.Kind == "local_network" || service.Kind == "node") != (policy.ExitScope == nil) {
 		return errors.New("Policy shape does not match its Service")
 	}
 	return nil

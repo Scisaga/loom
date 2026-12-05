@@ -157,6 +157,11 @@ func (server *Server) Serve(ctx context.Context) (retErr error) {
 					log.Print("control: LAN allocation follow-up pending; original facts retained")
 				}
 				cancelLAN()
+				scopeCheck, cancelScopes := context.WithTimeout(ctx, 4*time.Second)
+				if err := server.Runtime.reconcileEndedNodeScopes(scopeCheck, server.now()); err != nil && ctx.Err() == nil {
+					log.Print("control: ended node name remains reserved pending majority confirmation")
+				}
+				cancelScopes()
 			}
 			memberCheck, cancelMembers := context.WithTimeout(ctx, 5*time.Second)
 			if err := server.Runtime.ReconcileControlChanges(memberCheck, server.now()); err != nil && ctx.Err() == nil {
@@ -602,7 +607,7 @@ func (server *Server) operation(w http.ResponseWriter, r *http.Request) {
 	}
 	operation, err := DecodeOperation(body)
 	if err != nil {
-		if server.handleRangeOperation(w, r, body) {
+		if server.handleScopeNameOperation(w, r, body) || server.handleRangeOperation(w, r, body) {
 			return
 		}
 		http.Error(w, "invalid canonical operation", http.StatusBadRequest)
@@ -610,7 +615,12 @@ func (server *Server) operation(w http.ResponseWriter, r *http.Request) {
 	}
 	result, extra, err := server.HandleOperation(r.Context(), operation)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		var ownership *ScopeOwnershipConflict
+		if errors.As(err, &ownership) {
+			writeRangeError(w, err)
+		} else {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		}
 		return
 	}
 	// Operation readback concerns this fact, not every device's executable

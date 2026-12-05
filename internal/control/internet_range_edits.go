@@ -11,8 +11,9 @@ import (
 )
 
 type InternetRangeEdits struct {
-	Schema   int                 `json:"schema"`
-	Services []InternetRangeEdit `json:"services"`
+	Schema    int                  `json:"schema"`
+	Services  []InternetRangeEdit  `json:"services"`
+	Ownership []ScopeOwnershipEdit `json:"ownership,omitempty"`
 }
 
 type InternetRangeEdit struct {
@@ -62,8 +63,17 @@ func (edit InternetRangeEdit) Validate() error {
 }
 
 func (edits InternetRangeEdits) Validate() error {
-	if edits.Schema != 3 || len(edits.Services) == 0 {
-		return errors.New("Internet range edits require a nonempty schema-3 batch")
+	if edits.Schema != 3 || edits.Services == nil || (len(edits.Services) == 0) == (len(edits.Ownership) == 0) ||
+		edits.Ownership != nil && len(edits.Ownership) == 0 {
+		return errors.New("range edits require a schema-3 batch of exactly one kind")
+	}
+	for index, edit := range edits.Ownership {
+		if err := edit.Validate(); err != nil {
+			return err
+		}
+		if index > 0 && compareScopeOwners(edits.Ownership[index-1].owner(), edit.owner()) >= 0 {
+			return errors.New("scope ownership edits must be uniquely sorted by owner")
+		}
 	}
 	for i, edit := range edits.Services {
 		if edit.Validate() != nil || i > 0 && edits.Services[i-1].ServiceID >= edit.ServiceID {

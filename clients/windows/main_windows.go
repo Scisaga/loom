@@ -615,7 +615,7 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 	if err != nil {
 		return err
 	}
-	connected, err := clientadapter.ConnectedIPv4Prefixes()
+	connected, err := clientadapter.ConnectedUnderlayPrefixes()
 	if err != nil {
 		return err
 	}

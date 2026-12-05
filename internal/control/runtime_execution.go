@@ -26,6 +26,9 @@ func RuntimeExecutionDigest(view DeviceView) (string, error) {
 	if view.InternetRanges != nil {
 		inputs["internet_ranges"] = *view.InternetRanges
 	}
+	if len(view.NodeServiceRoutes) != 0 {
+		inputs["node_service_routes"] = view.NodeServiceRoutes
+	}
 	return digestContractValue("loom-runtime-execution-v3\x00", inputs)
 }
 

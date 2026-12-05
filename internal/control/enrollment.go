@@ -356,6 +356,7 @@ type DeviceView struct {
 	Endpoints            []EndpointGeneration      `json:"endpoints"`
 	DNSServers           []string                  `json:"dns_servers"`
 	DNSRecords           []DNSRecord               `json:"dns_records,omitempty"`
+	NodeServiceRoutes    []NodeServiceRoute        `json:"node_service_routes,omitempty"`
 	WebEndpoints         []EndpointGeneration      `json:"web_endpoints,omitempty"`
 	PublicTrust          []PublicTrust             `json:"public_trust,omitempty"`
 	ExpectedComponents   []ComponentReadback       `json:"expected_components"`

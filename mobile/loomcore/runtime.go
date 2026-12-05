@@ -331,7 +331,7 @@ func ChooseAndroidPolicy(stateBody []byte, policyID string) ([]byte, error) {
 	return deviceclient.EncodeIdentityState(state)
 }
 
-func DisableAndroidInternetService(stateBody []byte, serviceID string) ([]byte, error) {
+func DisableAndroidService(stateBody []byte, serviceID string) ([]byte, error) {
 	state, err := decodeState(stateBody)
 	if err != nil {
 		return nil, err
@@ -339,7 +339,7 @@ func DisableAndroidInternetService(stateBody []byte, serviceID string) ([]byte, 
 	if state.LKG == nil || state.Preference == nil {
 		return nil, errors.New("no authenticated Android configuration")
 	}
-	next, err := clientmodel.DisableInternetService(*state.Preference, state.LKG.View, serviceID)
+	next, err := clientmodel.DisableService(*state.Preference, state.LKG.View, serviceID)
 	if err != nil {
 		return nil, err
 	}

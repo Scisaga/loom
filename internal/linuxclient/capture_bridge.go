@@ -42,7 +42,8 @@ func bridgeHybridCapture(capture, server string, view control.DeviceView, secret
 			outbounds = append(outbounds, map[string]any{"type": "socks", "tag": tag, "server": "127.0.0.1", "server_port": 61802, "version": "5", "username": tag, "password": secret})
 			continue
 		}
-		if outbound["execution"] != nil || outbound["hop"] != nil || strings.HasPrefix(tag, "transport:") || strings.HasPrefix(tag, "egress:") || strings.HasPrefix(tag, "forward:") || strings.HasPrefix(tag, "wg-base.") {
+		if outbound["execution"] != nil || outbound["hop"] != nil || outbound["node_receiver"] != nil ||
+			strings.HasPrefix(tag, "transport:") || strings.HasPrefix(tag, "egress:") || strings.HasPrefix(tag, "forward:") || strings.HasPrefix(tag, "wg-base.") {
 			continue
 		}
 		outbounds = append(outbounds, outbound)

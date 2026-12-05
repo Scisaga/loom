@@ -18,6 +18,7 @@ type Device struct {
 	Deleted             bool            `json:"deleted"`
 	ID                  string          `json:"id"`
 	Name                string          `json:"name"`
+	DomainName          string          `json:"domain_name,omitempty"`
 	Platform            string          `json:"platform,omitempty"`
 	Roles               []string        `json:"roles"`
 	Endpoint            string          `json:"endpoint,omitempty"`

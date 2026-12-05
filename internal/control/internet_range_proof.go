@@ -64,12 +64,26 @@ type InternetRangeProposal struct {
 	RequestID     string                       `json:"request_id"`
 	ChangesDigest string                       `json:"changes_digest"`
 	Services      []InternetRangeServiceChange `json:"services"`
+	Ownership     []ScopeOwnershipEdit         `json:"ownership,omitempty"`
 }
 
 func (proposal InternetRangeProposal) Validate() error {
 	if proposal.Schema != 3 || proposal.Position.Validate() != nil || ValidateID(proposal.RequestID) != nil ||
-		ValidateDigest(proposal.ChangesDigest) != nil || len(proposal.Services) == 0 {
+		ValidateDigest(proposal.ChangesDigest) != nil || proposal.Services == nil {
 		return errors.New("invalid Internet range proposal")
+	}
+	// The full ownership edits are small. Include them in the proposal so a
+	// device can verify the allocation from the certificate it already receives.
+	if len(proposal.Services) == 0 {
+		edits := InternetRangeEdits{Schema: 3, Services: []InternetRangeEdit{}, Ownership: proposal.Ownership}
+		digest, err := edits.Digest()
+		if err != nil || digest != proposal.ChangesDigest {
+			return errors.New("invalid scope ownership proposal")
+		}
+		return nil
+	}
+	if proposal.Ownership != nil {
+		return errors.New("Internet range proposal cannot include node or DNS ownership")
 	}
 	var changesRange bool
 	for i, change := range proposal.Services {

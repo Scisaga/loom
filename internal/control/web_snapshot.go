@@ -11,6 +11,7 @@ import (
 // accepted as an operation or used to restore authority.
 type WebSnapshot struct {
 	InternetRangeFrontier  *InternetRangeFrontier        `json:"range_frontier,omitempty"`
+	ScopedInternet         bool                          `json:"scoped_internet,omitempty"`
 	InternetRangeSummaries []InternetRangeSummary        `json:"internet_range_summaries,omitempty"`
 	Members                []WebControlMember            `json:"members"`
 	LocalNodeID            string                        `json:"local_node_id"`
@@ -34,11 +35,18 @@ type WebSnapshot struct {
 	Policies               []NetworkPolicy               `json:"policies"`
 	PolicyInvites          []WebPolicyInvite             `json:"policy_invites"`
 	Services               []Service                     `json:"services"`
+	NodeServiceRoutes      []WebNodeServiceRoute         `json:"node_service_routes,omitempty"`
 	LocalNetworkConflicts  []string                      `json:"local_network_conflicts"`
 	Releases               []Release                     `json:"releases"`
 	Publisher              *PublisherStatus              `json:"publisher,omitempty"`
 	Deployments            []Deployment                  `json:"deployments"`
 	Administrators         []WebAdministrator            `json:"administrators"`
+}
+
+type WebNodeServiceRoute struct {
+	NodeServiceRoute
+	Channel   string `json:"channel"`
+	Transport string `json:"transport,omitempty"`
 }
 
 type WebControlMember struct {
@@ -129,6 +137,12 @@ func buildWebSnapshotUsing(projection Projection, admin, local, writable bool, v
 	}
 	if admin && writable {
 		capabilities.Operations = []string{"admin_certificate.delete", "admin_certificate.put", "conflict.resolve", "device.delete", "device.put", "device.revoke", "dns_record.delete", "dns_record.put", "endpoint.put", "expected_component.delete", "expected_component.put", "invite.cancel", "invite.issue", "policy.delete", "policy.put", "public_trust.delete", "public_trust.put", "service.delete", "service.put"}
+		if projection.scopeOwnership == nil {
+			capabilities.Operations = append(capabilities.Operations, "scope_ownership.initialize")
+		} else {
+			capabilities.Operations = append(capabilities.Operations, "node_name.put")
+		}
+		sort.Strings(capabilities.Operations)
 	}
 	devices := projectWebDevices(projection, releases...)
 	warnings := []WebWarning{}
@@ -158,7 +172,7 @@ func buildWebSnapshotUsing(projection Projection, admin, local, writable bool, v
 		warnings = append(warnings, WebWarning{Code: "missing_dependencies", Message: "Some authenticated facts await their dependencies; affected targets are unavailable."})
 	}
 	return WebSnapshot{Schema: 3, NetworkID: projection.NetworkID, ControlConfigID: projection.ControlConfigID, Members: members,
-		InternetRangeFrontier: projection.InternetRangeFrontier, InternetRangeSummaries: projection.InternetRangeSummaries,
+		InternetRangeFrontier: projection.InternetRangeFrontier, InternetRangeSummaries: projection.InternetRangeSummaries, ScopedInternet: projection.InternetRanges != nil,
 		EndpointCertificates: []EndpointCertificateReadback{},
 		FactFrontier:         append([]FactFrontier{}, projection.Frontier...), Targets: append([]TargetState{}, projection.Targets...),
 		Capabilities: capabilities, UIState: WebUIState{LocalWritable: writable, Warnings: warnings},
@@ -167,6 +181,6 @@ func buildWebSnapshotUsing(projection Projection, admin, local, writable bool, v
 		DNSRecords:    append([]DNSRecord{}, projection.NetworkIntent.DNSRecords...),
 		PublicTrust:   append([]PublicTrust{}, projection.NetworkIntent.PublicTrust...),
 		WebEndpoints:  append([]EndpointGeneration{}, webEndpoints...),
-		Services:      append([]Service{}, projection.NetworkIntent.Services...), LocalNetworkConflicts: lanConflicts, Releases: []Release{}, Deployments: []Deployment{},
+		Services:      append([]Service{}, projection.NetworkIntent.Services...), NodeServiceRoutes: projectWebNodeServiceRoutes(projection), LocalNetworkConflicts: lanConflicts, Releases: []Release{}, Deployments: []Deployment{},
 		Administrators: projectWebAdministrators(projection)}
 }

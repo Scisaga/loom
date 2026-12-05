@@ -633,6 +633,23 @@ definition 是新范围定义，删除时省略。metadata 可同时写入 `name
 该 Service 的所审范围得到，并与重新导入定义生成的清单一致。全批通过归属验证后才替换投影。
 新增或删除一侧没有 Service 时，以规范空清单参加差量计算；持有 Service 的一侧必须给出实际清单。
 
+节点名称、普通 DNS 名称及节点服务端口沿同一范围位置确认。该位置的提案和完整编辑都带显式空
+`services:[]` 与非空 `ownership`，两者的 `ownership` 必须相同。每项为 `kind,id,before,after`，
+kind 为 `node`、`dns_record` 或 `node_service`。节点项可带 `before_invite`、`after_invite`，绑定
+待终结的原邀请事务。编辑按 kind 和 ID 排序，同批唯一。before 和 after 是显式的有序唯一键集，
+包括空集，须精确匹配前状态。节点和普通记录以规范小写 `.loom` 名称作为键并共享归属，
+保留 `control.loom`。节点服务的键为 `NodeID`、一个 NUL 和 `tcp:<port>` 或 `udp:<port>`。
+证书证明覆盖完整键变更，设备重放相同投影核对名称、端口和普通 DNS。历史 Internet 提案与编辑原件
+保持原字节。只有 Internet 范围业务产生 `DeviceView.internet_ranges`，仅有名称或端口确认时仍交付
+原样式的普通互联网配置和完整范围前沿证明。
+
+节点 Service 的 wire 值为 `id,kind,name,node_service`，kind 为 `node`，node_service 固定
+`node_id,loopback,tcp_ports?,udp_ports?`。回环值仅可用 `127.0.0.1` 或 `::1`，各非空端口列表
+用升序唯一的 1–65535 整数表示，至少提供一个列表。`DeviceView.node_service_routes` 只在非空时
+交付，按 NodeID 排序，项为 `node_id,name,gateway_node_id`。内部 AAAA 从网络、节点和规范名称
+确定性推导。运行时上报的可选 `node_service_channels` 属于签名 `RuntimeReadback`，按 NodeID 排序，
+每项仅有 `node_id,transport`。空列表表示本次实际回读未发现活跃通道，省略表示本次未取得读回。
+
 投票的签名体为 `schema,position,round,proposal_digest,voter_control_id`，域为
 `loom-internet-range-vote-v3\0`。承诺的签名体为 `schema,position,round,responder_control_id,accepted?`，
 域为 `loom-internet-range-promise-v3\0`。accepted 是该成员同位置严格更早轮次的完整签名投票；
@@ -652,7 +669,7 @@ DeviceView 只给每个执行所需 Service 的范围摘要。沿私有配置入
 拒绝回退、同序异值和缺失证明依赖。
 
 范围位置使用 `range_frontier:{sequence,digest}`，证明使用 `range_proof:[]InternetRangeCertificate`。
-配套的 `DeviceView.internet_ranges` 是按 ServiceID 显式排序的 `[{service_id,digest}]`。每个
+Internet 范围的 `DeviceView.internet_ranges` 是按 ServiceID 显式排序的 `[{service_id,digest}]`。每个
 互联网 Service 恰有一项。完整证明必须连续，并且起始于固定空前沿。后继成员表的
 `range_seal` 固定前表的最终位置。对应旧表的全部证明必须恰好复原该位置，历史成员表未带封存时
 其范围前沿仍为空。当前引用须等于证明产生的最新摘要；普通新建的无键 Service 引用规范空清单，

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"loom/internal/clientmodel"
+	"loom/internal/control"
 	"loom/protocol"
 	"maps"
 	"net"
@@ -250,6 +251,29 @@ func (selector *HTTPSelector) CloseServiceConnections(ctx context.Context, servi
 		}
 	}
 	return nil
+}
+
+func (selector *HTTPSelector) NodeServiceChannels(ctx context.Context, view control.DeviceView) *[]protocol.NodeServiceChannel {
+	qualified := map[string]bool{}
+	for _, route := range view.NodeServiceRoutes {
+		if route.GatewayNodeID == view.DeviceID && route.NodeID != view.DeviceID {
+			qualified[route.NodeID] = true
+		}
+	}
+	if len(qualified) == 0 {
+		return nil
+	}
+	body, err := selector.request(ctx, http.MethodGet, "/loom/node-services", nil)
+	var channels []protocol.NodeServiceChannel
+	if err != nil || json.Unmarshal(body, &channels) != nil || channels == nil {
+		return nil
+	}
+	for i, channel := range channels {
+		if channel.Validate() != nil || !qualified[channel.NodeID] || i > 0 && channels[i-1].NodeID >= channel.NodeID {
+			return nil
+		}
+	}
+	return &channels
 }
 
 func WaitSelector(ctx context.Context, selector Selector, scopes []string) error {

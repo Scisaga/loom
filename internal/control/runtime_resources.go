@@ -104,6 +104,7 @@ func projectViewResources(projection Projection, view *DeviceView) error {
 	serving := containsString(view.Responsibilities, "forward") || containsString(view.Responsibilities, "internet_egress")
 	relevant := map[string]bool{}
 	usedServices := map[string]bool{}
+	nodeRoutes := map[string]NodeServiceRoute{}
 	// Qualification comes from current device responsibilities, never names.
 	for _, policy := range projection.NetworkIntent.Policies {
 		service, found := services[policy.ServiceID]
@@ -111,11 +112,30 @@ func projectViewResources(projection Projection, view *DeviceView) error {
 			continue
 		}
 		final := policy.Action == "allow" && (service.Kind == "internet" && containsString(view.Responsibilities, "internet_egress") || service.Kind == "local_network" && containsString(view.Responsibilities, "forward")) && policy.permitsEndpoint(service, view.DeviceID)
-		if containsString(view.PolicyIDs, policy.ID) || serving && policy.Action == "allow" && (final || containsString(view.Responsibilities, "forward") && (policy.EntryScope.Allows(view.DeviceID) || policy.RelayScope.Allows(view.DeviceID))) {
+		var nodeRoute NodeServiceRoute
+		if service.NodeService != nil {
+			var ok bool
+			nodeRoute, ok = projection.nodeServiceRoute(service.NodeService.NodeID)
+			if !ok {
+				continue
+			}
+		}
+		if containsString(view.PolicyIDs, policy.ID) || policy.Action == "allow" &&
+			(nodeRoute.NodeID == view.DeviceID || nodeRoute.GatewayNodeID == view.DeviceID ||
+				serving && (final || containsString(view.Responsibilities, "forward") && (policy.EntryScope.Allows(view.DeviceID) || policy.RelayScope.Allows(view.DeviceID)))) {
 			relevant[policy.ID] = true
 			usedServices[service.ID] = true
+			if nodeRoute.NodeID != "" {
+				nodeRoutes[nodeRoute.NodeID] = nodeRoute
+			}
 		}
 	}
+	for _, route := range nodeRoutes {
+		view.NodeServiceRoutes = append(view.NodeServiceRoutes, route)
+	}
+	sort.Slice(view.NodeServiceRoutes, func(i, j int) bool {
+		return view.NodeServiceRoutes[i].NodeID < view.NodeServiceRoutes[j].NodeID
+	})
 	view.Services = []Service{}
 	view.Policies = []NetworkPolicy{}
 	view.Resources = []TransportResource{}
@@ -150,7 +170,9 @@ func projectViewResources(projection Projection, view *DeviceView) error {
 				ids = append(ids, id)
 			}
 		}
-		visible := device.ID == view.DeviceID || containsString(device.Responsibilities, "forward") || containsString(device.Responsibilities, "internet_egress") || serving && containsString(device.Responsibilities, "access") && len(ids) > 0
+		visible := device.ID == view.DeviceID || nodeRoutes[device.ID].NodeID != "" || containsString(device.Responsibilities, "forward") ||
+			containsString(device.Responsibilities, "internet_egress") ||
+			(serving || nodeRoutes[view.DeviceID].NodeID != "") && containsString(device.Responsibilities, "access") && len(ids) > 0
 		if !visible {
 			continue
 		}

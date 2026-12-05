@@ -41,6 +41,13 @@ func stableExits(view DeviceView, policy NetworkPolicy, service Service) []strin
 	if policy.Action != "allow" || service.LocalNetwork != nil && !service.LocalNetwork.Enabled {
 		return values
 	}
+	if service.NodeService != nil {
+		route, found := view.NodeServiceRoute(service.NodeService.NodeID)
+		if !found {
+			return []string{}
+		}
+		return []string{route.GatewayNodeID}
+	}
 	role := "internet_egress"
 	if service.Kind == "local_network" {
 		role = "forward"
@@ -109,6 +116,9 @@ func senderMayAuthenticate(view DeviceExecution, sender ViewNode, resource Trans
 	if sender.ID == resource.OwnerNodeID {
 		return false
 	}
+	if nodeMayAttach(view.DeviceView, sender.ID, resource) {
+		return true
+	}
 	if containsString(sender.Responsibilities, "forward") {
 		return true
 	}
@@ -136,6 +146,9 @@ func validateStableView(view DeviceView) error {
 		}
 	}
 	nodes := viewNodes(view)
+	if err := validateNodeServiceRoutes(view, nodes); err != nil {
+		return err
+	}
 	wgKeys := map[string]string{}
 	for id, node := range nodes {
 		if node.WireGuardPublicKey == "" {

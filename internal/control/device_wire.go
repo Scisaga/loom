@@ -195,11 +195,12 @@ func (value ReportPreference) Validate() error {
 }
 
 type RuntimeReadback struct {
-	State                string              `json:"state"`
-	AppliedViewDigest    string              `json:"applied_view_digest"`
-	PermissionViewDigest string              `json:"permission_view_digest,omitempty"`
-	ErrorCode            string              `json:"error_code"`
-	Resources            *[]ResourceReadback `json:"resources,omitempty"`
+	State                string                         `json:"state"`
+	AppliedViewDigest    string                         `json:"applied_view_digest"`
+	PermissionViewDigest string                         `json:"permission_view_digest,omitempty"`
+	ErrorCode            string                         `json:"error_code"`
+	Resources            *[]ResourceReadback            `json:"resources,omitempty"`
+	NodeServiceChannels  *[]protocol.NodeServiceChannel `json:"node_service_channels,omitempty"`
 }
 
 type ResourceReadback struct {
@@ -279,6 +280,16 @@ func (runtime RuntimeReadback) Validate() error {
 		for index, value := range *runtime.Resources {
 			if value.Validate() != nil || index > 0 && (*runtime.Resources)[index-1].ResourceID >= value.ResourceID {
 				return errors.New("resource readbacks are invalid or not uniquely sorted")
+			}
+		}
+	}
+	if runtime.NodeServiceChannels != nil {
+		if runtime.State != "running" || *runtime.NodeServiceChannels == nil {
+			return errors.New("node Service channels require a running instance and explicit readback")
+		}
+		for i, channel := range *runtime.NodeServiceChannels {
+			if channel.Validate() != nil || i > 0 && (*runtime.NodeServiceChannels)[i-1].NodeID >= channel.NodeID {
+				return errors.New("node Service channels must be valid and uniquely sorted")
 			}
 		}
 	}

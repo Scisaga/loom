@@ -45,11 +45,11 @@ func orderedIDs(values []string) bool {
 	return true
 }
 func (policy HopPolicy) Validate() error {
-	if ValidateID(policy.PolicyID) != nil || ValidateID(policy.ServiceID) != nil || policy.Kind != "internet" && policy.Kind != "local_network" || !orderedIDs(policy.Origins) || !orderedIDs(policy.Exits) || !orderedIDs(policy.Nodes) || policy.EntryScope.Validate() != nil || policy.RelayScope.Validate() != nil || policy.MaxHops < 0 || policy.Edges == nil {
+	if ValidateID(policy.PolicyID) != nil || ValidateID(policy.ServiceID) != nil || policy.Kind != "internet" && policy.Kind != "local_network" && policy.Kind != "node" || !orderedIDs(policy.Origins) || !orderedIDs(policy.Exits) || !orderedIDs(policy.Nodes) || policy.EntryScope.Validate() != nil || policy.RelayScope.Validate() != nil || policy.MaxHops < 0 || policy.Edges == nil {
 		return errors.New("invalid receiving Policy projection")
 	}
-	if policy.Kind == "local_network" && len(policy.Exits) > 1 {
-		return errors.New("LAN requires its one fixed gateway")
+	if policy.Kind != "internet" && len(policy.Exits) > 1 {
+		return errors.New("private Service requires one gateway")
 	}
 	nodes := idSet(policy.Nodes)
 	for _, exit := range policy.Exits {
@@ -168,7 +168,7 @@ func (policy *CompiledPolicy) Admit(value PathContext, permission HopPermission)
 		}
 	}
 	if permission.ReceiverID == value.FinalExitID {
-		if policy.kind == "internet" && !permission.InternetEgress || policy.kind == "local_network" && !permission.LANGateway {
+		if policy.kind == "internet" && !permission.InternetEgress || policy.kind != "internet" && !permission.LANGateway {
 			return PathContext{}, errors.New("receiver cannot provide this final egress")
 		}
 	} else if !permission.Forward {

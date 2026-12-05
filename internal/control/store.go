@@ -505,6 +505,9 @@ func cloneAuthorityProjection(p Projection) Projection {
 	if err != nil {
 		return Projection{}
 	}
+	// The certified ownership projection is immutable and deliberately absent
+	// from the ordinary JSON shape.
+	copy.scopeOwnership = p.scopeOwnership
 	return copy
 }
 func (a *Authority) Genesis() (Material, error) {

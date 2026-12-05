@@ -62,3 +62,27 @@ func TestScopedPolicyChoiceKeepsOtherServicesAndOneDefault(t *testing.T) {
 		t.Fatal("revoking a scoped choice changed an unrelated fallback", err)
 	}
 }
+
+func TestNodeServiceRequiresExplicitSelection(t *testing.T) {
+	for _, scoped := range []bool{false, true} {
+		view := control.DeviceView{Responsibilities: []string{"access"}, PolicyIDs: []string{"demo-policy"},
+			Services: []control.Service{{ID: "demo-service", Kind: "node", NodeService: &control.NodeService{}}},
+			Policies: []control.NetworkPolicy{{ID: "demo-policy", ServiceID: "demo-service", Action: "allow"}}}
+		if scoped {
+			view.InternetRanges = new([]control.InternetRangeReference{})
+		}
+		const scope = "node:demo-service"
+		initial := InitialPreference(view)
+		if initial.PolicyForScope(scope) != "" || !slices.Contains(SelectorScopes(view), scope) {
+			t.Fatal("a grant implicitly selected Node Service or omitted its selector")
+		}
+		selected, err := ChoosePolicy(initial, view, "demo-policy")
+		if err != nil || selected.PolicyForScope(scope) != "demo-policy" || !slices.Equal(ChangedSelectorScopes(initial, selected, view), []string{scope}) {
+			t.Fatal("node policy did not select the real native scope", err)
+		}
+		inactive, err := DisableService(selected, view, "demo-service")
+		if err != nil || !inactive.Equal(initial) || ValidatePreferenceChange(selected, inactive, view) != nil {
+			t.Fatal("node Service did not return to its disabled choice", err)
+		}
+	}
+}

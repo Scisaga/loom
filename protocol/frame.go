@@ -27,6 +27,7 @@ const (
 	OpenDatagram  Operation = 8
 	JoinDatagram  Operation = 9
 	BindDatagram  Operation = 10
+	AttachNode    Operation = 11
 )
 
 var requestMagic = []byte{'L', 'O', 'O', 'M', Schema}
@@ -45,6 +46,10 @@ type Request struct {
 
 func (value Request) Validate(maxNodes int) error {
 	switch value.Operation {
+	case AttachNode:
+		if value.PolicyID != "" || value.Context != nil || value.Host != "" || value.Port != 0 || value.SessionID != 0 {
+			return errors.New("node attachment carries no business target")
+		}
 	case TransportEcho, AdmissionEcho:
 		if value.Operation == TransportEcho && value.PolicyID != "" || value.Operation == AdmissionEcho && ValidateID(value.PolicyID) != nil {
 			return errors.New("echo has an invalid Policy purpose")
@@ -78,7 +83,7 @@ func (value Request) Marshal(maxNodes int) ([]byte, error) {
 	body := append([]byte{}, requestMagic...)
 	body = append(body, byte(value.Operation))
 	body = append(body, value.Nonce[:]...)
-	if value.Operation != TransportEcho {
+	if value.Operation != TransportEcho && value.Operation != AttachNode {
 		body = appendText(body, value.PolicyID)
 	}
 	if value.Context != nil {
@@ -112,7 +117,7 @@ func UnmarshalRequest(body []byte, maxNodes int) (Request, error) {
 	value := Request{Operation: Operation(body[len(requestMagic)])}
 	copy(value.Nonce[:], body[len(requestMagic)+1:len(requestMagic)+17])
 	r := reader{body: body, offset: len(requestMagic) + 17}
-	if value.Operation != TransportEcho {
+	if value.Operation != TransportEcho && value.Operation != AttachNode {
 		var err error
 		value.PolicyID, err = r.text(MaxIDBytes)
 		if err != nil {

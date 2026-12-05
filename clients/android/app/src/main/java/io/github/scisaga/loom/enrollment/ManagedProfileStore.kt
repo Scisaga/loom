@@ -42,9 +42,7 @@ data class ManagedProfile(
     internal val selectorScopes by lazy { JSONArray(serviceScopes).let { array -> List(array.length(), array::getString) } }
 
     internal val hasLocalNetwork: Boolean
-        get() = JSONArray(routes).let { values ->
-            (0 until values.length()).any { values.getJSONObject(it).getString("scope").startsWith("local_network:") }
-        }
+        get() = selectorScopes.any { it.startsWith("local_network:") || it.startsWith("node:") }
     internal val requiresUnderlayReadback: Boolean get() = hasWebsite || hasLocalNetwork
 }
 

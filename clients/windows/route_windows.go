@@ -49,8 +49,8 @@ func windowsRouteOptions(view control.DeviceView, preference clientmodel.Prefere
 	}
 	options := []portableRouteOption{}
 	for _, service := range view.Services {
-		if service.HasInternetScope() && preference.InternetServiceEnabled(service.ID) {
-			if next, err := clientmodel.DisableInternetService(preference, view, service.ID); err == nil {
+		if service.HasInternetScope() || service.NodeService != nil {
+			if next, err := clientmodel.DisableService(preference, view, service.ID); err == nil {
 				options = append(options, portableRouteOption{Label: service.Name + " / 停用", ServiceID: service.ID, Preference: next})
 			}
 		}

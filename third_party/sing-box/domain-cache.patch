@@ -34634,3 +34634,1163 @@ index 00000000..a95443fb
 +	}
 +	timer.DelSync()
 +}
+diff --git a/box.go b/box.go
+index 45ba1b9..3880cdf 100644
+--- a/box.go
++++ b/box.go
+@@ -15,6 +15,7 @@ import (
+ 	"github.com/sagernet/sing-box/adapter/outbound"
+ 	"github.com/sagernet/sing-box/common/dialer"
+ 	"github.com/sagernet/sing-box/common/execution"
++	"github.com/sagernet/sing-box/common/nodeservice"
+ 	"github.com/sagernet/sing-box/common/sourcepool"
+ 	"github.com/sagernet/sing-box/common/taskmonitor"
+ 	"github.com/sagernet/sing-box/common/tls"
+@@ -152,6 +153,7 @@ func New(options Options) (*Box, error) {
+ 	service.MustRegister[adapter.EndpointManager](ctx, endpointManager)
+ 	service.MustRegister[adapter.InboundManager](ctx, inboundManager)
+ 	service.MustRegister[adapter.OutboundManager](ctx, outboundManager)
++	service.MustRegister[*nodeservice.Hub](ctx, nodeservice.New())
+ 
+ 	networkManager, err := route.NewNetworkManager(ctx, logFactory.NewLogger("network"), routeOptions)
+ 	if err != nil {
+diff --git a/common/execution/receiver.go b/common/execution/receiver.go
+index 60d162c..eeb0074 100644
+--- a/common/execution/receiver.go
++++ b/common/execution/receiver.go
+@@ -46,6 +46,7 @@ type Receiver struct {
+ 	transportMu sync.Mutex
+ 	current     atomic.Pointer[snapshot]
+ 	ranges      *RangeTable
++	attachments map[*nodeServiceAttachment]struct{}
+ }
+ 
+ func New(options option.ExecutionOptions, ranges ...*RangeTable) (*Receiver, error) {
+@@ -130,9 +131,38 @@ func (r *Receiver) permission(key string, connection P.Connection) (P.HopPermiss
+ 	} else if !s.access {
+ 		return P.HopPermission{}, nil, errors.New("resource is not enabled for ordinary access")
+ 	}
+-	permission := P.HopPermission{SenderID: sender, ReceiverID: s.nodeID, Purpose: purpose, Forward: s.forward, InternetEgress: s.egress, LANGateway: s.forward && p.options.Policy.Kind == "local_network" && slices.Contains(p.options.Policy.Exits, s.nodeID)}
++	permission := P.HopPermission{SenderID: sender, ReceiverID: s.nodeID, Purpose: purpose, Forward: s.forward, InternetEgress: s.egress, LANGateway: s.forward && p.options.Policy.Kind != "internet" && slices.Contains(p.options.Policy.Exits, s.nodeID)}
+ 	return permission, p, nil
+ }
++
++type nodeServiceAttachment struct {
++	key, sender string
++	cancel      context.CancelFunc
++}
++
++func (r *Receiver) NodeServiceAttachment(ctx context.Context, key string) (context.Context, string, func()) {
++	if r == nil {
++		return ctx, "", func() {}
++	}
++	r.fence.Lock()
++	defer r.fence.Unlock()
++	s, sender, err := r.sender(key)
++	if err != nil || !s.access || !s.forward {
++		return ctx, "", func() {}
++	}
++	ctx, cancel := context.WithCancel(ctx)
++	attachment := &nodeServiceAttachment{key, sender, cancel}
++	if r.attachments == nil {
++		r.attachments = make(map[*nodeServiceAttachment]struct{})
++	}
++	r.attachments[attachment] = struct{}{}
++	return ctx, sender, func() {
++		cancel()
++		r.fence.Lock()
++		delete(r.attachments, attachment)
++		r.fence.Unlock()
++	}
++}
+ func (r *Receiver) MaxNodes() int {
+ 	if r == nil {
+ 		return 0
+@@ -417,7 +447,7 @@ func (r *Receiver) CheckSenderAuthentication(metadata adapter.InboundContext) er
+ 		}
+ 	}
+ 	egress := slices.Contains(policy.options.Policy.Exits, next)
+-	_, err := policy.compiled.Admit(metadata.Execution.Path, P.HopPermission{SenderID: current.nodeID, ReceiverID: next, Purpose: "forward", Forward: forward, InternetEgress: egress, LANGateway: egress && policy.options.Policy.Kind == "local_network"})
++	_, err := policy.compiled.Admit(metadata.Execution.Path, P.HopPermission{SenderID: current.nodeID, ReceiverID: next, Purpose: "forward", Forward: forward, InternetEgress: egress, LANGateway: forward && policy.options.Policy.Kind != "internet"})
+ 	if err != nil {
+ 		return ErrDenied
+ 	}
+diff --git a/common/execution/update.go b/common/execution/update.go
+index b612bd1..a0158df 100644
+--- a/common/execution/update.go
++++ b/common/execution/update.go
+@@ -74,6 +74,12 @@ func (r *Receiver) Replace(options option.ExecutionOptions, expected, hash strin
+ 		// independently of older physical work. Resource completeness is checked
+ 		// separately; an in-flight old callback cannot invalidate this proof.
+ 		r.current.Store(next)
++		for attachment := range r.attachments {
++			if !next.access || !next.forward || next.bindings[attachment.key] != attachment.sender {
++				attachment.cancel()
++				delete(r.attachments, attachment)
++			}
++		}
+ 		if invalidate != nil {
+ 			invalidate()
+ 		}
+diff --git a/common/loomprotocol/frame.go b/common/loomprotocol/frame.go
+index b048b93..8bd852d 100644
+--- a/common/loomprotocol/frame.go
++++ b/common/loomprotocol/frame.go
+@@ -27,6 +27,7 @@ const (
+ 	OpenDatagram  Operation = 8
+ 	JoinDatagram  Operation = 9
+ 	BindDatagram  Operation = 10
++	AttachNode    Operation = 11
+ )
+ 
+ var requestMagic = []byte{'L', 'O', 'O', 'M', Schema}
+@@ -45,6 +46,10 @@ type Request struct {
+ 
+ func (value Request) Validate(maxNodes int) error {
+ 	switch value.Operation {
++	case AttachNode:
++		if value.PolicyID != "" || value.Context != nil || value.Host != "" || value.Port != 0 || value.SessionID != 0 {
++			return errors.New("node attachment carries no business target")
++		}
+ 	case TransportEcho, AdmissionEcho:
+ 		if value.Operation == TransportEcho && value.PolicyID != "" || value.Operation == AdmissionEcho && ValidateID(value.PolicyID) != nil {
+ 			return errors.New("echo has an invalid Policy purpose")
+@@ -78,7 +83,7 @@ func (value Request) Marshal(maxNodes int) ([]byte, error) {
+ 	body := append([]byte{}, requestMagic...)
+ 	body = append(body, byte(value.Operation))
+ 	body = append(body, value.Nonce[:]...)
+-	if value.Operation != TransportEcho {
++	if value.Operation != TransportEcho && value.Operation != AttachNode {
+ 		body = appendText(body, value.PolicyID)
+ 	}
+ 	if value.Context != nil {
+@@ -112,7 +117,7 @@ func UnmarshalRequest(body []byte, maxNodes int) (Request, error) {
+ 	value := Request{Operation: Operation(body[len(requestMagic)])}
+ 	copy(value.Nonce[:], body[len(requestMagic)+1:len(requestMagic)+17])
+ 	r := reader{body: body, offset: len(requestMagic) + 17}
+-	if value.Operation != TransportEcho {
++	if value.Operation != TransportEcho && value.Operation != AttachNode {
+ 		var err error
+ 		value.PolicyID, err = r.text(MaxIDBytes)
+ 		if err != nil {
+diff --git a/common/loomprotocol/hop.go b/common/loomprotocol/hop.go
+index 7b0177e..0e1f4be 100644
+--- a/common/loomprotocol/hop.go
++++ b/common/loomprotocol/hop.go
+@@ -45,11 +45,11 @@ func orderedIDs(values []string) bool {
+ 	return true
+ }
+ func (policy HopPolicy) Validate() error {
+-	if ValidateID(policy.PolicyID) != nil || ValidateID(policy.ServiceID) != nil || policy.Kind != "internet" && policy.Kind != "local_network" || !orderedIDs(policy.Origins) || !orderedIDs(policy.Exits) || !orderedIDs(policy.Nodes) || policy.EntryScope.Validate() != nil || policy.RelayScope.Validate() != nil || policy.MaxHops < 0 || policy.Edges == nil {
++	if ValidateID(policy.PolicyID) != nil || ValidateID(policy.ServiceID) != nil || policy.Kind != "internet" && policy.Kind != "local_network" && policy.Kind != "node" || !orderedIDs(policy.Origins) || !orderedIDs(policy.Exits) || !orderedIDs(policy.Nodes) || policy.EntryScope.Validate() != nil || policy.RelayScope.Validate() != nil || policy.MaxHops < 0 || policy.Edges == nil {
+ 		return errors.New("invalid receiving Policy projection")
+ 	}
+-	if policy.Kind == "local_network" && len(policy.Exits) > 1 {
+-		return errors.New("LAN requires its one fixed gateway")
++	if policy.Kind != "internet" && len(policy.Exits) > 1 {
++		return errors.New("private Service requires one gateway")
+ 	}
+ 	nodes := idSet(policy.Nodes)
+ 	for _, exit := range policy.Exits {
+@@ -168,7 +168,7 @@ func (policy *CompiledPolicy) Admit(value PathContext, permission HopPermission)
+ 		}
+ 	}
+ 	if permission.ReceiverID == value.FinalExitID {
+-		if policy.kind == "internet" && !permission.InternetEgress || policy.kind == "local_network" && !permission.LANGateway {
++		if policy.kind == "internet" && !permission.InternetEgress || policy.kind != "internet" && !permission.LANGateway {
+ 			return PathContext{}, errors.New("receiver cannot provide this final egress")
+ 		}
+ 	} else if !permission.Forward {
+diff --git a/common/loomprotocol/node_service.go b/common/loomprotocol/node_service.go
+new file mode 100644
+index 0000000..a57148a
+--- /dev/null
++++ b/common/loomprotocol/node_service.go
+@@ -0,0 +1,39 @@
++package protocol
++
++import (
++	"context"
++	"crypto/rand"
++	"errors"
++)
++
++type NodeServiceChannel struct {
++	NodeID    string `json:"node_id"`
++	Transport string `json:"transport"`
++}
++
++func (channel NodeServiceChannel) Validate() error {
++	if ValidateID(channel.NodeID) != nil || channel.NodeID == "direct" || channel.Transport != "wireguard" && channel.Transport != "hysteria2" {
++		return errors.New("invalid node Service channel readback")
++	}
++	return nil
++}
++
++type nodeAttachContextKey struct{}
++
++func WithNodeAttach(ctx context.Context) context.Context {
++	return context.WithValue(ctx, nodeAttachContextKey{}, true)
++}
++
++func IsNodeAttach(ctx context.Context) bool {
++	value, _ := ctx.Value(nodeAttachContextKey{}).(bool)
++	return value
++}
++
++func NodeAttachRequest() (Request, []byte, error) {
++	request := Request{Operation: AttachNode}
++	if _, err := rand.Read(request.Nonce[:]); err != nil {
++		return Request{}, nil, err
++	}
++	body, err := request.Marshal(0)
++	return request, body, err
++}
+diff --git a/common/nodeservice/hub.go b/common/nodeservice/hub.go
+new file mode 100644
+index 0000000..69a63be
+--- /dev/null
++++ b/common/nodeservice/hub.go
+@@ -0,0 +1,379 @@
++package nodeservice
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"maps"
++	"net"
++	"net/netip"
++	"slices"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++
++	"github.com/hashicorp/yamux"
++	P "github.com/sagernet/sing-box/common/loomprotocol"
++	"github.com/sagernet/sing-box/common/sourcepool"
++	"github.com/sagernet/sing-box/option"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/sing/service"
++)
++
++const setupTimeout = 8 * time.Second
++const maxActiveStreams = 128
++
++// Hub is the ephemeral receive state of one native dataplane instance.
++type Hub struct {
++	mu       sync.Mutex
++	services map[string]map[string]option.NodeServiceDelivery
++	sessions map[string]*receiveChannel
++}
++
++type receiveChannel struct {
++	ctx       context.Context
++	session   *yamux.Session
++	transport string
++}
++
++func (channel *receiveChannel) active() bool {
++	return channel != nil && channel.ctx.Err() == nil && !channel.session.IsClosed()
++}
++
++func New() *Hub {
++	return &Hub{services: map[string]map[string]option.NodeServiceDelivery{}, sessions: map[string]*receiveChannel{}}
++}
++
++func (h *Hub) Channels() []P.NodeServiceChannel {
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	channels := []P.NodeServiceChannel{}
++	for _, id := range slices.Sorted(maps.Keys(h.sessions)) {
++		if channel := h.sessions[id]; channel.active() {
++			channels = append(channels, P.NodeServiceChannel{NodeID: id, Transport: channel.transport})
++		}
++	}
++	return channels
++}
++
++func (h *Hub) Register(value option.NodeServiceDelivery) error {
++	if err := validateDelivery(value); err != nil {
++		return err
++	}
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	if h.services[value.NodeID] == nil {
++		h.services[value.NodeID] = map[string]option.NodeServiceDelivery{}
++	}
++	if _, exists := h.services[value.NodeID][value.ServiceID]; exists {
++		return errors.New("duplicate node delivery service")
++	}
++	h.services[value.NodeID][value.ServiceID] = value
++	return nil
++}
++
++func (h *Hub) permitsAttach(nodeID string) bool {
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	for _, delivery := range h.services[nodeID] {
++		if nodeID != delivery.GatewayID && len(delivery.Origins) != 0 {
++			return true
++		}
++	}
++	return false
++}
++
++func muxConfig() *yamux.Config {
++	config := yamux.DefaultConfig()
++	config.LogOutput = io.Discard
++	config.AcceptBacklog = maxActiveStreams
++	config.StreamOpenTimeout = setupTimeout
++	config.StreamCloseTimeout = setupTimeout
++	return config
++}
++
++func Attach(ctx context.Context, sender, transport string, conn net.Conn, acknowledge func(bool) error) error {
++	h := service.FromContext[*Hub](ctx)
++	if h == nil || !h.permitsAttach(sender) {
++		if err := acknowledge(false); err != nil {
++			return err
++		}
++		return conn.Close()
++	}
++	if err := acknowledge(true); err != nil {
++		return err
++	}
++	if err := conn.SetDeadline(time.Time{}); err != nil {
++		return err
++	}
++	session, err := yamux.Server(conn, muxConfig())
++	if err != nil {
++		return err
++	}
++	defer session.Close()
++	stop := context.AfterFunc(ctx, func() { session.Close() })
++	defer stop()
++	if _, err := session.Ping(); err != nil {
++		return err
++	}
++	channel := &receiveChannel{ctx: ctx, session: session, transport: transport}
++	h.mu.Lock()
++	prior := h.sessions[sender]
++	h.sessions[sender] = channel
++	h.mu.Unlock()
++	if prior != nil {
++		prior.session.Close()
++	}
++	<-session.CloseChan()
++	h.mu.Lock()
++	if h.sessions[sender] == channel {
++		delete(h.sessions, sender)
++	}
++	h.mu.Unlock()
++	return nil
++}
++
++type flow struct {
++	Service string `json:"service"`
++	Node    string `json:"node"`
++	Policy  string `json:"policy"`
++	Origin  string `json:"origin"`
++	Network string `json:"network"`
++	Port    uint16 `json:"port"`
++}
++
++func validateDelivery(value option.NodeServiceDelivery) error {
++	address, err := netip.ParseAddr(value.Address)
++	if P.ValidateID(value.ServiceID) != nil || P.ValidateID(value.NodeID) != nil || P.ValidateID(value.GatewayID) != nil ||
++		!strings.HasSuffix(value.Name, ".loom") || value.Name == "control.loom" || !P.CanonicalHost(value.Name) ||
++		err != nil || address.String() != value.Address || !address.Is6() || !address.IsPrivate() ||
++		value.Loopback != "127.0.0.1" && value.Loopback != "::1" || len(value.TCPPorts)+len(value.UDPPorts) == 0 {
++		return errors.New("invalid node delivery projection")
++	}
++	for _, ports := range [][]uint16{value.TCPPorts, value.UDPPorts} {
++		for i, port := range ports {
++			if port == 0 || i > 0 && ports[i-1] >= port {
++				return errors.New("invalid node delivery ports")
++			}
++		}
++	}
++	for policy, origins := range value.Origins {
++		if P.ValidateID(policy) != nil || len(origins) == 0 {
++			return errors.New("invalid node delivery Policy")
++		}
++		for i, origin := range origins {
++			if P.ValidateID(origin) != nil || i > 0 && origins[i-1] >= origin {
++				return errors.New("invalid node delivery origins")
++			}
++		}
++	}
++	return nil
++}
++
++func permits(value option.NodeServiceDelivery, f flow) bool {
++	if value.NodeID != f.Node || value.ServiceID != f.Service || !slices.Contains(value.Origins[f.Policy], f.Origin) {
++		return false
++	}
++	switch f.Network {
++	case "tcp":
++		return slices.Contains(value.TCPPorts, f.Port)
++	case "udp":
++		return slices.Contains(value.UDPPorts, f.Port)
++	default:
++		return false
++	}
++}
++
++type streamConn struct{ *yamux.Stream }
++
++func (s streamConn) CloseWrite() error { return s.Stream.Close() }
++
++func (h *Hub) Open(ctx context.Context, value option.NodeServiceDelivery, network string, dst M.Socksaddr) (net.Conn, error) {
++	connection, ok := P.ConnectionFrom(ctx)
++	f := flow{Service: value.ServiceID, Node: value.NodeID, Policy: connection.PolicyID,
++		Origin: connection.Path.OriginID, Network: network, Port: dst.Port}
++	host := dst.Fqdn
++	if host == "" {
++		host = dst.Addr.String()
++	}
++	if !ok || connection.Path.FinalExitID != value.GatewayID ||
++		(host != value.Name && host != value.Address) || !permits(value, f) {
++		return nil, errors.New("node delivery is outside the admitted Service")
++	}
++	if value.NodeID == value.GatewayID {
++		return dialLocal(ctx, value, f)
++	}
++	h.mu.Lock()
++	channel := h.sessions[value.NodeID]
++	h.mu.Unlock()
++	if !channel.active() {
++		return nil, errors.New("target node receive channel is unavailable")
++	}
++	stream, err := channel.session.OpenStream()
++	if err != nil {
++		return nil, err
++	}
++	dlopen := time.Now().Add(setupTimeout)
++	if deadline, ok := ctx.Deadline(); ok && deadline.Before(dlopen) {
++		dlopen = deadline
++	}
++	stop := context.AfterFunc(ctx, func() { stream.Close() })
++	defer stop()
++	_ = stream.SetDeadline(dlopen)
++	body, err := json.Marshal(f)
++	if err == nil {
++		err = P.WriteFrame(stream, body)
++	}
++	if err == nil {
++		var status [1]byte
++		_, err = io.ReadFull(stream, status[:])
++		if err == nil && status[0] != 0 {
++			err = errors.New("target refused the node delivery")
++		}
++	}
++	if err != nil {
++		stream.Close()
++		return nil, err
++	}
++	_ = stream.SetDeadline(time.Time{})
++	return streamConn{stream}, nil
++}
++
++func dialLocal(ctx context.Context, delivery option.NodeServiceDelivery, f flow) (net.Conn, error) {
++	dialer := net.Dialer{Timeout: setupTimeout}
++	return dialer.DialContext(ctx, f.Network, net.JoinHostPort(delivery.Loopback, strconv.Itoa(int(f.Port))))
++}
++
++func Run(ctx context.Context, receiving option.NodeServiceReceiver) {
++	services := map[string]option.NodeServiceDelivery{}
++	for _, value := range receiving.Services {
++		if validateDelivery(value) != nil || value.NodeID == value.GatewayID {
++			return
++		}
++		services[value.ServiceID] = value
++	}
++	pool := service.FromContext[*sourcepool.Pool](ctx)
++	if pool == nil {
++		return
++	}
++	for ctx.Err() == nil {
++		for _, tag := range receiving.Transports {
++			lease, err := pool.Acquire(ctx, tag)
++			if err != nil {
++				continue
++			}
++			attach, cancel := context.WithTimeout(P.WithNodeAttach(lease.Context()), setupTimeout)
++			conn, err := lease.Outbound().DialContext(attach, N.NetworkTCP, M.ParseSocksaddr("node-attachment.loom:1"))
++			cancel()
++			if err == nil {
++				runSession(lease.Context(), conn, services)
++				lease.Release()
++				break
++			}
++			lease.Release()
++		}
++		timer := time.NewTimer(time.Second)
++		select {
++		case <-ctx.Done():
++		case <-timer.C:
++		}
++		timer.Stop()
++	}
++}
++
++func runSession(ctx context.Context, conn net.Conn, services map[string]option.NodeServiceDelivery) {
++	defer conn.Close()
++	session, err := yamux.Client(conn, muxConfig())
++	if err != nil {
++		return
++	}
++	defer session.Close()
++	stop := context.AfterFunc(ctx, func() { session.Close() })
++	defer stop()
++	active := make(chan struct{}, maxActiveStreams)
++	var flows sync.WaitGroup
++	for {
++		stream, err := session.AcceptStream()
++		if err != nil {
++			session.Close()
++			flows.Wait()
++			return
++		}
++		select {
++		case active <- struct{}{}:
++			flows.Go(func() {
++				defer func() { <-active }()
++				serveFlow(ctx, streamConn{stream}, services)
++			})
++		default:
++			stream.Close()
++		}
++	}
++}
++
++func serveFlow(ctx context.Context, stream streamConn, services map[string]option.NodeServiceDelivery) {
++	defer stream.Close()
++	_ = stream.SetDeadline(time.Now().Add(setupTimeout))
++	body, err := P.ReadFrame(stream, 4096)
++	if err != nil {
++		return
++	}
++	var f flow
++	if err := json.Unmarshal(body, &f); err != nil {
++		return
++	}
++	canonical, err := json.Marshal(f)
++	if err != nil || !slices.Equal(canonical, body) || !permits(services[f.Service], f) {
++		stream.Write([]byte{1})
++		return
++	}
++	local, err := dialLocal(ctx, services[f.Service], f)
++	if err != nil {
++		stream.Write([]byte{1})
++		return
++	}
++	defer local.Close()
++	if _, err := stream.Write([]byte{0}); err != nil {
++		return
++	}
++	_ = stream.SetDeadline(time.Time{})
++	if f.Network == "udp" {
++		copyPackets(ctx, stream, local)
++	} else {
++		copyStream(ctx, stream, local)
++	}
++}
++
++func copyStream(ctx context.Context, left, right net.Conn) {
++	stop := context.AfterFunc(ctx, func() { left.Close(); right.Close() })
++	defer stop()
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		if _, err := io.Copy(left, right); err != nil {
++			right.Close()
++		}
++		N.CloseWrite(left)
++	}()
++	if _, err := io.Copy(right, left); err != nil {
++		right.Close()
++	}
++	N.CloseWrite(right)
++	<-done
++}
++
++func CheckReceiver(options option.NodeServiceReceiver) error {
++	if len(options.Transports) == 0 || len(options.Services) == 0 {
++		return fmt.Errorf("node receiver requires a qualified transport and services")
++	}
++	for _, value := range options.Services {
++		if err := validateDelivery(value); err != nil {
++			return err
++		}
++	}
++	return nil
++}
+diff --git a/common/nodeservice/packet.go b/common/nodeservice/packet.go
+new file mode 100644
+index 0000000..844d49c
+--- /dev/null
++++ b/common/nodeservice/packet.go
+@@ -0,0 +1,136 @@
++package nodeservice
++
++import (
++	"context"
++	"encoding/binary"
++	"errors"
++	"io"
++	"net"
++	"sync"
++	"time"
++
++	"github.com/sagernet/sing/common/buf"
++	M "github.com/sagernet/sing/common/metadata"
++)
++
++const maxDatagramSize = 65507
++const packetIdleTimeout = time.Minute
++
++type packetConn struct {
++	net.Conn
++	destination M.Socksaddr
++	framed      bool
++	read, write sync.Mutex
++}
++
++func PacketConn(conn net.Conn, destination M.Socksaddr) net.PacketConn {
++	_, framed := conn.(streamConn)
++	return &packetConn{Conn: conn, destination: destination, framed: framed}
++}
++
++func (p *packetConn) ReadFrom(payload []byte) (int, net.Addr, error) {
++	p.read.Lock()
++	defer p.read.Unlock()
++	if !p.framed {
++		n, err := p.Conn.Read(payload)
++		return n, p.destination, err
++	}
++	n, err := readPacket(p.Conn, payload)
++	return n, p.destination, err
++}
++
++func (p *packetConn) WriteTo(payload []byte, addr net.Addr) (int, error) {
++	if addr == nil || M.SocksaddrFromNet(addr).Unwrap() != p.destination.Unwrap() {
++		return 0, errors.New("node delivery packet destination changed")
++	}
++	p.write.Lock()
++	defer p.write.Unlock()
++	if !p.framed {
++		return p.Conn.Write(payload)
++	}
++	if err := writePacket(p.Conn, payload); err != nil {
++		return 0, err
++	}
++	return len(payload), nil
++}
++
++// Keep the original domain when the native packet copier uses Socksaddr.
++func (p *packetConn) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
++	_, _, err := buffer.ReadPacketFrom(p)
++	return p.destination, err
++}
++
++func (p *packetConn) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
++	defer buffer.Release()
++	_, err := p.WriteTo(buffer.Bytes(), destination)
++	return err
++}
++
++func writePacket(w io.Writer, payload []byte) error {
++	if len(payload) > maxDatagramSize {
++		return errors.New("node delivery packet is too large")
++	}
++	frame := make([]byte, 2+len(payload))
++	binary.BigEndian.PutUint16(frame, uint16(len(payload)))
++	copy(frame[2:], payload)
++	n, err := w.Write(frame)
++	if err == nil && n != len(frame) {
++		return io.ErrShortWrite
++	}
++	return err
++}
++
++func readPacket(r io.Reader, payload []byte) (int, error) {
++	var header [2]byte
++	if _, err := io.ReadFull(r, header[:]); err != nil {
++		return 0, err
++	}
++	size := int(binary.BigEndian.Uint16(header[:]))
++	if size > maxDatagramSize {
++		return 0, errors.New("invalid node delivery packet length")
++	}
++	n, err := io.ReadFull(r, payload[:min(size, len(payload))])
++	if err == nil && size > n {
++		_, err = io.CopyN(io.Discard, r, int64(size-n))
++	}
++	return n, err
++}
++
++func copyPackets(ctx context.Context, channel, local net.Conn) {
++	closeBoth := func() { channel.Close(); local.Close() }
++	stop := context.AfterFunc(ctx, closeBoth)
++	defer stop()
++	refresh := func() {
++		deadline := time.Now().Add(packetIdleTimeout)
++		_ = channel.SetDeadline(deadline)
++		_ = local.SetDeadline(deadline)
++	}
++	refresh()
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		defer closeBoth()
++		buffer := make([]byte, maxDatagramSize+1)
++		for {
++			n, err := local.Read(buffer)
++			if err != nil || writePacket(channel, buffer[:n]) != nil {
++				return
++			}
++			refresh()
++		}
++	}()
++	buffer := make([]byte, maxDatagramSize)
++	for {
++		n, err := readPacket(channel, buffer)
++		if err != nil {
++			break
++		}
++		written, err := local.Write(buffer[:n])
++		if err != nil || written != n {
++			break
++		}
++		refresh()
++	}
++	closeBoth()
++	<-done
++}
+diff --git a/experimental/clashapi/node_services.go b/experimental/clashapi/node_services.go
+new file mode 100644
+index 0000000..c43101b
+--- /dev/null
++++ b/experimental/clashapi/node_services.go
+@@ -0,0 +1,27 @@
++package clashapi
++
++import (
++	"net"
++	"net/http"
++
++	"github.com/go-chi/render"
++	"github.com/sagernet/sing-box/common/nodeservice"
++	"github.com/sagernet/sing/service"
++)
++
++func (s *Server) nodeServiceChannels(authenticated bool) http.HandlerFunc {
++	return func(w http.ResponseWriter, r *http.Request) {
++		host, _, err := net.SplitHostPort(s.httpServer.Addr)
++		address := net.ParseIP(host)
++		if !authenticated || err != nil || address == nil || !address.IsLoopback() || r.URL.RawQuery != "" {
++			http.Error(w, "attachment readback requires the authenticated local listener", http.StatusForbidden)
++			return
++		}
++		hub := service.FromContext[*nodeservice.Hub](s.ctx)
++		if hub == nil {
++			http.Error(w, "node Service channels unavailable", http.StatusServiceUnavailable)
++			return
++		}
++		render.JSON(w, r, hub.Channels())
++	}
++}
+diff --git a/experimental/clashapi/server.go b/experimental/clashapi/server.go
+index 843ccf3..90b2eaf 100644
+--- a/experimental/clashapi/server.go
++++ b/experimental/clashapi/server.go
+@@ -140,6 +140,7 @@ func NewServer(ctx context.Context, logFactory log.ObservableFactory, options op
+ 		r.Get("/logs", getLogs(logFactory))
+ 		r.Get("/traffic", traffic(trafficManager))
+ 		r.Get("/loom/wireguard-counters", s.wireGuardCounters(options.Secret != ""))
++		r.Get("/loom/node-services", s.nodeServiceChannels(options.Secret != ""))
+ 		r.Get("/loom/tcp-observations", s.tcpObservations(options.Secret != ""))
+ 		r.Get("/loom/multipath", s.multipathReadback(options.Secret != ""))
+ 		r.Get("/loom/internet-ranges", s.internetRanges(options.Secret != ""))
+diff --git a/option/direct.go b/option/direct.go
+index b79040f..3284f1b 100644
+--- a/option/direct.go
++++ b/option/direct.go
+@@ -17,6 +17,8 @@ type DirectInboundOptions struct {
+ type _DirectOutboundOptions struct {
+ 	Execution *ExecutionRoute `json:"execution,omitempty"`
+ 	DialerOptions
++	NodeDelivery   *NodeServiceDelivery `json:"node_delivery,omitempty"`
++	NodeReceiver   *NodeServiceReceiver `json:"node_receiver,omitempty"`
+ 	PrefixMapping  *DirectPrefixMapping `json:"prefix_mapping,omitempty"`
+ 	PublicInternet bool                 `json:"public_internet,omitempty"`
+ 	// Deprecated: Use Route Action instead
+diff --git a/option/node_service.go b/option/node_service.go
+new file mode 100644
+index 0000000..0df3907
+--- /dev/null
++++ b/option/node_service.go
+@@ -0,0 +1,18 @@
++package option
++
++type NodeServiceDelivery struct {
++	ServiceID string              `json:"service_id"`
++	NodeID    string              `json:"node_id"`
++	GatewayID string              `json:"gateway_id"`
++	Name      string              `json:"name"`
++	Address   string              `json:"address"`
++	Loopback  string              `json:"loopback"`
++	TCPPorts  []uint16            `json:"tcp_ports,omitempty"`
++	UDPPorts  []uint16            `json:"udp_ports,omitempty"`
++	Origins   map[string][]string `json:"origins"`
++}
++
++type NodeServiceReceiver struct {
++	Transports []string              `json:"transports"`
++	Services   []NodeServiceDelivery `json:"services"`
++}
+diff --git a/protocol/direct/outbound.go b/protocol/direct/outbound.go
+index 313b984..feb3358 100644
+--- a/protocol/direct/outbound.go
++++ b/protocol/direct/outbound.go
+@@ -2,6 +2,7 @@ package direct
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"github.com/sagernet/sing-box/common/execution"
+ 	"net"
+ 	"net/netip"
+@@ -10,6 +11,8 @@ import (
+ 	"github.com/sagernet/sing-box/adapter"
+ 	"github.com/sagernet/sing-box/adapter/outbound"
+ 	"github.com/sagernet/sing-box/common/dialer"
++	P "github.com/sagernet/sing-box/common/loomprotocol"
++	"github.com/sagernet/sing-box/common/nodeservice"
+ 	C "github.com/sagernet/sing-box/constant"
+ 	"github.com/sagernet/sing-box/log"
+ 	"github.com/sagernet/sing-box/option"
+@@ -20,6 +23,7 @@ import (
+ 	"github.com/sagernet/sing/common/logger"
+ 	M "github.com/sagernet/sing/common/metadata"
+ 	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/sing/service"
+ )
+ 
+ func RegisterOutbound(registry *outbound.Registry) {
+@@ -42,6 +46,12 @@ type Outbound struct {
+ 	publicInternet       bool
+ 	execution            *option.ExecutionRoute
+ 	authenticationDigest string
++	nodeDelivery         *option.NodeServiceDelivery
++	nodeReceiver         *option.NodeServiceReceiver
++	hub                  *nodeservice.Hub
++	ctx                  context.Context
++	cancelReceiver       context.CancelFunc
++	receiverDone         chan struct{}
+ 	// loopBack *loopBackDetector
+ }
+ 
+@@ -67,11 +77,31 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 		dialer:         outboundDialer,
+ 		publicInternet: options.PublicInternet,
+ 		execution:      options.Execution,
++		nodeDelivery:   options.NodeDelivery,
++		nodeReceiver:   options.NodeReceiver,
++		ctx:            ctx,
+ 		// loopBack:       newLoopBackDetector(router),
+ 	}
+ 	if options.Execution != nil {
+ 		outbound.authenticationDigest = options.Execution.AuthenticationDigest
+ 	}
++	if options.NodeDelivery != nil || options.NodeReceiver != nil {
++		if options.Execution != nil || options.PublicInternet || options.PrefixMapping != nil ||
++			options.OverrideAddress != "" || options.OverridePort != 0 || options.NodeDelivery != nil && options.NodeReceiver != nil {
++			return nil, errors.New("node delivery cannot use another outbound mode")
++		}
++		outbound.hub = service.FromContext[*nodeservice.Hub](ctx)
++		if outbound.hub == nil {
++			return nil, errors.New("missing the local node delivery instance")
++		}
++		if options.NodeDelivery != nil {
++			if err := outbound.hub.Register(*options.NodeDelivery); err != nil {
++				return nil, err
++			}
++		} else if err := nodeservice.CheckReceiver(*options.NodeReceiver); err != nil {
++			return nil, err
++		}
++	}
+ 	//nolint:staticcheck
+ 	if options.ProxyProtocol != 0 {
+ 		return nil, E.New("Proxy Protocol is deprecated and removed in sing-box 1.6.0")
+@@ -92,8 +122,42 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 
+ func (h *Outbound) OutboundAuthenticationDigest() string { return h.authenticationDigest }
+ 
++func (h *Outbound) Start(stage adapter.StartStage) error {
++	if stage == adapter.StartStateStarted && h.nodeReceiver != nil {
++		ctx, cancel := context.WithCancel(h.ctx)
++		h.cancelReceiver = cancel
++		h.receiverDone = make(chan struct{})
++		go func() {
++			defer close(h.receiverDone)
++			nodeservice.Run(ctx, *h.nodeReceiver)
++		}()
++	}
++	return nil
++}
++
++func (h *Outbound) Close() error {
++	if h.cancelReceiver != nil {
++		h.cancelReceiver()
++		<-h.receiverDone
++	}
++	return nil
++}
++
+ func (h *Outbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+-	if h.execution != nil {
++	if h.nodeDelivery != nil {
++		if N.NetworkName(network) == N.NetworkUDP {
++			conn, err := h.ListenPacket(ctx, destination)
++			if err != nil {
++				return nil, err
++			}
++			return bufio.NewBindPacketConn(conn, destination), nil
++		}
++		return h.hub.Open(ctx, *h.nodeDelivery, N.NetworkName(network), destination)
++	}
++	if h.nodeReceiver != nil {
++		return nil, errors.New("node receiver is not a selectable outbound")
++	}
++	if h.execution != nil && !P.IsNodeAttach(ctx) {
+ 		prepared, _, err := execution.PrepareContext(ctx, h.execution)
+ 		if err != nil {
+ 			return nil, err
+@@ -129,6 +193,16 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination
+ }
+ 
+ func (h *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
++	if h.nodeDelivery != nil {
++		conn, err := h.hub.Open(ctx, *h.nodeDelivery, N.NetworkUDP, destination)
++		if err != nil {
++			return nil, err
++		}
++		return nodeservice.PacketConn(conn, destination), nil
++	}
++	if h.nodeReceiver != nil {
++		return nil, errors.New("node receiver is not a selectable outbound")
++	}
+ 	if h.execution != nil {
+ 		prepared, _, err := execution.PrepareContext(ctx, h.execution)
+ 		if err != nil {
+@@ -167,6 +241,9 @@ func (h *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (n
+ }
+ 
+ func (h *Outbound) DialParallel(ctx context.Context, network string, destination M.Socksaddr, destinationAddresses []netip.Addr) (net.Conn, error) {
++	if h.nodeDelivery != nil || h.nodeReceiver != nil || P.IsNodeAttach(ctx) {
++		return h.DialContext(ctx, network, destination)
++	}
+ 	if h.execution != nil {
+ 		prepared, _, err := execution.PrepareContext(ctx, h.execution)
+ 		if err != nil {
+@@ -214,6 +291,9 @@ func (h *Outbound) DialParallel(ctx context.Context, network string, destination
+ }
+ 
+ func (h *Outbound) DialParallelNetwork(ctx context.Context, network string, destination M.Socksaddr, destinationAddresses []netip.Addr, networkStrategy *C.NetworkStrategy, networkType []C.InterfaceType, fallbackNetworkType []C.InterfaceType, fallbackDelay time.Duration) (net.Conn, error) {
++	if h.nodeDelivery != nil || h.nodeReceiver != nil || P.IsNodeAttach(ctx) {
++		return h.DialContext(ctx, network, destination)
++	}
+ 	if h.execution != nil {
+ 		prepared, _, err := execution.PrepareContext(ctx, h.execution)
+ 		if err != nil {
+@@ -261,6 +341,10 @@ func (h *Outbound) DialParallelNetwork(ctx context.Context, network string, dest
+ }
+ 
+ func (h *Outbound) ListenSerialNetworkPacket(ctx context.Context, destination M.Socksaddr, destinationAddresses []netip.Addr, networkStrategy *C.NetworkStrategy, networkType []C.InterfaceType, fallbackNetworkType []C.InterfaceType, fallbackDelay time.Duration) (net.PacketConn, netip.Addr, error) {
++	if h.nodeDelivery != nil || h.nodeReceiver != nil {
++		conn, err := h.ListenPacket(ctx, destination)
++		return conn, netip.Addr{}, err
++	}
+ 	if h.execution != nil {
+ 		prepared, _, err := execution.PrepareContext(ctx, h.execution)
+ 		if err != nil {
+diff --git a/protocol/group/selector_access.go b/protocol/group/selector_access.go
+index ca29ebb..5042554 100644
+--- a/protocol/group/selector_access.go
++++ b/protocol/group/selector_access.go
+@@ -61,7 +61,8 @@ func newAccessSelector(options option.ExecutionAccessOptions, ranges ...*executi
+ 	}
+ 	options = owned
+ 
+-	if P.ValidateID(options.NodeID) != nil || options.Kind != "internet" && options.Kind != "local_network" || options.Kind == "local_network" && P.ValidateID(options.ServiceID) != nil || options.Policies == nil || options.Entries == nil || options.EgressOutbounds == nil || options.ForwardOutbounds == nil {
++	if P.ValidateID(options.NodeID) != nil || options.Kind != "internet" && options.Kind != "local_network" && options.Kind != "node" ||
++		options.Kind != "internet" && P.ValidateID(options.ServiceID) != nil || options.Policies == nil || options.Entries == nil || options.EgressOutbounds == nil || options.ForwardOutbounds == nil {
+ 		return nil, errors.New("invalid stable access authorization projection")
+ 	}
+ 	result := &accessSelector{options: options, policies: map[string]accessPolicy{}}
+diff --git a/protocol/group/selector_access_update.go b/protocol/group/selector_access_update.go
+index bae9af6..c863052 100644
+--- a/protocol/group/selector_access_update.go
++++ b/protocol/group/selector_access_update.go
+@@ -125,7 +125,7 @@ func (s *Selector) CheckAccessConnection(metadata adapter.InboundContext) error
+ 			if next.NodeID != metadata.ExecutionNextNodeID {
+ 				return errors.New("pinned next owner changed")
+ 			}
+-			_, err := policy.compiled.Compiled().Admit(metadata.Execution.Path, P.HopPermission{SenderID: current.options.NodeID, ReceiverID: next.NodeID, Purpose: "forward", Forward: next.Forward, InternetEgress: next.InternetEgress, LANGateway: policy.value.Policy.Kind == "local_network" && next.Forward})
++			_, err := policy.compiled.Compiled().Admit(metadata.Execution.Path, P.HopPermission{SenderID: current.options.NodeID, ReceiverID: next.NodeID, Purpose: "forward", Forward: next.Forward, InternetEgress: next.InternetEgress, LANGateway: policy.value.Policy.Kind != "internet" && next.Forward})
+ 			if err != nil {
+ 				return err
+ 			}
+diff --git a/protocol/hysteria2/execution.go b/protocol/hysteria2/execution.go
+index 6e7a1f4..601b4b8 100644
+--- a/protocol/hysteria2/execution.go
++++ b/protocol/hysteria2/execution.go
+@@ -8,6 +8,7 @@ import (
+ 
+ 	"github.com/sagernet/sing-box/common/execution"
+ 	P "github.com/sagernet/sing-box/common/loomprotocol"
++	"github.com/sagernet/sing-box/common/nodeservice"
+ 	"github.com/sagernet/sing-box/log"
+ 	"github.com/sagernet/sing-quic/hysteria2"
+ 	"github.com/sagernet/sing/common/auth"
+@@ -63,6 +64,17 @@ func (h *Inbound) handleExecution(ctx context.Context, conn net.Conn, source M.S
+ 		return conn.Close()
+ 	}
+ 	switch request.Operation {
++	case P.AttachNode:
++		defer conn.Close()
++		attached, sender, release := h.execution.NodeServiceAttachment(ctx, user)
++		defer release()
++		return nodeservice.Attach(attached, sender, "hysteria2", conn, func(accepted bool) error {
++			message := ""
++			if !accepted {
++				message = hysteria2.ExecutionDeniedMessage
++			}
++			return hysteria2.WriteTCPResponse(conn, accepted, message)
++		})
+ 	case P.TransportEcho, P.AdmissionEcho:
+ 		if err = h.execution.Echo(user, request.PolicyID, observe); err != nil {
+ 			return reply(P.Denied)
+diff --git a/protocol/hysteria2/outbound.go b/protocol/hysteria2/outbound.go
+index 91b795f..320e531 100644
+--- a/protocol/hysteria2/outbound.go
++++ b/protocol/hysteria2/outbound.go
+@@ -108,7 +108,13 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination
+ 	case N.NetworkTCP:
+ 		h.logger.InfoContext(ctx, "outbound connection to ", destination)
+ 		if h.execution != nil {
+-			_, body, err := h.executionRequest(ctx, destination, P.ConnectTCP)
++			var body []byte
++			var err error
++			if P.IsNodeAttach(ctx) {
++				_, body, err = P.NodeAttachRequest()
++			} else {
++				_, body, err = h.executionRequest(ctx, destination, P.ConnectTCP)
++			}
+ 			if err != nil {
+ 				return nil, err
+ 			}
+diff --git a/protocol/wireguard/execution.go b/protocol/wireguard/execution.go
+index 1a3f59d..4a8fa89 100644
+--- a/protocol/wireguard/execution.go
++++ b/protocol/wireguard/execution.go
+@@ -16,6 +16,7 @@ import (
+ 	"github.com/sagernet/sing-box/adapter"
+ 	"github.com/sagernet/sing-box/common/execution"
+ 	P "github.com/sagernet/sing-box/common/loomprotocol"
++	"github.com/sagernet/sing-box/common/nodeservice"
+ 	"github.com/sagernet/sing-box/log"
+ 	E "github.com/sagernet/sing/common/exceptions"
+ 	M "github.com/sagernet/sing/common/metadata"
+@@ -76,7 +77,14 @@ func (w *Endpoint) dialExecutionTCP(ctx context.Context, destination M.Socksaddr
+ 	if prefix.Bits() != 64 {
+ 		return nil, errors.New("WG transport identity cannot request business forwarding")
+ 	}
+-	request, body, err := executionRequest(ctx, destination, P.ConnectTCP)
++	var request P.Request
++	var body []byte
++	var err error
++	if P.IsNodeAttach(ctx) {
++		request, body, err = P.NodeAttachRequest()
++	} else {
++		request, body, err = executionRequest(ctx, destination, P.ConnectTCP)
++	}
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -229,6 +237,26 @@ func (w *Endpoint) handleExecution(ctx context.Context, conn net.Conn, source M.
+ 	}
+ 	key := source.Addr.String()
+ 	switch request.Operation {
++	case P.AttachNode:
++		defer conn.Close()
++		attached, sender, release := w.execution.NodeServiceAttachment(ctx, key)
++		defer release()
++		err := nodeservice.Attach(attached, sender, "wireguard", conn, func(accepted bool) error {
++			status := P.Denied
++			if accepted {
++				status = P.Accepted
++			}
++			_ = conn.SetWriteDeadline(time.Now().Add(8 * time.Second))
++			response, err := (P.Response{Nonce: request.Nonce, Status: status}).Marshal()
++			if err != nil {
++				return err
++			}
++			return P.WriteFrame(conn, response)
++		})
++		if onClose != nil {
++			onClose(err)
++		}
++		return nil
+ 	case P.TransportEcho:
+ 		if err = w.execution.Echo(key, "", observe); err != nil {
+ 			return reply(P.Denied, netip.Addr{})
+diff --git a/route/route.go b/route/route.go
+index 900eb27..7d9df6f 100644
+--- a/route/route.go
++++ b/route/route.go
+@@ -217,7 +217,7 @@ func (r *Router) RoutePacketConnectionEx(ctx context.Context, conn N.PacketConn,
+ 	}
+ }
+ 
+-func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) error {
++func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) (result error) {
+ 	if r.pauseManager.IsDevicePaused() {
+ 		return E.New("reject packet connection to ", metadata.Destination, " while device paused")
+ 	}
+@@ -247,6 +247,28 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
+ 		metadata.Execution = &connection
+ 	}
+ 	metadata.Network = N.NetworkUDP
++	// A SOCKS UDP ASSOCIATE can omit the destination. In Mixed, admission is
++	// based on the first datagram's actual address and port before any rule runs.
++	if metadata.InboundType == C.TypeMixed && (!metadata.Destination.IsValid() || metadata.Destination.Addr.IsUnspecified() || metadata.Destination.Port == 0) {
++		if err := conn.SetReadDeadline(time.Now().Add(C.TCPTimeout)); err != nil {
++			return err
++		}
++		first := buf.NewSize(65535)
++		destination, err := conn.ReadPacket(first)
++		clearErr := conn.SetReadDeadline(time.Time{})
++		if err != nil || clearErr != nil || !destination.IsValid() || destination.Addr.IsUnspecified() || destination.Port == 0 {
++			first.Release()
++			return errors.Join(errors.New("Mixed UDP association lacks its first target"), err, clearErr)
++		}
++		metadata.Destination = destination
++		cached := bufio.NewCachedPacketConn(conn, first, destination)
++		conn = cached
++		defer func() {
++			if result != nil {
++				_ = cached.Close()
++			}
++		}()
++	}
+ 
+ 	// Currently we don't have deadline usages for UDP connections
+ 	/*if deadline.NeedAdditionalReadDeadline(conn) {

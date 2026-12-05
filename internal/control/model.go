@@ -157,6 +157,7 @@ type MaterialRejection struct {
 }
 
 type Projection struct {
+	scopeOwnership         scopeOwnership
 	InternetRangeSummaries []InternetRangeSummary    `json:"internet_range_summaries,omitempty"`
 	InternetRangeFrontier  *InternetRangeFrontier    `json:"range_frontier,omitempty"`
 	InternetRanges         *[]InternetRangeReference `json:"internet_ranges,omitempty"`

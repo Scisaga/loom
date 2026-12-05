@@ -33,6 +33,10 @@ func (server *Server) handleRangeOperation(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "invalid canonical range operation", http.StatusBadRequest)
 		return true
 	}
+	if len(operation.Payload.Value.Edits.Ownership) != 0 {
+		http.Error(w, "scope ownership uses the authenticated node and service operations", http.StatusBadRequest)
+		return true
+	}
 	certificate, err := server.Runtime.ChangeInternetRange(r.Context(), operation.Payload, server.now())
 	if err != nil {
 		writeRangeError(w, err)

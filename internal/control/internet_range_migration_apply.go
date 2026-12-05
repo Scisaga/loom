@@ -15,13 +15,18 @@ func InternetRangeMigrationOperations(snapshot WebSnapshot, review InternetRange
 		return nil, errors.New("current network or member table differs from the reviewed migration")
 	}
 	point, err := review.Proposal.Digest()
-	if err != nil || review.Proposal.Position.Sequence != 1 || review.Proposal.Position.NetworkID != review.NetworkID || review.Proposal.Position.ControlConfigID != review.ControlConfigID {
+	position := review.Proposal.Position
+	if err != nil || position.Validate() != nil || position.NetworkID != review.NetworkID || position.ControlConfigID != review.ControlConfigID {
 		return nil, errors.New("invalid reviewed range migration position")
 	}
-	if snapshot.InternetRangeFrontier != nil && *snapshot.InternetRangeFrontier != (InternetRangeFrontier{Sequence: 1, Digest: point}) {
+	current := EmptyInternetRangeFrontier()
+	if snapshot.InternetRangeFrontier != nil {
+		current = *snapshot.InternetRangeFrontier
+	}
+	active := current == (InternetRangeFrontier{Sequence: position.Sequence, Digest: point})
+	if !active && current != (InternetRangeFrontier{Sequence: position.Sequence - 1, Digest: position.PreviousDigest}) {
 		return nil, errors.New("another range submission has already advanced the migration")
 	}
-	active := snapshot.InternetRangeFrontier != nil
 	targets := make(map[string]TargetState, len(snapshot.Targets))
 	for _, target := range snapshot.Targets {
 		targets[target.TargetKind+"\x00"+target.TargetID] = target

@@ -467,6 +467,17 @@ func verifyReportViewFields(report DeviceReport, view DeviceView) error {
 	if report.Multipath != nil && len(MultipathPathsForView(view, report.Multipath.Paths)) != len(report.Multipath.Paths) {
 		return errors.New("multipath observation is outside the authenticated view")
 	}
+	if report.Runtime.NodeServiceChannels != nil {
+		for _, channel := range *report.Runtime.NodeServiceChannels {
+			route, exists := view.NodeServiceRoute(channel.NodeID)
+			if !exists || route.GatewayNodeID != view.DeviceID || route.NodeID == view.DeviceID ||
+				!slices.ContainsFunc(view.Resources, func(resource TransportResource) bool {
+					return resource.Kind == channel.Transport && nodeMayAttach(view, channel.NodeID, resource)
+				}) {
+				return errors.New("reported node Service attachment is outside the authenticated gateway assignment")
+			}
+		}
+	}
 	if report.Preference != nil || report.PolicyChoices != nil {
 		return errors.New("historical routing preferences cannot enter current reports")
 	}
@@ -495,7 +506,8 @@ func verifyReportViewFields(report DeviceReport, view DeviceView) error {
 		servicesByID[service.ID] = service
 	}
 	for serviceID, policyID := range report.LANPolicyIDs {
-		allowed := containsString(view.Responsibilities, "access") && containsString(view.PolicyIDs, policyID) && servicesByID[serviceID].Kind == "local_network"
+		service := servicesByID[serviceID]
+		allowed := containsString(view.Responsibilities, "access") && containsString(view.PolicyIDs, policyID) && (service.Kind == "local_network" || service.NodeService != nil)
 		matched := false
 		for _, policy := range view.Policies {
 			matched = matched || policy.ID == policyID && policy.ServiceID == serviceID && policy.Action == "allow"
@@ -627,7 +639,7 @@ func (report DeviceReport) SelectedPolicyIDs(views ...DeviceView) []string {
 	values := map[string]bool{}
 	if report.ServicePolicyIDs != nil && len(views) != 0 {
 		for _, service := range views[0].Services {
-			if service.Kind == "local_network" || containsString(*report.EnabledInternetServiceIDs, service.ID) {
+			if service.Kind == "local_network" || service.NodeService != nil || containsString(*report.EnabledInternetServiceIDs, service.ID) {
 				if id := (*report.ServicePolicyIDs)[service.ID]; id != "" {
 					values[id] = true
 				}

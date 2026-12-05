@@ -165,7 +165,7 @@ func ManagedRuntimeWithRanges(view control.DeviceView, secret string, ranges map
 	if err != nil {
 		return "", err
 	}
-	config, err = WithOverlayDNS(config, view.DNSRecords, true, website.Addresses...)
+	config, err = WithOverlayDNS(config, view.NodeServiceDNS(view.PolicyIDs), true, website.Addresses...)
 	if err != nil {
 		return "", err
 	}
