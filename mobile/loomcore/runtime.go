@@ -26,6 +26,8 @@ type runtimeApplication struct {
 	BlockedPolicies           map[string]string                      `json:"blocked_policies"`
 	NativeObservations        []clientmodel.Observation              `json:"native_observations"`
 	NativeFixedExit           bool                                   `json:"native_fixed_exit"`
+	RecheckWallMS             int64                                  `json:"recheck_wall_ms"`
+	RecheckElapsedMS          int64                                  `json:"recheck_elapsed_ms"`
 }
 
 type runtimeSelection struct {
@@ -266,7 +268,66 @@ func (p *AndroidRouteInputs) evaluate(scope string, state clientadapter.State, c
 		application.Selections = append(application.Selections, runtimeSelection{Selector: scope, PolicyID: selection.PolicyID, Choices: selection.Choices, ExpectedPolicyID: actual.PolicyID, ExpectedChoices: actual.Choices,
 			Candidate: selection.CandidateID, FinalExit: finalExit, Chain: chain, State: observationState, Targets: selection.Targets, ExpectedCandidate: actual.CandidateID, ExpectedTargets: actual.Targets, ExpectedRevision: actual.Revision, ForceCAS: forceCAS})
 	}
+	application.RecheckWallMS, application.RecheckElapsedMS = nextAndroidRouteCheck(state, application.Memory, nowMS, monotonicMS)
 	return json.Marshal(application)
+}
+
+// A time boundary can invalidate a previous evaluation even if its inputs are
+// unchanged. These hints describe that evaluation and never extend a sample.
+func nextAndroidRouteCheck(state clientadapter.State, memories map[string]clientmodel.SelectionMemory, nowMS, elapsedMS int64) (wall, elapsed int64) {
+	next := func(current, evaluated, candidate int64) int64 {
+		if candidate > evaluated && (current == 0 || candidate < current) {
+			return candidate
+		}
+		return current
+	}
+	addWall := func(at int64) { wall = next(wall, nowMS, at) }
+	for _, sample := range state.ResourceObservations {
+		addWall(sample.ObservedAt)
+		addWall(sample.ValidUntil)
+	}
+	for _, sample := range state.LinkObservations {
+		addWall(sample.Observation.ObservedAt)
+		addWall(sample.Observation.ValidUntil)
+		addWall(sample.CurrentUntil)
+	}
+	addTime := func(at time.Time) {
+		if !at.IsZero() {
+			millis := at.UnixMilli()
+			addWall(millis)
+			// Routing facts use milliseconds. The local observation status can
+			// also compare the exact time to the millisecond runtime clock.
+			if !at.Equal(time.UnixMilli(millis)) {
+				addWall(millis + 1)
+			}
+		}
+	}
+	addLocal := func(sample clientmodel.Observation) time.Time {
+		at, _ := time.Parse(time.RFC3339Nano, sample.ObservedAt)
+		until, _ := time.Parse(time.RFC3339Nano, sample.ValidUntil)
+		addTime(at)
+		addTime(until)
+		return at
+	}
+	for _, sample := range state.Observations {
+		addLocal(sample)
+	}
+	for _, sample := range state.NativeObservations {
+		at := addLocal(sample)
+		if sample.Action == "tcp_connect" && !at.IsZero() {
+			addTime(at.Add(clientadapter.DefaultMeasurementTiming.SuccessValidity))
+		}
+	}
+	rule := clientmodel.DefaultPerformanceRule
+	for _, memory := range memories {
+		for _, decision := range memory.Decisions {
+			if decision.Pending != "" && decision.Confirmations >= rule.Confirmations {
+				due := decision.AppliedMS + rule.MinimumInterval.Milliseconds()
+				elapsed = next(elapsed, elapsedMS, due)
+			}
+		}
+	}
+	return wall, elapsed
 }
 
 // AndroidCachedResourceObservations decodes a disposable cache using the owner

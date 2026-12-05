@@ -119,6 +119,7 @@ internal data class AppliedRoute(
     val nativeFixedExit: Boolean = false,
     val enabledInternetServices: Set<String>? = null,
     val blockedPolicies: Map<String, String> = emptyMap(),
+    val evaluationWindow: RouteEvaluationWindow? = null,
 ) {
     fun execution(): List<AppliedSelector> = selectors + blockedScopes.map {
         AppliedSelector(it, "reject", emptyList(), "", "unavailable", policyID = blockedPolicies[it].orEmpty())
@@ -331,6 +332,7 @@ class RouteManager private constructor(context: Context) {
     )
 
     private fun cancelSelector(runtime: ProfileRuntime) {
+        runtime.evaluationWindow = null
         val previous = runtime.selectorClient
         runtime.selectorClient = null
         previous?.cancel()
@@ -357,7 +359,7 @@ class RouteManager private constructor(context: Context) {
     // Only a fresh read in the caller's current operation phase reaches here.
     private fun selectorInputFromState(profileId: String, runtime: ProfileRuntime, profile: ManagedProfile, state: ByteArray,
         hostCurrent: () -> Boolean, plannedScopes: Collection<String>): SelectorInput {
-        cancelSelector(runtime)
+        if (runtime.selectorClient != null || plannedScopes.isNotEmpty()) cancelSelector(runtime)
         val client = SelectorClient(profile.selectorConfig)
         planSelectorScopes(runtime, client, plannedScopes)
         runtime.selectorClient = client
@@ -373,6 +375,7 @@ class RouteManager private constructor(context: Context) {
     // cache. A cancelled PUT can still reach native CAS after its socket was
     // closed; a GET of its old snapshot is not a successor's write fence.
     private fun planSelectorScopes(runtime: ProfileRuntime, client: SelectorClient, scopes: Collection<String>) {
+        if (scopes.isNotEmpty()) runtime.evaluationWindow = null
         client.planScopes(scopes, requireCAS = scopes.filter { it !in runtime.actualRevisions })
     }
 
@@ -431,6 +434,7 @@ class RouteManager private constructor(context: Context) {
                         } else {
                             // A timed-out PUT may already have taken effect. The
                             // previous GET cannot confirm the current selection.
+                            runtime.evaluationWindow = null
                             clearReadback(runtime, input.client.uncertainScopes())
                             runtime.application?.let { publish(profileId, runtime, it, running = runtime.runningProfile != null) }
                             runtime.mutableStatus.value = runtime.mutableStatus.value.copy(
@@ -445,6 +449,7 @@ class RouteManager private constructor(context: Context) {
     }
 
     private fun clearReadback(runtime: ProfileRuntime) {
+        runtime.evaluationWindow = null
         runtime.actual = linkedMapOf()
         runtime.actualTargets = emptyMap()
         runtime.actualRevisions = emptyMap()
@@ -454,6 +459,7 @@ class RouteManager private constructor(context: Context) {
 
     private fun clearReadback(runtime: ProfileRuntime, scopes: Set<String>) {
         if (scopes.isEmpty()) return
+        runtime.evaluationWindow = null
         runtime.actual.keys.removeAll(scopes)
         runtime.actualTargets = runtime.actualTargets - scopes
         runtime.actualRevisions = runtime.actualRevisions - scopes
@@ -490,6 +496,11 @@ class RouteManager private constructor(context: Context) {
     }
 
     private fun readbackScopes(runtime: ProfileRuntime,client: SelectorClient,current: Map<String,String>) {
+        if (runtime.evaluationWindow != null && current.any { (scope, candidate) ->
+                runtime.actual[scope] != candidate || runtime.actualTargets[scope] != client.readbackTargets[scope] ||
+                    runtime.actualRevisions[scope] != client.readbackRevisions[scope] ||
+                    runtime.actualPolicies[scope] != client.readbackPolicies[scope] || runtime.actualChoices[scope] != client.readbackChoices[scope]
+            }) runtime.evaluationWindow = null
         runtime.actual.putAll(current)
         runtime.actualTargets=runtime.actualTargets+client.readbackTargets.filterKeys { it in current }
         runtime.actualRevisions=runtime.actualRevisions+client.readbackRevisions.filterKeys { it in current }
@@ -551,13 +562,14 @@ class RouteManager private constructor(context: Context) {
         onlyScopes: Set<String>? = null): AppliedRoute {
         val inputs by lazy(LazyThreadSafetyMode.NONE) { Loomcore.prepareAndroidRoutes(input.state) }
         val scopes = input.profile.selectorScopes.filter { onlyScopes == null || it in onlyScopes }
-        operation.withLock {
+        val evidence = operation.withLock {
             requireSelectorInput(profileId, runtime, input)
             planSelectorScopes(runtime, input.client, scopes)
             runtime.application?.let {
                 val choices = policyChoices(input.profile, JSONObject(input.preference.decodeToString()))
                 runtime.application = it.copy(choices = choices, selectors = it.selectors.filter { selected -> selected.policyID in choices.values })
             }
+            runtime.observationRevision
         }
         if (scopes.isEmpty()) {
             input.client.readCurrent(emptyList())
@@ -565,11 +577,14 @@ class RouteManager private constructor(context: Context) {
                 requireSelectorInput(profileId, runtime, input)
                 evaluate(profileId, runtime, input.profile, emptyMap(), inputs = inputs).also {
                     runtime.application = it; runtime.runningProfile = input.profile
+                    if (onlyScopes == null && evidence === runtime.observationRevision) runtime.evaluationWindow = it.evaluationWindow
                     publish(profileId, runtime, it, running = true)
                 }
             }
         }
         var nativeEvents: ByteArray? = null
+        var window: RouteEvaluationWindow? = null
+        var confirmed = 0
         applyScopesIndependently(scopes, apply = { scope ->
             val placeholder = AppliedSelector(scope, "reject", emptyList(), "")
             val current = input.client.readCurrent(listOf(placeholder))
@@ -591,6 +606,9 @@ class RouteManager private constructor(context: Context) {
                 check(desired.copy(selectors = listOf(selected), blockedScopes = emptyList()).matchesReadback(
                     runtime.actual, runtime.actualTargets, runtime.actualPolicies, runtime.actualChoices)) { "selector scope 回读与完整选择不一致" }
                 publishScope(profileId, runtime, input, desired, selected, confirm = true)
+                val scopeWindow = checkNotNull(desired.evaluationWindow)
+                window = window?.intersect(scopeWindow) ?: scopeWindow
+                confirmed++
             }
         }, failed = { scope, error ->
             if (error is RuntimeResourcesPending) {
@@ -649,6 +667,9 @@ class RouteManager private constructor(context: Context) {
         })
         return operation.withLock {
             requireSelectorInput(profileId, runtime, input)
+            if (onlyScopes == null && confirmed == scopes.size && evidence === runtime.observationRevision) {
+                runtime.evaluationWindow = window
+            }
             runtime.application ?: evaluate(profileId, runtime, input.profile, runtime.actual, inputs = inputs).copy(selectors = emptyList(), blockedScopes = emptyList()).also {
                 runtime.application = it; runtime.runningProfile = input.profile
                 publish(profileId, runtime, it, running = true)
@@ -1243,13 +1264,18 @@ class RouteManager private constructor(context: Context) {
         protected.remove(ProfileStorage.networkIdentity(profileId))
     }
 
-    internal suspend fun refreshFromMeasurements(profileId: String, profile: ManagedProfile, onlyScopes: Set<String>? = null): Boolean {
+    internal suspend fun refreshFromMeasurements(
+        profileId: String, profile: ManagedProfile, onlyScopes: Set<String>? = null, reuseIfCurrent: Boolean = false,
+    ): Boolean {
         val runtime = runtime(profileId)
         val input = operation.withLock {
             if (runtime.runningProfile !== profile || runtime.application == null ||
                 runtime.selectorClient != null || runtime.mutableStatus.value.busy ||
                 !catalog.contains(profileId)
             ) return@withLock null
+            if (reuseIfCurrent && onlyScopes == null && runtime.evaluationWindow?.covers(
+                    System.currentTimeMillis(), SystemClock.elapsedRealtime(),
+                ) == true) return@withLock null
             selectorInputIfCurrent(profileId, runtime, profile, plannedScopes = onlyScopes ?: profile.selectorScopes)
         } ?: return false
         return try {
@@ -1283,45 +1309,46 @@ class RouteManager private constructor(context: Context) {
         runtime.selectionMemory = JSONObject(memory).toString().encodeToByteArray()
     }
 
-    internal suspend fun refreshNativeObservations(profileId: String,profile: ManagedProfile) {
-        LoomVpnService.requestRuntimeResourceRetry(profileId)
+    internal suspend fun refreshNativeObservations(profileId: String, profile: ManagedProfile) {
         lateinit var runtime: ProfileRuntime
         var repairScopes: Set<String>? = null
         val input = operation.withLock {
             runtime = runtime(profileId)
+            val application = runtime.application?.takeIf {
+                runtime.runningProfile === profile && runtime.selectorClient == null && catalog.contains(profileId)
+            }
+            val scopes = if (application != null) profile.selectorScopes.toSet() else emptySet()
+            val needsReadback = application != null && !application.hasCompleteReadback(
+                scopes, runtime.actual, runtime.actualTargets, runtime.actualPolicies, runtime.actualChoices,
+            )
+            val blocked = application?.blockedScopes.orEmpty().filter { it in scopes && runtime.actual[it] == "reject" }
+            val readTCP = application != null && !runtime.mutableStatus.value.busy && runtime.selectionMemory != null &&
+                !runtime.actualPolicies["access"].isNullOrBlank()
+            val now = System.currentTimeMillis()
+            val visibilityExpired = runtime.runningProfile === profile && runtime.hiddenPolicyViewDigest == profile.viewDigest &&
+                runtime.hiddenPolicies.values.any { it <= now }
+            if (!needsReadback && blocked.isEmpty() && !readTCP && !visibilityExpired) return@withLock null
+
             val identity = ManagedProfileStore.get(applicationContext, profileId)
-            var state: ByteArray? = null
-            if (runtime.runningProfile === profile && runtime.application != null && runtime.selectorClient == null &&
-                catalog.contains(profileId)) {
-                state = currentRouteState(identity, profile.viewDigest)
-                if (state != null) {
-                    val application = checkNotNull(runtime.application)
-                    val scopes = profile.selectorScopes.toSet()
-                    val selected = if (!application.hasCompleteReadback(scopes, runtime.actual, runtime.actualTargets, runtime.actualPolicies, runtime.actualChoices)) scopes
-                    else {
-                        val preference = JSONObject(profilePreference(profileId, state).decodeToString())
-                        application.blockedScopes.filterTo(linkedSetOf()) { blocked ->
-                            blocked in scopes && runtime.actual[blocked] == "reject" && preference.policyForScope(blocked).isNotEmpty()
-                        }
-                    }
-                    if (selected.isNotEmpty()) {
-                        repairScopes = selected
-                        return@withLock null
-                    }
+            var state = if (needsReadback || blocked.isNotEmpty() || readTCP) currentRouteState(identity, profile.viewDigest) else null
+            if (state != null && (needsReadback || blocked.isNotEmpty())) {
+                val selected = if (needsReadback) scopes else {
+                    val preference = JSONObject(profilePreference(profileId, state).decodeToString())
+                    blocked.filterTo(linkedSetOf()) { preference.policyForScope(it).isNotEmpty() }
+                }
+                if (selected.isNotEmpty()) {
+                    repairScopes = selected
+                    return@withLock null
                 }
             }
-            if (runtime.runningProfile===profile&&runtime.hiddenPolicyViewDigest==profile.viewDigest&&
-                runtime.hiddenPolicies.values.any { it<=System.currentTimeMillis() }) {
-                val now=System.currentTimeMillis()
-                runtime.hiddenPolicies=runtime.hiddenPolicies.filterValues { it>now }
-                runtime.application?.let { publish(profileId,runtime,it,running=true) }
+            if (visibilityExpired) {
+                runtime.hiddenPolicies = runtime.hiddenPolicies.filterValues { it > now }
+                runtime.application?.let { publish(profileId, runtime, it, running = true) }
                 // publish can read protected evidence. A configuration writer
                 // may advance during that I/O, so it ends this read phase.
                 state = null
             }
-            if (runtime.runningProfile !== profile || runtime.application==null || runtime.selectorClient!=null ||
-                runtime.mutableStatus.value.busy || runtime.selectionMemory==null || !catalog.contains(profileId) ||
-                runtime.actualPolicies["access"].isNullOrBlank()) return@withLock null
+            if (!readTCP) return@withLock null
             val current = state ?: currentRouteState(identity, profile.viewDigest) ?: return@withLock null
             selectorInputFromState(profileId, runtime, profile, current, { true }, emptyList())
         }
@@ -1339,6 +1366,9 @@ class RouteManager private constructor(context: Context) {
                 } catch(error: Exception) {
                     currentCoroutineContext().ensureActive()
                     if(error is SelectionSuperseded) throw error
+                    operation.withLock {
+                        if (runtime.selectorClient === input.client) runtime.evaluationWindow = null
+                    }
                     Log.w("Loom","本机连接观测暂不可读；保持已确认选择")
                     return@selectorIO
                 }
@@ -1401,16 +1431,18 @@ class RouteManager private constructor(context: Context) {
             Log.w("Loom", "首跳样本缓存不可用；继续必要业务尝试")
             "[]".encodeToByteArray()
         }
+        val wall = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtime()
         val body = routes.evaluate(
             onlyScope,
             observationText(profileId, runtime).encodeToByteArray(),
             currentBody,
             runtime.generation.ifBlank { "startup" },
-            System.currentTimeMillis(),
+            wall,
             resources,
             if (runtime.linkObservationViewDigest == profile.viewDigest) runtime.linkObservations ?: "[]".encodeToByteArray() else "[]".encodeToByteArray(),
             runtime.selectionMemory ?: ByteArray(0),
-            SystemClock.elapsedRealtime(),
+            elapsed,
             runtime.nativeObservations,
             nativeEvents,
         )
@@ -1423,6 +1455,10 @@ class RouteManager private constructor(context: Context) {
             enabledInternetServices = root.optJSONArray("enabled_internet_service_ids")?.strings()?.toSet(),
             blockedPolicies = root.optJSONObject("blocked_policies")?.let { values -> values.keys().asSequence().associateWith(values::getString) }.orEmpty(),
             blockedScopes = root.getJSONArray("blocked_scopes").strings(),
+            evaluationWindow = RouteEvaluationWindow(
+                wall, root.getLong("recheck_wall_ms").takeIf { it != 0L } ?: Long.MAX_VALUE,
+                elapsed, root.getLong("recheck_elapsed_ms").takeIf { it != 0L } ?: Long.MAX_VALUE,
+            ),
             selectors = root.getJSONArray("selections").objects().map {
                 AppliedSelector(
                     it.getString("selector"),
@@ -1549,7 +1585,19 @@ class RouteManager private constructor(context: Context) {
         var selectorClient: SelectorClient? = null
         val mutableStatus = MutableStateFlow(RouteStatus())
         val visibleStatus = VisibleRouteStatus(mutableStatus)
+        var evaluationWindow: RouteEvaluationWindow? = null
+        var observationRevision = Any()
+            private set
+        private fun observationChanged() {
+            observationRevision = Any()
+            evaluationWindow = null
+        }
         var observationText: String? = null
+            set(value) {
+                if (value == field) return
+                field = value
+                observationChanged()
+            }
         @Volatile var availableProfile: ManagedProfile? = null
         @Volatile var runningProfile: ManagedProfile? = null
         @Volatile var generation: String = ""
@@ -1561,10 +1609,25 @@ class RouteManager private constructor(context: Context) {
         var actualChoices: Map<String,RouteChoices> = emptyMap()
         var selectionMemory: ByteArray? = null
         var nativeObservations: ByteArray = "[]".encodeToByteArray()
+            set(value) {
+                if (value.contentEquals(field)) return
+                field = value
+                observationChanged()
+            }
         @Volatile var application: AppliedRoute? = null
         var resourceObservations: ByteArray? = null
+            set(value) {
+                if (value.contentEquals(field)) return
+                field = value
+                observationChanged()
+            }
         var firstHopRequest: AndroidDeviceRequest? = null
         var linkObservations: ByteArray? = null
+            set(value) {
+                if (value.contentEquals(field)) return
+                field = value
+                observationChanged()
+            }
         var measurementSnapshot: ByteArray? = null
         var linkObservationViewDigest: String = ""
         var hiddenPolicies: Map<String,Long> = emptyMap()

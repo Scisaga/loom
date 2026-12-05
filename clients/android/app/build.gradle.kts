@@ -48,8 +48,8 @@ android {
         applicationId = "io.github.scisaga.loom"
         minSdk = 26
         targetSdk = 35
-        versionCode = 54
-        versionName = "0.5.45"
+        versionCode = 55
+        versionName = "0.5.46"
 
         buildConfigField("String", "LOOM_SOURCE_COMMIT", "\"$sourceCommit\"")
         buildConfigField("String", "LOOM_AAR_SHA256", "\"$aarSha256\"")

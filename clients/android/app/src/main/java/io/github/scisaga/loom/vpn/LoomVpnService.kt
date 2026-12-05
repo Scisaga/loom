@@ -686,7 +686,10 @@ class LoomVpnService : VpnService(), PlatformInterface {
                     checkFrom = sampled.completedAt ?: roundStarted
                     if (!sampled.evaluated) {
                         // Check expiry, an elapsed performance hold or a delta whose callback lost the selector race.
-                        runCatching { routing.refreshFromMeasurements(profileID, profile) }
+                        runCatching {
+                            routing.refreshFromMeasurements(profileID, profile,
+                                reuseIfCurrent = !woken && !queued && runtimePermissionCurrent && runtimeResourcesReady)
+                        }
                             .onFailure { Log.w(TAG,"本机测量推荐未应用；下轮重读",it) }
                     }
                 }
@@ -1308,11 +1311,6 @@ class LoomVpnService : VpnService(), PlatformInterface {
         internal fun requestFirstHopMeasurement(profileId: String) {
             val service = runningService ?: return
             if (service.runtimeProfileId == profileId) service.measurementWakeups?.trySend(Unit)
-        }
-
-        internal fun requestRuntimeResourceRetry(profileId: String) {
-            val service = runningService ?: return
-            service.scope.launch { service.retryRuntimeResources(profileId) }
         }
 
         internal suspend fun runtimeResourcesPending(profileId: String, profile: ManagedProfile) {
