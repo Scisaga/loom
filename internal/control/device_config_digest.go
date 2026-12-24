@@ -3,8 +3,8 @@ package control
 const DeviceConfigDigestHeader = "Loom-Config-Digest"
 const DeviceConfigWaitHeader = "Loom-Config-Wait"
 
-// Until a completed wait advertises support on the same authenticated
-// connection the client stays within the original request budget.
+// Each interval, including the first on an already authenticated stream,
+// must fit the client's ordinary silence budget.
 const DeviceConfigWaitSeconds = 20
 const DeviceConfigWaitMaxHeader = "Loom-Config-Wait-Max"
 const DeviceConfigWaitMaxSeconds = 60

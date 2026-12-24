@@ -749,11 +749,23 @@ func (server *Server) deviceConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wait := time.Duration(0)
+	limit := r.Header.Values(DeviceConfigWaitMaxHeader)
+	slices := 1
 	if values := r.Header.Values(DeviceConfigWaitHeader); len(values) != 0 {
 		seconds, err := strconv.Atoi(values[0])
 		if len(values) != 1 || err != nil || seconds < 1 || seconds > DeviceConfigWaitMaxSeconds || strconv.Itoa(seconds) != values[0] || len(r.Header.Values(DeviceConfigDigestHeader)) != 1 || ValidateDigest(r.Header.Get(DeviceConfigDigestHeader)) != nil {
 			http.Error(w, "invalid configuration wait", http.StatusBadRequest)
 			return
+		}
+		if len(limit) != 0 {
+			maximum, err := strconv.Atoi(limit[0])
+			if len(limit) != 1 || err != nil || maximum < seconds || maximum > DeviceConfigWaitMaxSeconds || strconv.Itoa(maximum) != limit[0] {
+				http.Error(w, "invalid configuration wait limit", http.StatusBadRequest)
+				return
+			}
+			// Only complete intervals fit. A final partial interval would
+			// advance the next wake for no additional delivery guarantee.
+			slices = maximum / seconds
 		}
 		// HTTP/1 cannot notice a disconnected caller while the POST body
 		// is unread. Finish the client's empty object before parking.
@@ -761,11 +773,15 @@ func (server *Server) deviceConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		wait = time.Duration(seconds) * time.Second
+	} else if len(limit) != 0 {
+		http.Error(w, "wait limit requires configuration wait", http.StatusBadRequest)
+		return
 	}
 	deadline := time.Now().Add(wait)
+	var timer *time.Timer
 	var timeout <-chan time.Time
 	if wait > 0 {
-		timer := time.NewTimer(wait)
+		timer = time.NewTimer(wait)
 		defer timer.Stop()
 		timeout = timer.C
 	}
@@ -799,7 +815,22 @@ func (server *Server) deviceConfig(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set(DeviceConfigDigestHeader, value.configDigest)
 			if wait > 0 {
 				w.Header().Set(DeviceConfigWaitHeader, r.Header.Get(DeviceConfigWaitHeader))
-				w.Header().Set(DeviceConfigWaitMaxHeader, strconv.Itoa(DeviceConfigWaitMaxSeconds))
+				if slices > 1 && time.Now().Before(deadline.Add(wait)) {
+					// This is a receipt for this interval only. HTTP/1 keeps
+					// headers across 1xx, including on changes and denials.
+					w.WriteHeader(http.StatusProcessing)
+					w.Header().Del(DeviceConfigWaitHeader)
+					w.Header().Del(DeviceConfigDigestHeader)
+					slices--
+					deadline = deadline.Add(wait)
+					timer.Reset(time.Until(deadline))
+					continue
+				}
+				// Some deployed clients treat an unsolicited maximum as
+				// permission for a single long, silent wait.
+				if len(limit) != 0 {
+					w.Header().Set(DeviceConfigWaitMaxHeader, strconv.Itoa(DeviceConfigWaitMaxSeconds))
+				}
 			}
 			w.WriteHeader(http.StatusNoContent)
 			return

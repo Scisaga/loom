@@ -5,6 +5,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"net/textproto"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -121,7 +123,7 @@ func TestDeviceConfigurationWaitRechecksAuthorityAndKeepsAuthenticationProgress(
 					t.Fatal("cancelled wait manufactured an acknowledgment")
 				}
 			case "timeout":
-				if w.Code != http.StatusNoContent || w.Body.Len() != 0 || w.Header().Get(DeviceConfigDigestHeader) != first.configDigest || w.Header().Get(DeviceConfigWaitHeader) != "1" || !reflect.DeepEqual(w.Header().Values("Loom-Config-Wait-Max"), []string{"60"}) {
+				if w.Code != http.StatusNoContent || w.Body.Len() != 0 || w.Header().Get(DeviceConfigDigestHeader) != first.configDigest || w.Header().Get(DeviceConfigWaitHeader) != "1" || len(w.Header().Values(DeviceConfigWaitMaxHeader)) != 0 {
 					t.Fatal("unchanged deadline did not confirm the accepted configuration", w.Code)
 				}
 			}
@@ -145,6 +147,27 @@ func TestDeviceConfigurationWaitRejectsAmbiguousAndUnboundedRequests(t *testing.
 		server.DeviceHandler().ServeHTTP(w, r)
 		if w.Code != http.StatusBadRequest {
 			t.Fatal("noncanonical or unbounded configuration wait accepted", values, w.Code)
+		}
+	}
+	for _, tc := range []struct {
+		wait   string
+		limits []string
+	}{
+		{"", []string{"60"}}, {"20", []string{"19"}}, {"20", []string{"61"}}, {"20", []string{"060"}}, {"20", []string{"+60"}}, {"20", []string{"60", "60"}}, {"20", []string{""}},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/device/config", nil)
+		r.Header.Set(DeviceConfigDigestHeader, ReleaseDigest([]byte("demo-known-config")))
+		if tc.wait != "" {
+			r.Header.Set(DeviceConfigWaitHeader, tc.wait)
+		}
+		for _, value := range tc.limits {
+			r.Header.Add(DeviceConfigWaitMaxHeader, value)
+		}
+		r = r.WithContext(context.WithValue(r.Context(), tunnelIdentityKey{}, tunnelIdentity{Mode: "device", DeviceID: invite.DeviceID}))
+		w := httptest.NewRecorder()
+		server.DeviceHandler().ServeHTTP(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Fatal("invalid wait limit accepted", tc)
 		}
 	}
 	r := httptest.NewRequest(http.MethodPost, "/device/config", bytes.NewBufferString("{}{}"))
@@ -237,4 +260,49 @@ func TestDeviceConfigurationWaitEndsOnClientDisconnect(t *testing.T) {
 		t.Fatal("abandoned configuration wait still held by server")
 	}
 	<-finished
+}
+
+func TestDeviceConfigurationWaitConfirmsIntervalsOnlyOnRequest(t *testing.T) {
+	server, invite, _, claim, _, _ := enrollmentAuthorityFixture(t)
+	if response := enrollmentHTTP(t, server, "/enrollment/claim", claim, enrollmentTunnel(invite)); response.Code != http.StatusOK {
+		t.Fatal("join failed", response.Code)
+	}
+	read, err := server.newDeviceConfigRequest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := read.get(t.Context(), invite.DeviceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := context.WithValue(r.Context(), tunnelIdentityKey{}, tunnelIdentity{Mode: "device", DeviceID: invite.DeviceID})
+		server.DeviceHandler().ServeHTTP(w, r.WithContext(auth))
+	}))
+	defer peer.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	received := make(chan int, 3)
+	trace := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{Got1xxResponse: func(status int, h textproto.MIMEHeader) error {
+		if h.Get(DeviceConfigWaitHeader) != "1" || h.Get(DeviceConfigDigestHeader) != first.configDigest || h.Get(DeviceConfigWaitMaxHeader) != "" {
+			t.Error("interim acknowledgment was not bound to this wait")
+		}
+		received <- status
+		return nil
+	}})
+	req, err := http.NewRequestWithContext(trace, http.MethodPost, peer.URL+"/device/config", bytes.NewBufferString("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(DeviceConfigDigestHeader, first.configDigest)
+	req.Header.Set(DeviceConfigWaitHeader, "1")
+	req.Header.Set(DeviceConfigWaitMaxHeader, "3")
+	response, err := peer.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if len(received) != 2 || <-received != http.StatusProcessing || <-received != http.StatusProcessing || response.StatusCode != http.StatusNoContent || response.Header.Get(DeviceConfigDigestHeader) != first.configDigest || response.Header.Get(DeviceConfigWaitHeader) != "1" || response.Header.Get(DeviceConfigWaitMaxHeader) != "60" {
+		t.Fatal("expected two bound receipts followed by final confirmation", response.StatusCode, len(received))
+	}
 }
