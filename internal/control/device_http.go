@@ -751,7 +751,7 @@ func (server *Server) deviceConfig(w http.ResponseWriter, r *http.Request) {
 	wait := time.Duration(0)
 	if values := r.Header.Values(DeviceConfigWaitHeader); len(values) != 0 {
 		seconds, err := strconv.Atoi(values[0])
-		if len(values) != 1 || err != nil || seconds < 1 || seconds > DeviceConfigWaitSeconds || strconv.Itoa(seconds) != values[0] || len(r.Header.Values(DeviceConfigDigestHeader)) != 1 || ValidateDigest(r.Header.Get(DeviceConfigDigestHeader)) != nil {
+		if len(values) != 1 || err != nil || seconds < 1 || seconds > DeviceConfigWaitMaxSeconds || strconv.Itoa(seconds) != values[0] || len(r.Header.Values(DeviceConfigDigestHeader)) != 1 || ValidateDigest(r.Header.Get(DeviceConfigDigestHeader)) != nil {
 			http.Error(w, "invalid configuration wait", http.StatusBadRequest)
 			return
 		}
@@ -794,6 +794,7 @@ func (server *Server) deviceConfig(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set(DeviceConfigDigestHeader, value.configDigest)
 			if wait > 0 {
 				w.Header().Set(DeviceConfigWaitHeader, r.Header.Get(DeviceConfigWaitHeader))
+				w.Header().Set(DeviceConfigWaitMaxHeader, strconv.Itoa(DeviceConfigWaitMaxSeconds))
 			}
 			w.WriteHeader(http.StatusNoContent)
 			return

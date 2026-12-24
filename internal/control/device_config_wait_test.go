@@ -47,10 +47,10 @@ func TestDeviceConfigurationWaitRechecksAuthorityAndKeepsAuthenticationProgress(
 			ctx := &configWaitingContext{Context: context.WithValue(parent, tunnelIdentityKey{}, tunnelIdentity{Mode: "device", DeviceID: invite.DeviceID}), ready: make(chan struct{})}
 			r := httptest.NewRequest(http.MethodPost, "/device/config", nil).WithContext(ctx)
 			r.Header.Set(DeviceConfigDigestHeader, first.configDigest)
-			r.Header.Set(DeviceConfigWaitHeader, "20")
-			if action == "timeout" {
-				r.Header.Set(DeviceConfigWaitHeader, "1")
+			seconds := map[string]string{
+				"same-view": "21", "revoke": "60", "blocked": "60", "cancel": "20", "timeout": "1",
 			}
+			r.Header.Set(DeviceConfigWaitHeader, seconds[action])
 			w := httptest.NewRecorder()
 			done := make(chan struct{})
 			go func() { defer close(done); server.DeviceHandler().ServeHTTP(w, r) }()
@@ -97,6 +97,9 @@ func TestDeviceConfigurationWaitRechecksAuthorityAndKeepsAuthenticationProgress(
 			case <-time.After(2 * time.Second):
 				t.Fatal("configuration wait was not released by its event")
 			}
+			if action != "timeout" && w.Header().Get("Loom-Config-Wait-Max") != "" {
+				t.Fatal("wait capability advertised without a completed unchanged wait")
+			}
 			switch action {
 			case "same-view":
 				if w.Code != http.StatusOK || bytes.Equal(w.Body.Bytes(), first.body) {
@@ -118,7 +121,7 @@ func TestDeviceConfigurationWaitRechecksAuthorityAndKeepsAuthenticationProgress(
 					t.Fatal("cancelled wait manufactured an acknowledgment")
 				}
 			case "timeout":
-				if w.Code != http.StatusNoContent || w.Body.Len() != 0 || w.Header().Get(DeviceConfigDigestHeader) != first.configDigest || w.Header().Get(DeviceConfigWaitHeader) != "1" {
+				if w.Code != http.StatusNoContent || w.Body.Len() != 0 || w.Header().Get(DeviceConfigDigestHeader) != first.configDigest || w.Header().Get(DeviceConfigWaitHeader) != "1" || !reflect.DeepEqual(w.Header().Values("Loom-Config-Wait-Max"), []string{"60"}) {
 					t.Fatal("unchanged deadline did not confirm the accepted configuration", w.Code)
 				}
 			}
@@ -131,7 +134,7 @@ func TestDeviceConfigurationWaitRejectsAmbiguousAndUnboundedRequests(t *testing.
 	if response := enrollmentHTTP(t, server, "/enrollment/claim", claim, enrollmentTunnel(invite)); response.Code != http.StatusOK {
 		t.Fatal("join failed", response.Code)
 	}
-	for _, values := range [][]string{{"0"}, {"21"}, {"01"}, {"+1"}, {"1", "1"}, {""}} {
+	for _, values := range [][]string{{"0"}, {"61"}, {"01"}, {"+1"}, {"1", "1"}, {""}} {
 		r := httptest.NewRequest(http.MethodPost, "/device/config", nil)
 		r.Header.Set(DeviceConfigDigestHeader, ReleaseDigest([]byte("demo-known-config")))
 		for _, value := range values {
@@ -143,5 +146,22 @@ func TestDeviceConfigurationWaitRejectsAmbiguousAndUnboundedRequests(t *testing.
 		if w.Code != http.StatusBadRequest {
 			t.Fatal("noncanonical or unbounded configuration wait accepted", values, w.Code)
 		}
+	}
+}
+
+func TestDeviceConfigurationWaitDoesNotAdvertiseOnAnImmediateRead(t *testing.T) {
+	server, invite, _, claim, _, _ := enrollmentAuthorityFixture(t)
+	if response := enrollmentHTTP(t, server, "/enrollment/claim", claim, enrollmentTunnel(invite)); response.Code != http.StatusOK {
+		t.Fatal("join failed", response.Code)
+	}
+	ctx := context.WithValue(context.Background(), tunnelIdentityKey{}, tunnelIdentity{Mode: "device", DeviceID: invite.DeviceID})
+	r := httptest.NewRequest(http.MethodPost, "/device/config", nil).WithContext(ctx)
+	for _, status := range []int{http.StatusOK, http.StatusNoContent} {
+		w := httptest.NewRecorder()
+		server.DeviceHandler().ServeHTTP(w, r)
+		if w.Code != status || w.Header().Get("Loom-Config-Wait-Max") != "" || w.Header().Get(DeviceConfigWaitHeader) != "" {
+			t.Fatal("unexpected negotiation on immediate fetch", w.Code)
+		}
+		r.Header.Set(DeviceConfigDigestHeader, w.Header().Get(DeviceConfigDigestHeader))
 	}
 }
