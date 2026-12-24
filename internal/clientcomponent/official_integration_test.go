@@ -142,3 +142,22 @@ func TestReviewedArtifactRevisionBindingFromEnvironment(t *testing.T) {
 		}
 	}
 }
+
+// Check the editable build inputs even when CI has no binaries to inspect.
+func TestReviewedDataPlaneMatchesRepositoryInputs(t *testing.T) {
+	for _, file := range []string{
+		"scripts/prepare-sing-box.py",
+		"scripts/build-dataplane.sh",
+		"third_party/sing-box/domain-cache.patch",
+	} {
+		body, err := os.ReadFile(filepath.Join("..", "..", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		name, digest := filepath.Base(file), sha256Hex(body)
+		if reviewedArtifacts[LinuxDataPlaneVersion].sources[name] != digest ||
+			reviewedArtifacts[DataPlaneVersion].sources[name] != digest {
+			t.Errorf("%s differs from the current reviewed source", file)
+		}
+	}
+}
