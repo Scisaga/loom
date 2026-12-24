@@ -16,6 +16,7 @@ GO = {
             "TestDeviceConfigurationWaitRechecksAuthorityAndKeepsAuthenticationProgress",
             "TestDeviceConfigurationWaitRejectsAmbiguousAndUnboundedRequests",
             "TestDeviceConfigurationWaitDoesNotAdvertiseOnAnImmediateRead",
+            "TestDeviceConfigurationWaitEndsOnClientDisconnect",
         ),
         "loom/internal/deviceclient": (
             "TestConfigurationFollowDetectsChangedRangeFilesWithoutAuthorizingContent",

@@ -755,6 +755,11 @@ func (server *Server) deviceConfig(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid configuration wait", http.StatusBadRequest)
 			return
 		}
+		// HTTP/1 cannot notice a disconnected caller while the POST body
+		// is unread. Finish the client's empty object before parking.
+		if r.ContentLength != 0 && !readDeviceJSON(w, r, &struct{}{}) {
+			return
+		}
 		wait = time.Duration(seconds) * time.Second
 	}
 	deadline := time.Now().Add(wait)

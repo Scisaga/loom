@@ -147,6 +147,15 @@ func TestDeviceConfigurationWaitRejectsAmbiguousAndUnboundedRequests(t *testing.
 			t.Fatal("noncanonical or unbounded configuration wait accepted", values, w.Code)
 		}
 	}
+	r := httptest.NewRequest(http.MethodPost, "/device/config", bytes.NewBufferString("{}{}"))
+	r.Header.Set(DeviceConfigDigestHeader, ReleaseDigest([]byte("demo-known-config")))
+	r.Header.Set(DeviceConfigWaitHeader, "60")
+	r = r.WithContext(context.WithValue(r.Context(), tunnelIdentityKey{}, tunnelIdentity{Mode: "device", DeviceID: invite.DeviceID}))
+	w := httptest.NewRecorder()
+	server.DeviceHandler().ServeHTTP(w, r)
+	if w.Code != http.StatusBadRequest || w.Header().Get(DeviceConfigWaitMaxHeader) != "" {
+		t.Fatal("ambiguous configuration wait body accepted", w.Code)
+	}
 }
 
 func TestDeviceConfigurationWaitDoesNotAdvertiseOnAnImmediateRead(t *testing.T) {
@@ -164,4 +173,68 @@ func TestDeviceConfigurationWaitDoesNotAdvertiseOnAnImmediateRead(t *testing.T) 
 		}
 		r.Header.Set(DeviceConfigDigestHeader, w.Header().Get(DeviceConfigDigestHeader))
 	}
+}
+
+// Use a real HTTP/1 connection. Cancelling a synthetic request context would
+// not exercise the transport's detection of an abandoned POST with a body.
+func TestDeviceConfigurationWaitEndsOnClientDisconnect(t *testing.T) {
+	server, invite, _, claim, _, _ := enrollmentAuthorityFixture(t)
+	if response := enrollmentHTTP(t, server, "/enrollment/claim", claim, enrollmentTunnel(invite)); response.Code != http.StatusOK {
+		t.Fatal("join failed", response.Code)
+	}
+	read, err := server.newDeviceConfigRequest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := read.get(t.Context(), invite.DeviceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	ended := make(chan error, 1)
+	stop, shutdown := context.WithCancel(t.Context())
+	peer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		base, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		remove := context.AfterFunc(stop, cancel)
+		defer remove()
+		auth := context.WithValue(base, tunnelIdentityKey{}, tunnelIdentity{Mode: "device", DeviceID: invite.DeviceID})
+		ctx := &configWaitingContext{Context: auth, ready: ready}
+		server.DeviceHandler().ServeHTTP(w, r.WithContext(ctx))
+		ended <- r.Context().Err()
+	}))
+	defer peer.Close()
+	defer shutdown()
+	ctx, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, peer.URL+"/device/config", bytes.NewBufferString("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(DeviceConfigDigestHeader, first.configDigest)
+	req.Header.Set(DeviceConfigWaitHeader, "60")
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		if response, err := peer.Client().Do(req); err == nil {
+			response.Body.Close()
+		}
+	}()
+	select {
+	case <-ready:
+	case <-finished:
+		t.Fatal("configuration wait never started")
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out entering the wait")
+	}
+	disconnect()
+	select {
+	case err := <-ended:
+		if err != context.Canceled {
+			t.Fatal("handler ended without a client disconnect", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("abandoned configuration wait still held by server")
+	}
+	<-finished
 }
