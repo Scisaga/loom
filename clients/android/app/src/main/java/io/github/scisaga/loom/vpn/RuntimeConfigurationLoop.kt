@@ -5,6 +5,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.yield
 
 private const val INITIAL_RETRY_MILLIS = 5_000L
 private const val MAX_RETRY_MILLIS = 30_000L
@@ -21,6 +22,9 @@ internal suspend fun runtimeConfigurationLoop(
     var round = 0L
     binding.collectLatest { network ->
         if (network == null) return@collectLatest
+        // collectLatest enters its action undispatched. Let the collector resume
+        // before a private call blocks on the same service dispatcher.
+        yield()
         var retryMillis = INITIAL_RETRY_MILLIS
         val context = currentCoroutineContext()
         fun active() = context.isActive && binding.value === network && current()

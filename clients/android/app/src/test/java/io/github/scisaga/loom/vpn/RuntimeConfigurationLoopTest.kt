@@ -1,6 +1,11 @@
 package io.github.scisaga.loom.vpn
 
+import io.github.scisaga.loom.enrollment.privateCall
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,6 +19,33 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RuntimeConfigurationLoopTest {
+    @Test
+    fun changingABindingInterruptsTheBlockingPrivateCallOnTheServiceDispatcher() = runBlocking {
+        val binding = MutableStateFlow<Any?>(Any())
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val job = launch(Dispatchers.IO) {
+            runtimeConfigurationLoop(binding, current = { true }) { round, _ ->
+                if (round != 0L) awaitCancellation()
+                privateCall(
+                    run = {
+                        entered.countDown()
+                        release.await(10, TimeUnit.SECONDS)
+                    },
+                    cancel = { release.countDown() },
+                )
+            }
+        }
+        try {
+            check(entered.await(5, TimeUnit.SECONDS))
+            binding.value = Any()
+            check(release.await(2, TimeUnit.SECONDS)) { "Binding observer blocked behind private I/O" }
+        } finally {
+            release.countDown()
+            job.cancelAndJoin()
+        }
+    }
+
     @Test
     fun networkLossCancelsAnActiveWaitAndTheNextBindingResumesImmediately() = runTest {
         val binding = MutableStateFlow<Any?>(null)

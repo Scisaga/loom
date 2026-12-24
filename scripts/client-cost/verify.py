@@ -52,6 +52,7 @@ ANDROID = {
     "io.github.scisaga.loom.vpn.RuntimeConfigurationLoopTest": (
         "continuedWaitResetsRetryAndDoesNotCrossBindingOrSessionChanges",
         "networkLossCancelsAnActiveWaitAndTheNextBindingResumesImmediately",
+        "changingABindingInterruptsTheBlockingPrivateCallOnTheServiceDispatcher",
     ),
     "io.github.scisaga.loom.vpn.RuntimeReportLoopTest": (
         "onlyAnUnconfirmedSendRetriesWithoutAnEvent",
