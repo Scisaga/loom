@@ -25,6 +25,7 @@ type brokerRequest struct {
 	Preference *clientmodel.Preference      `json:"preference,omitempty"`
 	ProfileID  string                       `json:"profile_id,omitempty"`
 	Name       string                       `json:"name,omitempty"`
+	TrayOnly   bool                         `json:"tray_only,omitempty"`
 }
 
 // §13.5：界面只收到显示状态和已授权出口，不传送配置正文、文件路径、API 密码或私钥。
@@ -69,6 +70,9 @@ func decodeBrokerRequest(body []byte) (brokerRequest, error) {
 	if req.Name != "" && validateConnectionProfileName(req.Name) != nil {
 		return req, errors.New("连接配置名称无效")
 	}
+	if req.TrayOnly && req.Operation != "status" {
+		return req, errors.New("托盘摘要仅适用于状态查询")
+	}
 	switch req.Operation {
 	case "cancel_add_profile":
 		if req.ProfileID != "" || req.Invite != nil || req.Preference != nil || req.Name != "" {
@@ -101,12 +105,12 @@ func decodeBrokerRequest(body []byte) (brokerRequest, error) {
 	return req, nil
 }
 
-func (app *portableGUI) brokerSnapshot() brokerSnapshot {
-	s := app.snapshot()
+func (app *portableGUI) brokerSnapshot(trayOnly bool) brokerSnapshot {
+	s := app.snapshotFor(trayOnly)
 	return brokerSnapshot{State: s.state, Joined: s.joined, DeviceID: s.deviceID, Detail: s.detail, Routes: s.routeOptions, RouteSelected: s.routeSelected,
 		RouteBusy: s.routeBusy, RouteDetail: s.routeDetail, Paths: s.paths, ProfilesReady: s.profilesReady, Profiles: s.profiles,
 		SelectedProfile: s.selectedProfile, ProfileName: s.profileName, ActiveProfile: s.activeProfile, ActiveProfileName: s.activeProfileName,
-		ProfileDraft: cloneProfileDraft(s.profileDraft)}
+		ProfileDraft: s.profileDraft}
 }
 
 func (app *portableGUI) handleBrokerRequest(req brokerRequest) error {
@@ -164,40 +168,50 @@ func (app *portableGUI) handleBrokerRequest(req brokerRequest) error {
 	return nil
 }
 
-func serveBroker(ctx context.Context, pipe windows.Handle, app *portableGUI) error {
+func serveBrokerPipe(ctx context.Context, pipe windows.Handle, handle func(context.Context, windows.Handle)) error {
 	for ctx.Err() == nil {
-		_, err := pipeOperation(ctx, pipe, func(overlap *windows.Overlapped) error {
+		_, err := windowsOverlappedIO(ctx, pipe, func(overlap *windows.Overlapped) error {
 			return windows.ConnectNamedPipe(pipe, overlap)
 		})
-		if err != nil {
+		if errors.Is(err, windows.ERROR_NO_DATA) {
+			// The client connected and closed before the server accepted it.
+			_ = windows.DisconnectNamedPipe(pipe)
+			continue
+		}
+		if err != nil && !errors.Is(err, windows.ERROR_PIPE_CONNECTED) {
 			if ctx.Err() != nil {
 				return nil
 			}
 			return err
 		}
-		connectionCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		body, err := readPipeMessage(connectionCtx, pipe)
-		if err == nil {
-			request, decodeErr := decodeBrokerRequest(body)
-			clear(body)
-			if decodeErr == nil {
-				decodeErr = app.handleBrokerRequest(request)
-			}
-			response := brokerResponse{Snapshot: app.brokerSnapshot()}
-			if decodeErr != nil {
-				response.Error = decodeErr.Error()
-			}
-			output, marshalErr := json.Marshal(response)
-			if marshalErr == nil && writePipeMessage(connectionCtx, pipe, output) == nil {
-				// §13.5：读完确认后再断开，避免 DisconnectNamedPipe 丢弃尚未读取的响应。
-				var ack [1]byte
-				_ = pipeBytes(connectionCtx, pipe, ack[:], false)
-			}
-		}
-		cancel()
+		handle(ctx, pipe)
 		_ = windows.DisconnectNamedPipe(pipe)
 	}
 	return nil
+}
+
+func (app *portableGUI) serveBrokerCommand(ctx context.Context, pipe windows.Handle) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	body, err := readPipeMessage(ctx, pipe)
+	if err != nil {
+		return
+	}
+	request, err := decodeBrokerRequest(body)
+	clear(body)
+	if err == nil {
+		err = app.handleBrokerRequest(request)
+	}
+	response := brokerResponse{Snapshot: app.brokerSnapshot(err == nil && request.TrayOnly)}
+	if err != nil {
+		response.Error = err.Error()
+	}
+	output, err := json.Marshal(response)
+	if err == nil && writePipeMessage(ctx, pipe, output) == nil {
+		// §13.5：读完确认后再断开，避免 DisconnectNamedPipe 丢弃尚未读取的响应。
+		var ack [1]byte
+		_ = pipeBytes(ctx, pipe, ack[:], false)
+	}
 }
 
 func prepareInstalledService() (func(context.Context) error, error) {
@@ -233,11 +247,20 @@ func prepareInstalledService() (func(context.Context) error, error) {
 		defer log.SetOutput(previousLog)
 		appCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
-		app := &portableGUI{profileHost: true, edition: editionInstalled, root: root, ctx: appCtx, cancel: cancel, state: guiLoading, routeSelected: -1}
+		app := &portableGUI{
+			profileHost: true, edition: editionInstalled, root: root, ctx: appCtx, cancel: cancel,
+			state: guiLoading, routeSelected: -1, brokerRefresh: make(chan struct{}, 1),
+		}
+		notificationsDone := make(chan struct{})
+		go func() {
+			defer close(notificationsDone)
+			app.serveInstalledNotifications(operatorSID)
+		}()
 		app.workers.Add(1)
 		go func() { defer app.workers.Done(); app.initialize() }()
-		err = serveBroker(ctx, pipe, app)
+		err = serveBrokerPipe(appCtx, pipe, app.serveBrokerCommand)
 		app.beginClose()
+		<-notificationsDone
 		app.workers.Wait()
 		return err
 	}, nil
@@ -247,15 +270,12 @@ func callInstalledBroker(ctx context.Context, request brokerRequest) (brokerResp
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var response brokerResponse
-	pipe, err := connectBrokerPipe(ctx, installedPipeName)
+	// §13.5：先核对 SCM 的 PID，再发送任何一次性加入凭据。
+	pipe, err := openInstalledBrokerPipe(ctx, installedPipeName)
 	if err != nil {
 		return response, err
 	}
 	defer windows.CloseHandle(pipe)
-	// §13.5：先核对 SCM 的 PID，再发送任何一次性加入凭据。
-	if err := verifyBrokerServer(pipe); err != nil {
-		return response, errors.New("无法验证 Loom 后台服务身份；请修复安装")
-	}
 	body, err := control.CanonicalEncode(request)
 	if err != nil {
 		return response, err
@@ -277,27 +297,70 @@ func callInstalledBroker(ctx context.Context, request brokerRequest) (brokerResp
 	return response, nil
 }
 
-func (app *portableGUI) pollInstalledBroker() {
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
+func (app *portableGUI) watchInstalledBroker() {
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		app.watchBrokerNotifications()
+	}()
+	defer func() { <-watcherDone }()
+
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	var retry <-chan time.Time
 	for {
-		app.exchangeInstalledBroker(brokerRequest{Operation: "status"})
 		select {
 		case <-app.ctx.Done():
 			return
-		case <-ticker.C:
+		case <-retry:
+		case <-app.brokerRefresh:
 		}
+		if app.exchangeInstalledBroker(brokerRequest{Operation: "status"}) {
+			retry = nil
+			if timer != nil {
+				timer.Stop()
+			}
+			continue
+		}
+		// A failed command-pipe read can outlive its notification. Retry
+		// only while recovering the display from that failure.
+		if timer == nil {
+			timer = time.NewTimer(time.Second)
+		} else {
+			timer.Reset(time.Second)
+		}
+		retry = timer.C
 	}
 }
 
-func (app *portableGUI) exchangeInstalledBroker(request brokerRequest) {
+func (app *portableGUI) exchangeInstalledBroker(request brokerRequest) bool {
 	app.brokerMu.Lock()
 	defer app.brokerMu.Unlock()
+	if request.Operation == "status" {
+		request.TrayOnly = app.windowHidden.Load()
+	}
 	response, err := callInstalledBroker(app.ctx, request)
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if app.ctx.Err() != nil {
+		return true
+	}
+	trayOnly := app.windowHidden.Load()
+	summary := request.TrayOnly && err == nil && response.Error == ""
+	if summary && !trayOnly {
+		// A restore requested a full read while this summary was in flight.
+		return true
+	}
+	before := app.snapshotLocked(trayOnly)
+	beforeTrayOnly := app.brokerTrayOnly
+	app.brokerTrayOnly = summary
 	if err != nil {
-		app.mu.Lock()
 		app.paths = nil
-		app.routeBusy = false
+		app.routeOptions, app.routeSelected, app.routeBusy, app.routeDetail = nil, -1, false, ""
 		app.brokerProfileDraft = nil
 		for i := range app.brokerProfiles {
 			if app.brokerProfiles[i].ID == app.activeProfile {
@@ -306,23 +369,23 @@ func (app *portableGUI) exchangeInstalledBroker(request brokerRequest) {
 		}
 		app.activeProfile = ""
 		app.activeProfileName = ""
-		app.mu.Unlock()
-		app.update(guiError, app.snapshot().joined, "", err.Error())
-		return
+		app.state, app.detail = guiError, err.Error()
+	} else {
+		s := response.Snapshot
+		app.state, app.joined, app.deviceID, app.detail = s.State, s.Joined, s.DeviceID, s.Detail
+		app.routeOptions, app.routeSelected, app.routeBusy, app.routeDetail = s.Routes, s.RouteSelected, s.RouteBusy, s.RouteDetail
+		app.paths = s.Paths
+		app.brokerProfilesReady, app.brokerProfiles = s.ProfilesReady, s.Profiles
+		app.brokerProfileDraft = s.ProfileDraft
+		app.selectedProfile, app.profileName, app.activeProfile, app.activeProfileName = s.SelectedProfile, s.ProfileName, s.ActiveProfile, s.ActiveProfileName
+		if response.Error != "" {
+			app.detail = response.Error
+		}
 	}
-	s := response.Snapshot
-	app.mu.Lock()
-	app.state, app.joined, app.deviceID, app.detail = s.State, s.Joined, s.DeviceID, s.Detail
-	app.routeOptions, app.routeSelected, app.routeBusy, app.routeDetail = s.Routes, s.RouteSelected, s.RouteBusy, s.RouteDetail
-	app.paths = s.Paths
-	app.brokerProfilesReady, app.brokerProfiles = s.ProfilesReady, s.Profiles
-	app.brokerProfileDraft = cloneProfileDraft(s.ProfileDraft)
-	app.selectedProfile, app.profileName, app.activeProfile, app.activeProfileName = s.SelectedProfile, s.ProfileName, s.ActiveProfile, s.ActiveProfileName
-	if response.Error != "" {
-		app.detail = response.Error
+	if beforeTrayOnly != app.brokerTrayOnly || !app.snapshotLocked(trayOnly).equal(before) {
+		app.repaint()
 	}
-	app.mu.Unlock()
-	app.repaint()
+	return err == nil && response.Error == ""
 }
 
 func (app *portableGUI) installedCommand(request brokerRequest) {

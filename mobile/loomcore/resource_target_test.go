@@ -15,7 +15,7 @@ func TestAndroidMeasurementHintsRequireNetworkScopedTargetKeys(t *testing.T) {
 	route := execution.Routes[0]
 	for _, target := range []string{"tcp://demo.example:443", "udp://demo.example:443", "demo.example:443"} {
 		body, _ := json.Marshal([]androidSelection{{Scope: control.AccessSelectorScope, CandidateID: route.ID, Targets: map[string]string{target: route.ID}}})
-		_, err := androidSelectedCandidates(execution, body, nil, "demo-network")
+		_, _, err := androidSelectedCandidates(execution, body, nil, "demo-network")
 		if (target == "demo.example:443") != (err != nil) {
 			t.Fatal("runtime measurement hint target lost its network boundary", target, err)
 		}

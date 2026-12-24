@@ -49,6 +49,37 @@ func TestProcessFailureReportsOnlyExitAndSignal(t *testing.T) {
 	}
 }
 
+func TestRuntimeProcessRetainsExitAlongsideReadbackAndCleanupFailures(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	generation, stop := context.WithCancel(ctx)
+	defer stop()
+	process, err := startRuntimeProcess(generation, exec.Command("sh", "-c", "exit 2"), stop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-process.done:
+	case <-ctx.Done():
+		t.Fatal("child did not exit")
+	}
+	select {
+	case <-generation.Done():
+		if ctx.Err() != nil {
+			t.Fatal("child exit did not promptly cancel the generation")
+		}
+	}
+	readback := errors.New("demo in-flight readback failed")
+	failure := process.finish("resource_process", readback)
+	diagnostic := safeRuntimeFailure(failure)
+	if diagnostic.class != "process_exit" || diagnostic.exit != 2 || !errors.Is(failure, readback) {
+		t.Fatal("concurrent readback failure hid the confirmed process exit", diagnostic)
+	}
+	if diagnostic = safeRuntimeFailure(errors.Join(failure, errRuntimeCleanup)); diagnostic.class != "unverified" {
+		t.Fatal("confirmed process exit hid an unsafe cleanup failure", diagnostic)
+	}
+}
+
 func TestUnknownRuntimeKeepsComponentsAndOriginalObservationTimes(t *testing.T) {
 	store, _, makeView := linuxAcceptanceFixture(t, func(_ uint64, view *control.DeviceView) {
 		view.Responsibilities = []string{"access", "internet_egress"}

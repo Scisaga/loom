@@ -34,11 +34,12 @@ import io.github.scisaga.loom.route.RouteStatus
 internal fun FixedExitPaths(
     scope: String,
     route: RouteStatus,
-    traffic: PathTrafficSnapshot?,
+    readTraffic: () -> PathTrafficSnapshot?,
     candidate: RoutePathStatus?,
     wide: Boolean,
     onOpenTraffic: () -> Unit,
 ) {
+    val traffic = readTraffic()
     val paths = traffic?.pathsFor(scope, route).orEmpty()
     FixedExitHeader(scope, route.fixedExits.getValue(scope), paths.size, traffic != null,
         onOpenTraffic.takeIf { !wide && paths.isNotEmpty() })
@@ -53,8 +54,9 @@ internal fun FixedExitPaths(
 }
 
 @Composable
-internal fun PathTrafficPage(scope: String, route: RouteStatus, traffic: PathTrafficSnapshot?, onBack: () -> Unit, modifier: Modifier) {
+internal fun PathTrafficPage(scope: String, route: RouteStatus, readTraffic: () -> PathTrafficSnapshot?, onBack: () -> Unit, modifier: Modifier) {
     BackHandler(onBack = onBack)
+    val traffic = readTraffic()
     val paths = traffic?.pathsFor(scope, route).orEmpty()
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {

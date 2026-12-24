@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync"
 	"time"
 
 	"loom/internal/control"
@@ -13,6 +14,7 @@ import (
 // AndroidDeviceRequest owns one cancellable private I/O call, never a profile
 // or persistent state. The host rechecks the current record before committing.
 type AndroidDeviceRequest struct {
+	mu                   sync.Mutex
 	ctx                  context.Context
 	cancel               context.CancelFunc
 	run                  func(context.Context) ([]byte, error)
@@ -25,14 +27,32 @@ func (request *AndroidDeviceRequest) ReportBinding() []byte {
 	return append([]byte(nil), request.stoppedReportBinding...)
 }
 
-func (request *AndroidDeviceRequest) Cancel() { request.cancel() }
+// The mobile bridge may retain the request after its one call. Transfer
+// ownership of the closure to the caller so a finished bridge handle cannot
+// keep a decoded profile or an observer alive. Never hold the lock over I/O.
+func (request *AndroidDeviceRequest) takeRun() func(context.Context) ([]byte, error) {
+	request.mu.Lock()
+	defer request.mu.Unlock()
+	run := request.run
+	request.run = nil
+	return run
+}
+
+func (request *AndroidDeviceRequest) Cancel() {
+	request.cancel()
+	request.takeRun()
+}
 
 func (request *AndroidDeviceRequest) Run() ([]byte, error) {
-	defer request.cancel()
+	run := request.takeRun()
 	if err := request.ctx.Err(); err != nil {
 		return nil, err
 	}
-	return request.run(request.ctx)
+	if run == nil {
+		return nil, errors.New("Android device request already started")
+	}
+	defer request.cancel()
+	return run(request.ctx)
 }
 
 // NewAndroidConfigurationRequest fetches the signed envelope only. Accepting it
@@ -52,7 +72,7 @@ func NewAndroidConfigurationRequestWithRanges(body []byte, waitForChange bool, r
 	if state.LKG == nil {
 		return nil, errors.New("configuration request requires an accepted LKG")
 	}
-	ctx, cancel := context.WithTimeout(androidNetworkContext(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(androidUnderlayContext(waitForChange), 30*time.Second)
 	return &AndroidDeviceRequest{ctx: ctx, cancel: cancel, run: func(ctx context.Context) ([]byte, error) {
 		var envelope control.DeviceViewEnvelope
 		var err error

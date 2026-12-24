@@ -145,3 +145,58 @@ func TestFixedExitInputCannotDescribeTwoDifferentExits(t *testing.T) {
 		t.Fatal("inconsistent fixed exit constraints were accepted")
 	}
 }
+
+func TestRoutingMeasurementsKeepTimeAndServiceTargetsIndependent(t *testing.T) {
+	at, routes, resources, egress := routingEvidenceFixture()
+	const site = "https://demo-probe.example/health"
+	shared := []control.DeviceLinkObservation{
+		egress("demo-fast", site, "unavailable", 0), egress("demo-covered", site, "available", 0),
+	}
+	for i := range shared {
+		shared[i].CurrentUntil = at.Add(3 * time.Second).UnixMilli()
+	}
+	m, err := IndexRoutingMeasurements(resources, shared, "demo-local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each consumer must use its own targets and clock. Reading the same
+	// input again must not inherit a different scope's coverage.
+	*resources[0].RoundTripMS = 99
+	for _, tc := range []struct {
+		targets       []string
+		seconds, want int
+	}{
+		{[]string{site}, 1, 1}, {nil, 1, 0}, {[]string{site}, 3, 0}, {[]string{site}, 1, 1},
+	} {
+		got, err := m.evaluate(routes, nil, nil, Preference{Schema: 3, PolicyID: "demo-policy"}, "", at.Add(time.Duration(tc.seconds)*time.Second), tc.targets, DefaultPerformanceRule)
+		if err != nil || got.selection.CandidateID != routes[tc.want].ID {
+			t.Fatal(tc, got.selection, err)
+		}
+	}
+}
+
+func TestRoutingMeasurementsKeepConflictsAndRejectInvalidInputs(t *testing.T) {
+	at, _, local, egress := routingEvidenceFixture()
+	changed := local[0]
+	changed.RoundTripMS = new(int64(1))
+	other := local[1]
+	other.NetworkGeneration = "demo-elsewhere"
+	m, err := IndexRoutingMeasurements([]control.Observation{local[0], changed, other}, nil, "demo-local")
+	if err != nil || len(m.local) != 1 {
+		t.Fatal("unexpected generation", err)
+	}
+	for _, fact := range m.local {
+		if !fact.conflict || fact.current(at) {
+			t.Fatal("conflicting input became current")
+		}
+	}
+	other.ValidUntil = other.ObservedAt
+	if _, err = IndexRoutingMeasurements([]control.Observation{other}, nil, "demo-local"); err == nil {
+		t.Fatal("invalid out-of-generation sample was ignored")
+	}
+	bad := egress("demo-exit", "https://demo-probe.example/health", "available", 0)
+	bad.ReportSequence = 0
+	if _, err = IndexRoutingMeasurements(nil, []control.DeviceLinkObservation{bad}, "demo-local"); err == nil {
+		t.Fatal("invalid shared reference was ignored")
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"sync/atomic"
@@ -38,13 +39,41 @@ func TestAwaitConfigurationDoesNotLetUnchangedMemberCancelFreshEnvelope(t *testi
 	before, _ := os.ReadFile(fixture.store.path)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	result, err := AwaitConfiguration(fixture.context(ctx), fixture.store, 0)
+	follow := NewConfigurationFollow()
+	defer follow.Close()
+	result, err := AwaitConfiguration(WithConfigurationFollow(fixture.context(ctx), follow), fixture.store, 0)
+	if follow.next != (waitRotation{}) {
+		t.Fatal("full response retained a previous configuration channel")
+	}
 	if err != nil || result.FactFrontier[0].Sequence != 8 {
 		t.Fatal("unchanged member hid the validated new configuration", err)
 	}
 	after, _ := os.ReadFile(fixture.store.path)
 	if !bytes.Equal(before, after) {
 		t.Fatal("read-only follow overwrote identity or authentication progress")
+	}
+}
+
+func TestAwaitConfigurationRotatesAfterTwoUnchangedMembers(t *testing.T) {
+	var visits [3]atomic.Int32
+	confirm := func(index int) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			visits[index].Add(1)
+			w.Header().Set(control.DeviceConfigDigestHeader, r.Header.Get(control.DeviceConfigDigestHeader))
+			w.Header().Set(control.DeviceConfigWaitHeader, r.Header.Get(control.DeviceConfigWaitHeader))
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}
+	fixture := newDeviceRequestFixture(t, confirm(0), confirm(1), confirm(2))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := AwaitConfiguration(fixture.context(ctx), fixture.store, 0); err != nil ||
+		visits[0].Load() != 1 || visits[1].Load() != 1 || visits[2].Load() != 0 {
+		t.Fatal("successful waits started a second set of candidates", err)
+	}
+	if _, err := AwaitConfiguration(fixture.context(ctx), fixture.store, 1); err != nil ||
+		visits[0].Load() != 1 || visits[1].Load() != 2 || visits[2].Load() != 1 {
+		t.Fatal("the next round did not observe the due members", err)
 	}
 }
 
@@ -146,7 +175,12 @@ func TestAwaitConfigurationCancelsAndJoinsPrivateRequests(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { _, err := AwaitConfiguration(fixture.context(ctx), fixture.store, 0); done <- err }()
+	follow := NewConfigurationFollow()
+	defer follow.Close()
+	go func() {
+		_, err := AwaitConfiguration(WithConfigurationFollow(fixture.context(ctx), follow), fixture.store, 0)
+		done <- err
+	}()
 	for range 2 {
 		select {
 		case <-started:
@@ -154,7 +188,7 @@ func TestAwaitConfigurationCancelsAndJoinsPrivateRequests(t *testing.T) {
 			t.Fatal("private waiting requests did not start")
 		}
 	}
-	cancel()
+	follow.Close()
 	select {
 	case err := <-done:
 		if !errors.Is(err, context.Canceled) {
@@ -169,5 +203,179 @@ func TestAwaitConfigurationCancelsAndJoinsPrivateRequests(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatal("cancellation did not close an authenticated tunnel")
 		}
+	}
+}
+
+func TestConfigurationFollowRotatesAcrossOneIdleRound(t *testing.T) {
+	replies := [3]atomic.Int32{}
+	confirm := func(i int) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			replies[i].Add(1)
+			w.Header().Set(control.DeviceConfigDigestHeader, r.Header.Get(control.DeviceConfigDigestHeader))
+			w.Header().Set(control.DeviceConfigWaitHeader, r.Header.Get(control.DeviceConfigWaitHeader))
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}
+	fixture := newDeviceRequestFixture(t, confirm(0), confirm(1), confirm(2))
+	follow := NewConfigurationFollow()
+	defer follow.Close()
+	var dials atomic.Int32
+	ctx := control.WithEndpointDialer(WithConfigurationFollow(t.Context(), follow), func(ctx context.Context, network, address string) (net.Conn, error) {
+		dials.Add(1)
+		return fixture.dial(ctx, network, address)
+	})
+	for round, wantDials := range []int32{2, 3, 3} {
+		if _, err := AwaitConfiguration(ctx, fixture.store, uint64(round)); err != nil || dials.Load() != wantDials {
+			t.Fatalf("round %d made %d new connections in total, want %d: %v", round, dials.Load(), wantDials, err)
+		}
+	}
+	for i := range replies {
+		if replies[i].Load() != 2 {
+			t.Fatalf("member %d served %d waits, want 2", i, replies[i].Load())
+		}
+	}
+	c := follow.next[0]
+	endpoint := servingDeviceEndpoints(fixture.store.LKG())[0]
+	if c == nil || !control.DeviceEndpointCertificateCurrent(c.raw, endpoint, time.Now()) ||
+		control.DeviceEndpointCertificateCurrent(c.raw, endpoint, time.Now().Add(2*time.Hour)) {
+		t.Fatal("handoff must validate the same pinned certificate at the time of reuse")
+	}
+	endpoint.ServerName = "other.example"
+	if control.DeviceEndpointCertificateCurrent(c.raw, endpoint, time.Now()) {
+		t.Fatal("handoff accepted another certified endpoint name")
+	}
+	if err := fixture.store.SaveLKG(fixture.view(8)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AwaitConfiguration(ctx, fixture.store, 3); err != nil || dials.Load() != 5 {
+		t.Fatal("changed certified configuration reused a connection", err, dials.Load())
+	}
+	follow.Close()
+	if _, err := AwaitConfiguration(ctx, fixture.store, 4); !errors.Is(err, context.Canceled) || dials.Load() != 5 {
+		t.Fatal("stopped underlay started a configuration wait", err)
+	}
+}
+
+func TestConfigurationFollowRejectsStaleAndDeniedHandoffs(t *testing.T) {
+	var count, dials atomic.Int32
+	fixture := newDeviceRequestFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch count.Add(1) {
+		case 2:
+			// Drop the first inherited stream before it returns any HTTP status.
+			_ = w.(*deviceTunnelResponse).connection.Close()
+			return
+		case 3:
+			w.Header().Set("Connection", "close")
+		case 4, 7:
+			w.WriteHeader(http.StatusForbidden)
+			return
+		case 5:
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set(control.DeviceConfigDigestHeader, r.Header.Get(control.DeviceConfigDigestHeader))
+		w.Header().Set(control.DeviceConfigWaitHeader, r.Header.Get(control.DeviceConfigWaitHeader))
+		w.WriteHeader(http.StatusNoContent)
+	})
+	follow := NewConfigurationFollow()
+	defer follow.Close()
+	ctx := control.WithEndpointDialer(WithConfigurationFollow(t.Context(), follow), func(ctx context.Context, network, address string) (net.Conn, error) {
+		dials.Add(1)
+		return fixture.dial(ctx, network, address)
+	})
+	for round := range 5 {
+		_, err := AwaitConfiguration(ctx, fixture.store, uint64(round))
+		rejected := round == 2 || round == 3
+		if (err != nil) != rejected || dials.Load() != int32(round+1) || count.Load() != int32(round+1+min(round, 1)) {
+			t.Fatalf("round %d: err %v, dials %d, requests %d", round, err, dials.Load(), count.Load())
+		}
+		if round >= 1 && round <= 3 && follow.next != (waitRotation{}) {
+			t.Fatal("close, denial or invalid acknowledgment permitted reuse")
+		}
+	}
+	if _, err := AwaitConfiguration(ctx, fixture.store, 5); err == nil || dials.Load() != 5 || count.Load() != 7 || follow.next != (waitRotation{}) {
+		t.Fatal("denied request on an inherited stream survived or retried authentication", err, dials.Load(), count.Load())
+	}
+
+}
+
+func TestConfigurationFollowReusesOnlyDueMembers(t *testing.T) {
+	for _, n := range []int{1, 2, 3, 4, 6} {
+		handlers := make([]http.HandlerFunc, n)
+		calls := make([]atomic.Int32, n)
+		for i := range handlers {
+			handlers[i] = func(w http.ResponseWriter, r *http.Request) {
+				calls[i].Add(1)
+				for _, key := range []string{control.DeviceConfigWaitHeader, control.DeviceConfigDigestHeader} {
+					w.Header().Set(key, r.Header.Get(key))
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}
+		}
+		x := newDeviceRequestFixture(t, handlers...)
+		f := NewConfigurationFollow()
+		var count atomic.Int32
+		ctx := control.WithEndpointDialer(WithConfigurationFollow(t.Context(), f), func(ctx context.Context, n, a string) (net.Conn, error) {
+			count.Add(1)
+			return x.dial(ctx, n, a)
+		})
+		for round := range 2 * n {
+			if _, err := AwaitConfiguration(ctx, x.store, uint64(round)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		expected := n
+		if n > 3 {
+			expected = 2*n + 1
+		}
+		if int(count.Load()) != expected {
+			t.Fatalf("%d candidates: got %d dials, want %d", n, count.Load(), expected)
+		}
+		for i := range calls {
+			if int(calls[i].Load()) != 2*min(n, 2) {
+				t.Fatalf("member %d of %d: lost or extra wait", i, n)
+			}
+		}
+		if _, err := AwaitConfiguration(ctx, x.store, uint64(3*n)); err != nil || int(count.Load()) != expected+min(n, 2) {
+			t.Fatalf("%d candidates: non-consecutive reuse: %v count %d", n, err, count.Load())
+		}
+		f.Close()
+	}
+}
+
+func TestConfigurationFollowNeverRenewsAnUnusedSocket(t *testing.T) {
+	confirm := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(control.DeviceConfigDigestHeader, r.Header.Get(control.DeviceConfigDigestHeader))
+		w.Header().Set(control.DeviceConfigWaitHeader, r.Header.Get(control.DeviceConfigWaitHeader))
+		w.WriteHeader(http.StatusNoContent)
+	}
+	x := newDeviceRequestFixture(t, confirm, confirm, confirm)
+	f := NewConfigurationFollow()
+	defer f.Close()
+	ctx := WithConfigurationFollow(x.context(t.Context()), f)
+	wait := func(round uint64) {
+		t.Helper()
+		if _, err := AwaitConfiguration(ctx, x.store, round); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait(0)
+	parked := f.next[2]
+	if parked == nil {
+		t.Fatal("connection not retained for rotation")
+	}
+	deadline := parked.expires
+	wait(1)
+	if f.next[1] != parked || parked.expires != deadline {
+		t.Fatal("idle rotation changed the connection or extended its lifetime")
+	}
+	parked.expires = time.Now().Add(-time.Second)
+	wait(2)
+	if f.next[0] == nil || f.next[0] == parked {
+		t.Fatal("expired connection used instead of fresh authentication")
+	}
+	f.Close()
+	if f.next != (waitRotation{}) {
+		t.Fatal("idle connections survived underlay stop")
 	}
 }

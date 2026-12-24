@@ -64,6 +64,19 @@ func EstimateRoutePaths(routes []RouteCandidate, graphs []PolicyGraph, local []c
 		old, found := remote[key]
 		remote[key] = mergeRouteFact(old, found, fact)
 	}
+	return estimateRoutePaths(routes, graphs, native, remote, now)
+}
+
+// EstimateRoutePaths uses the same source-qualified facts as the individual
+// service decisions. Recheck validity at the supplied instant.
+func (m RoutingMeasurements) EstimateRoutePaths(routes []RouteCandidate, graphs []PolicyGraph, now time.Time) ([]RouteCandidate, error) {
+	if len(graphs) == 0 {
+		return routes, nil
+	}
+	return estimateRoutePaths(routes, graphs, m.local, m.links, now)
+}
+
+func estimateRoutePaths(routes []RouteCandidate, graphs []PolicyGraph, native, remote map[string]routeFact, now time.Time) ([]RouteCandidate, error) {
 	byPolicy := map[string]PolicyGraph{}
 	graphKeys := map[string][32]byte{}
 	for _, graph := range graphs {

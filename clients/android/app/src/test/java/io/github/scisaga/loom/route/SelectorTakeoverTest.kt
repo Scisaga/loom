@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -22,6 +23,58 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SelectorTakeoverTest {
+    @Test
+    fun liveReviewReadsEachScopeAndRejectsAnIncompleteReply(): Unit = runBlocking {
+        val targets = listOf(reject("local_network:demo-lan"), reject("internet:demo-web"))
+        val client = client()
+        val revisions = targets.associate { it.selector to "demo-${it.selector}" }
+        val result = client.readRunningSelections(targets) { scope ->
+            rejected(revisions.getValue(scope)).toString().encodeToByteArray()
+        }
+        assertEquals(revisions.keys.associateWith { "reject" }, result)
+        assertEquals(revisions, client.readbackRevisions)
+        assertTrue(runCatching {
+            client.readRunningSelections(targets) { scope ->
+                val reply = rejected(revisions.getValue(scope))
+                if (scope == targets.first().selector) reply.remove("choices")
+                reply.toString().encodeToByteArray()
+            }
+        }.isFailure)
+    }
+
+    @Test
+    fun cancellationDuringLiveReadCannotConfirmThisOrAnotherScope(): Unit = runBlocking {
+        val client = client()
+        var reads = 0
+        val error = runCatching {
+            client.readRunningSelections(listOf(reject("internet:demo-web"), reject("local_network:demo-lan"))) {
+                reads++
+                client.cancel()
+                rejected("demo-r1").toString().encodeToByteArray()
+            }
+        }.exceptionOrNull()
+        assertTrue(error is SelectionSuperseded)
+        assertEquals(1, reads)
+        assertTrue(client.readbackRevisions.isEmpty())
+    }
+
+    @Test
+    fun cancelledCoroutineCannotRecordTheLastNativeRead(): Unit = runBlocking {
+        val client = client()
+        var reads = 0
+        val job = async {
+            client.readRunningSelections(listOf(reject("internet:demo-web"))) {
+                reads++
+                coroutineContext.cancel()
+                rejected("demo-r1").toString().encodeToByteArray()
+            }
+        }
+        job.join()
+        assertEquals(1, reads)
+        assertTrue(job.isCancelled)
+        assertTrue(client.readbackRevisions.isEmpty())
+    }
+
     @Test
     fun unchangedScopeUsesTwoRealReadsAndReturnsTheConfirmedValue(): Unit = runBlocking {
         val methods = mutableListOf<String>()

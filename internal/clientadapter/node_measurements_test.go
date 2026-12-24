@@ -15,6 +15,99 @@ import (
 	"loom/internal/control"
 )
 
+func TestNextMeasurementCheckUsesOriginalOutcomeAndValidity(t *testing.T) {
+	at := time.UnixMilli(1_700_000_000_000)
+	timing := DefaultMeasurementTiming
+	sample := control.Observation{
+		Level: "resource", ResourceID: "demo-entry", SpecDigest: "sha256:" + strings.Repeat("a", 64),
+		Target: "192.0.2.1:443", Action: "wireguard_echo", Result: "available",
+		ObservedAt: at.Add(-20 * time.Second).UnixMilli(), ValidUntil: at.Add(timing.SuccessValidity).UnixMilli(),
+	}
+	for _, tc := range []struct {
+		name   string
+		active bool
+		backup bool
+		action func(control.Observation) control.Observation
+		want   time.Duration
+	}{
+		{"idle", false, false, nil, 100 * time.Second},
+		{"active", true, false, nil, 10 * time.Second},
+		{"active backup", true, true, nil, 10 * time.Second},
+		{"expiry", false, false, func(s control.Observation) control.Observation {
+			s.ValidUntil = at.Add(time.Second).UnixMilli()
+			return s
+		}, time.Second},
+		{"already due", false, false, func(s control.Observation) control.Observation {
+			s.Result = "unavailable"
+			return s
+		}, timing.RecoveryPeriod()},
+		{"backup proof needs recheck", false, true, func(s control.Observation) control.Observation {
+			s.Result = "unavailable"
+			return s
+		}, timing.RecoveryPeriod()},
+		{"clock moved back", false, false, func(s control.Observation) control.Observation {
+			s.ObservedAt = at.Add(4 * time.Second).UnixMilli()
+			return s
+		}, 4 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := sample
+			if tc.action != nil {
+				current = tc.action(current)
+			}
+			tasks := []nodeMeasurement{{templates: []control.Observation{sample}, active: tc.active, backup: tc.backup}}
+			values := map[string]control.Observation{measurementSampleKey(sample): current}
+			if got := nextMeasurementCheck(tasks, values, at, timing).Sub(at); got != tc.want {
+				t.Fatalf("next check in %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestQuietStandbyHoldsUnneededProbeWithoutRenewingItsSample(t *testing.T) {
+	at := time.UnixMilli(1_700_000_000_000)
+	timing := DefaultMeasurementTiming
+	timing.Standby = StandbyPaused
+	sample := control.Observation{Level: "resource", ResourceID: "demo-backup", Target: "192.0.2.4:443",
+		Action: "wireguard_echo", SpecDigest: "sha256:" + strings.Repeat("a", 64), NetworkGeneration: "demo-network",
+		Result: "available", ObservedAt: at.Add(-9 * time.Minute).UnixMilli(), ValidUntil: at.Add(time.Minute).UnixMilli(),
+		DurationMS: new(int64(1))}
+	runs := 0
+	task := nodeMeasurement{template: sample, backup: true,
+		run: func(context.Context) (*int64, *control.HY2Transfer, bool, error) {
+			runs++
+			return nil, nil, true, nil
+		}}
+	budget, err := NewMeasurementBudget(MeasurementLimits{Window: time.Minute, Requests: 4, Concurrent: 1, Bytes: 128, Timeout: time.Second}, func() time.Time { return at })
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithMeasurementBudget(context.Background(), budget)
+	var next time.Time
+	ctx = WithMeasurementNextCheck(ctx, func(due time.Time) { next = due })
+	now := func() time.Time { return at }
+	run := func(previous []control.Observation) []control.Observation {
+		t.Helper()
+		got, err := observeNodeJobs(ctx, []nodeMeasurement{task}, previous, sample.NetworkGeneration, now, timing, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := run([]control.Observation{sample}); runs != 0 || !reflect.DeepEqual(got, []control.Observation{sample}) ||
+		!next.Equal(time.UnixMilli(sample.ValidUntil)) {
+		t.Fatalf("quiet observation changed or lost its deadline: %d %v %v", runs, got, next)
+	}
+	at = at.Add(time.Minute)
+	if got := run(nil); runs != 0 || len(got) != 0 || next.Sub(at) != timing.IdlePeriod {
+		t.Fatalf("absent backup evidence triggered a probe or a short retry: %d %v %v", runs, got, next)
+	}
+	task.active = true
+	if got := run([]control.Observation{sample}); runs != 1 || len(got) != 1 || got[0].ObservedAt != at.UnixMilli() {
+		t.Fatalf("a now-required backup did not resume probing: %d %v", runs, got)
+	}
+}
+
 func TestNodeMeasurementProgressDoesNotWaitForSlowWorkAndJoinsCancellation(t *testing.T) {
 	for _, stop := range []string{"finish", "cancel", "consumer-error"} {
 		t.Run(stop, func(t *testing.T) {
@@ -130,7 +223,7 @@ func TestCoalescedNodeMeasurementsKeepOneOriginalTimeAndDuration(t *testing.T) {
 	at := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 	budget, _ := NewMeasurementBudget(MeasurementLimits{Window: time.Minute, Requests: 8, Concurrent: 2, Bytes: 4096, Timeout: 5 * time.Second}, func() time.Time { return at })
 	ctx := WithMeasurementBudget(context.Background(), budget)
-	timing := MeasurementTiming{time.Second, time.Minute, time.Minute, 30 * time.Second, 5 * time.Second}
+	timing := MeasurementTiming{ActivePeriod: time.Second, IdlePeriod: time.Minute, SuccessValidity: time.Minute, FailureValidity: 30 * time.Second, RoundTimeout: 5 * time.Second}
 	started, finish := make(chan struct{}, 1), make(chan struct{})
 	var clock atomic.Int64
 	clock.Store(at.UnixMilli())
@@ -206,7 +299,7 @@ func TestNodeMeasurementsShareConcurrencyAcrossRolesAndCancelWithoutFailures(t *
 	at := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 	budget, _ := NewMeasurementBudget(MeasurementLimits{Window: time.Minute, Requests: 32, Concurrent: 2, Bytes: 8192, Timeout: 5 * time.Second}, func() time.Time { return at })
 	ctx := WithMeasurementBudget(context.Background(), budget)
-	timing := MeasurementTiming{time.Second, time.Minute, time.Minute, 30 * time.Second, 5 * time.Second}
+	timing := MeasurementTiming{ActivePeriod: time.Second, IdlePeriod: time.Minute, SuccessValidity: time.Minute, FailureValidity: 30 * time.Second, RoundTimeout: 5 * time.Second}
 	started, permits := make(chan struct{}, 8), make(chan struct{})
 	var active, maximum atomic.Int32
 	var clock atomic.Int64
@@ -414,5 +507,163 @@ func TestNodeMeasurementCadenceDoesNotDependOnSampleValidity(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestFailedFirstHopBackupWaitsWithoutRenewingEvidence(t *testing.T) {
+	for _, action := range []string{"wireguard_echo", "hysteria2_echo"} {
+		t.Run(action, func(t *testing.T) {
+			timing := DefaultMeasurementTiming
+			observed := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+			at := observed.Add(timing.IdlePeriod - time.Millisecond)
+			sample := control.Observation{Level: "resource", ResourceID: "demo-resource", Target: "192.0.2.4:443",
+				Action: action, SpecDigest: "sha256:" + strings.Repeat("a", 64), NetworkGeneration: "demo-network",
+				Result: "unavailable", ObservedAt: observed.UnixMilli(), ValidUntil: observed.Add(timing.FailureValidity).UnixMilli(), DurationMS: new(int64(1))}
+			runs := 0
+			task := nodeMeasurement{template: sample, backup: true,
+				run: func(context.Context) (*int64, *control.HY2Transfer, bool, error) {
+					runs++
+					return nil, nil, false, nil
+				}}
+			budget, _ := NewMeasurementBudget(MeasurementLimits{Window: time.Minute, Requests: 4, Concurrent: 1, Bytes: 128, Timeout: time.Second}, func() time.Time { return at })
+			ctx := WithMeasurementBudget(context.Background(), budget)
+			now := func() time.Time { return at }
+			got, err := observeNodeJobs(ctx, []nodeMeasurement{task}, []control.Observation{sample}, sample.NetworkGeneration, now, timing, nil)
+			if err != nil || runs != 0 || !reflect.DeepEqual(got, []control.Observation{sample}) {
+				t.Fatal("delaying a failed backup changed its sample", runs, err)
+			}
+			at = observed.Add(timing.IdlePeriod)
+			got, err = observeNodeJobs(ctx, []nodeMeasurement{task}, []control.Observation{sample}, sample.NetworkGeneration, now, timing, nil)
+			if err != nil || runs != 1 || len(got) != 1 || got[0].ObservedAt != at.UnixMilli() {
+				t.Fatal("idle retry was not attempted on time", runs, err)
+			}
+			task.active = true
+			at = at.Add(timing.RecoveryPeriod())
+			if _, err = observeNodeJobs(ctx, []nodeMeasurement{task}, got, sample.NetworkGeneration, now, timing, nil); err != nil || runs != 2 {
+				t.Fatal("an active first hop was held behind its backup deadline", runs, err)
+			}
+		})
+	}
+}
+
+func TestBackupFailureRunUsesDistinctOriginalsAndStopsAtEightMinutes(t *testing.T) {
+	at := time.Unix(1_700_000_000, 0)
+	timing := DefaultMeasurementTiming
+	now := func() time.Time { return at }
+	budget, _ := NewMeasurementBudget(MeasurementLimits{Window: time.Minute, Requests: 12, Concurrent: 1, Bytes: 128, Timeout: time.Second}, now)
+	ctx := WithMeasurementBudget(context.Background(), budget)
+	sample := control.Observation{Level: "resource", ResourceID: "demo-backup", Target: "192.0.2.4:443", Action: "wireguard_echo", SpecDigest: "sha256:" + strings.Repeat("a", 64), NetworkGeneration: "demo-wifi", Result: "unavailable", ObservedAt: at.UnixMilli(), ValidUntil: at.Add(timing.FailureValidity).UnixMilli(), DurationMS: new(int64(1))}
+	count := 0
+	job := nodeMeasurement{template: sample, backup: true, run: func(context.Context) (*int64, *control.HY2Transfer, bool, error) {
+		count++
+		return nil, nil, false, nil
+	}}
+	previous := []control.Observation{sample}
+	run := func(want int) {
+		t.Helper()
+		got, err := observeNodeJobs(ctx, []nodeMeasurement{job}, previous, sample.NetworkGeneration, now, timing, nil)
+		if err != nil || len(got) != 1 || count != want {
+			t.Fatalf("expected %d probes, received %d, err=%v", want, count, err)
+		}
+		if got[0].ValidUntil != got[0].ObservedAt+timing.FailureValidity.Milliseconds() {
+			t.Fatal("backoff extended validity")
+		}
+		previous = got
+	}
+	for i, period := range []time.Duration{120, 240, 480, 480} {
+		at = at.Add(period*time.Second - time.Millisecond)
+		run(i)
+		run(i)
+		at = at.Add(time.Millisecond)
+		run(i + 1)
+	}
+	job.backup = false
+	at = at.Add(timing.RecoveryPeriod())
+	run(5)
+	job.backup = true
+	sample.NetworkGeneration = "demo-cell"
+	run(6)
+	at = at.Add(timing.IdlePeriod)
+	run(7)
+}
+
+func TestFailureStreakClearedBySuccessAndMissingInput(t *testing.T) {
+	var b MeasurementBudget
+	at := time.Unix(1_700_000_000, 0)
+	sample := control.Observation{Level: "resource", NetworkGeneration: "demo-net", Result: "unavailable", ObservedAt: 10}
+	record := func() uint8 { return b.noteFailures(map[string]control.Observation{"demo": sample}, at)["demo"].shift }
+	if record() != 0 {
+		t.Fatal("initial backoff")
+	}
+	sample.ObservedAt++
+	if record() != 1 {
+		t.Fatal("no backoff")
+	}
+	sample.Result = "available"
+	record()
+	sample.Result = "unavailable"
+	sample.ObservedAt++
+	if record() != 0 {
+		t.Fatal("retained after success")
+	}
+	b.noteFailures(nil, at)
+	sample.ObservedAt++
+	if record() != 0 {
+		t.Fatal("retained after removal")
+	}
+}
+
+// A busy connection is not a request to race every idle transport.
+func TestStandbySharesARequiredCheck(t *testing.T) {
+	at := time.UnixMilli(1_700_000_000_000)
+	timing := DefaultMeasurementTiming
+	timing.Standby = StandbyWithActive
+	budget, err := NewMeasurementBudget(MeasurementLimits{Window: time.Minute, Requests: 20, Concurrent: 1, Bytes: 4096, Timeout: time.Second}, func() time.Time { return at })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var next time.Time
+	ctx := WithMeasurementNextCheck(WithMeasurementBudget(context.Background(), budget), func(deadline time.Time) { next = deadline })
+	var calls []string
+	var samples []control.Observation
+	job := func(id string, age time.Duration, active bool) nodeMeasurement {
+		s := control.Observation{Level: "resource", ResourceID: "demo-" + id, Target: "192.0.2.4:443", Action: "wireguard_echo", SpecDigest: "sha256:" + strings.Repeat(id, 64), NetworkGeneration: "demo-network", Result: "available", ObservedAt: at.Add(-age).UnixMilli(), ValidUntil: at.Add(time.Minute * 5).UnixMilli(), DurationMS: new(int64(1))}
+		samples = append(samples, s)
+		return nodeMeasurement{template: s, active: active, backup: !active, run: func(context.Context) (*int64, *control.HY2Transfer, bool, error) {
+			calls = append(calls, id)
+			return nil, nil, true, nil
+		}}
+	}
+	tasks := []nodeMeasurement{job("b", 3*time.Minute, false), job("c", 4*time.Minute, false), job("a", time.Second, true), job("d", 3*time.Minute, false)}
+	run := func(want ...string) {
+		t.Helper()
+		calls = nil
+		var err error
+		samples, err = observeNodeJobs(ctx, tasks, samples, "demo-network", func() time.Time { return at }, timing, nil)
+		if err != nil || !reflect.DeepEqual(calls, want) || len(samples) != len(tasks) {
+			t.Fatalf("calls %v, want %v, retained %d, err %v", calls, want, len(samples), err)
+		}
+	}
+	run()
+	if next.Sub(at) != 29*time.Second {
+		t.Fatalf("unused routes added a wakeup at %v", next.Sub(at))
+	}
+	for _, id := range []string{"c", "b", "d"} {
+		at = next
+		run("a", id)
+		run()
+		if next.Sub(at) != timing.ActivePeriod {
+			t.Fatalf("next check %v", next.Sub(at))
+		}
+	}
+	// Loss of evidence must restore all required attempts without a slot.
+	at = at.Add(3 * time.Minute)
+	for i := range tasks {
+		tasks[i].backup = false
+	}
+	calls = nil
+	_, err = observeNodeJobs(ctx, tasks, samples, "demo-network", func() time.Time { return at }, timing, nil)
+	if err != nil || len(calls) != 4 {
+		t.Fatalf("recovery was constrained: %v %v", calls, err)
 	}
 }

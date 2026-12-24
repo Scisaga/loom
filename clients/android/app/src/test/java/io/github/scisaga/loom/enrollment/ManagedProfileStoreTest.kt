@@ -49,6 +49,35 @@ class ManagedProfileStoreTest {
     }
 
     @Test
+    fun routeReadsBindViewAndPreferenceToOneFreshProtectedRecord() {
+        val storage = MemoryStorage()
+        var projections = 0
+        val handle = ManagedProfileStore(storage, profileId, { check('|' in it.decodeToString()) }, { _, _ -> },
+            { it.decodeToString().substringBefore('|') }, { null },
+            preferenceProjection = { projections++; it.decodeToString().substringAfter('|').encodeToByteArray() })
+        val original = "demo-view|demo-policy".encodeToByteArray()
+        storage.put(stateKey, original)
+        repeat(2) {
+            val (body, preference) = checkNotNull(handle.routeStateWithPreference("demo-view"))
+            assertArrayEquals(original, body)
+            assertEquals("demo-policy", preference.decodeToString())
+            body.fill(0)
+            preference.fill(0)
+        }
+        assertEquals(2, storage.reads[stateKey])
+        assertEquals(1, projections)
+        storage.put(stateKey, "demo-view|demo-replacement".encodeToByteArray())
+        assertEquals("demo-replacement", handle.routeStateWithPreference("demo-view")?.second?.decodeToString())
+        storage.put(stateKey, "demo-other|demo-replacement".encodeToByteArray())
+        assertNull(handle.routeStateWithPreference("demo-view"))
+        assertEquals(2, projections)
+        storage.put(stateKey, "demo-damaged".encodeToByteArray())
+        assertThrows(IllegalStateException::class.java) { handle.routeStateWithPreference("demo-view") }
+        storage.remove(stateKey)
+        assertNull(handle.routeStateWithPreference("demo-view"))
+    }
+
+    @Test
     fun preferenceProjectionFailuresAndUnmatchedInputsAreNeverCached() {
         val storage = MemoryStorage()
         val valid = "demo-valid-state".encodeToByteArray()
@@ -352,8 +381,8 @@ class ManagedProfileStoreTest {
     @Test
     fun reportReservationReadsActualIdentityAndCommitsAgainstThatSameLockedValue() {
         val storage = MemoryStorage()
-        val handle = store(storage, checkAdvance = { next, previous ->
-            assertEquals(previous.decodeToString().toInt() + 1, next.decodeToString().toInt())
+        val handle = store(storage, checkAdvance = { _, _ ->
+            error("A report sequence reservation must not repeat the member transition review")
         })
         storage.put(stateKey, "1".encodeToByteArray())
         handle.state()
@@ -364,6 +393,41 @@ class ManagedProfileStoreTest {
         // The actual input and the protected write readback are both required.
         assertEquals(2, storage.reads[stateKey]!! - before)
         assertArrayEquals("8".encodeToByteArray(), store(storage).state())
+    }
+
+    @Test
+    fun reportReservationRetainsOnlyStateProjectionsAfterDurableReadback() {
+        val storage = MemoryStorage()
+        storage.put(stateKey, "1".encodeToByteArray())
+        var digests = 0
+        var preferences = 0
+        var profiles = 0
+        val handle = ManagedProfileStore(
+            storage, profileId, {}, { _, _ -> },
+            authenticatedView = { digests++; "demo-view" },
+            project = { profiles++; null },
+            advanceReportSequence = { (it.decodeToString().toInt() + 1).toString().encodeToByteArray() },
+            preferenceProjection = { preferences++; "demo-preference".encodeToByteArray() },
+        )
+        fun read() {
+            val (state, digest) = checkNotNull(handle.stateWithAcceptedViewDigest())
+            assertEquals("demo-view", digest)
+            assertEquals("demo-preference", handle.preferenceFor(state).decodeToString())
+            handle.loadCurrent()
+        }
+        read()
+        assertArrayEquals("2".encodeToByteArray(), handle.reserveReportSequence())
+        read()
+        assertEquals(1, digests)
+        assertEquals(1, preferences)
+        assertEquals(2, profiles)
+
+        storage.dropWrite = true
+        assertThrows(IllegalStateException::class.java) { handle.reserveReportSequence() }
+        read()
+        assertEquals(2, digests)
+        assertEquals(2, preferences)
+        assertEquals(3, profiles)
     }
 
     @Test

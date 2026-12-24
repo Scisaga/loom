@@ -50,10 +50,16 @@ func misakaNonclientMessage(hwnd uintptr, message uint32, wParam, lParam uintptr
 			if zoomed, _, _ := procMisakaIsZoomed.Call(hwnd); zoomed != 0 {
 				// §7.2：使用即将生效的矩形选择显示器，最大化切屏不能继续
 				// 套用旧显示器的工作区，也不能覆盖新显示器的任务栏。
-				monitor, _, _ := procMisakaMonitorRect.Call(lParam, 2)
+				rect, valid := readWindowMessage[portableRect](lParam)
+				if !valid {
+					return 0, false
+				}
+				monitor, _, _ := procMisakaMonitorRect.Call(uintptr(unsafe.Pointer(&rect)), 2)
 				info := misakaMonitorInfo{size: uint32(unsafe.Sizeof(misakaMonitorInfo{}))}
 				if ok, _, _ := procMisakaMonitorInfo.Call(monitor, uintptr(unsafe.Pointer(&info))); ok != 0 {
-					*(*portableRect)(unsafe.Pointer(lParam)) = info.work
+					if !writeWindowField(lParam, 0, &info.work) {
+						return 0, false
+					}
 				}
 			}
 		}

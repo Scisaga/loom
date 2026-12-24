@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"path/filepath"
 	"reflect"
 	"sync/atomic"
@@ -92,5 +93,33 @@ func TestCanonicalEndpointAddressesPrefersIPv4AndRejectsNonAddresses(t *testing.
 	}
 	if _, err := canonicalEndpointAddresses([]string{"invalid"}, "443"); err == nil {
 		t.Fatal("canonicalEndpointAddresses accepted an empty resolved address set")
+	}
+}
+
+func TestEndpointDNSCachesOnlyFreshAddressesOnTheCurrentBinding(t *testing.T) {
+	var cache EndpointDNSCache
+	at := time.Unix(1700000000, 0)
+	host := "demo-entry.example"
+	first, second := netip.MustParseAddr("192.0.2.8"), netip.MustParseAddr("192.0.2.9")
+	servers := []string{"https://192.0.2.53/dns-query"}
+	cache.store(host, servers, []netip.Addr{first}, at, at.Add(8*time.Second), at)
+	current := cache.get(host, servers, at.Add(time.Second))
+	if current == nil || !reflect.DeepEqual([]netip.Addr{first}, current.addresses) {
+		t.Fatal("fresh authenticated DNS address could not be reused")
+	}
+	if cache.get(host, []string{"https://192.0.2.54/dns-query"}, at.Add(time.Second)) != nil ||
+		cache.get(host, servers, at.Add(8*time.Second)) != nil {
+		t.Fatal("an expired address or another resolver set was reused")
+	}
+	cache.store(host, servers, []netip.Addr{second}, at.Add(time.Second), at.Add(8*time.Second), at.Add(time.Second))
+	cache.remove(current)
+	cache.store(host, servers, []netip.Addr{first}, at, at.Add(10*time.Second), at.Add(2*time.Second))
+	if updated := cache.get(host, servers, at.Add(3*time.Second)); updated == nil || updated.addresses[0] != second {
+		t.Fatal("a late completion or failed old dial replaced the newer lookup")
+	}
+	cache.Close()
+	cache.store(host, servers, []netip.Addr{second}, at.Add(3*time.Second), at.Add(10*time.Second), at.Add(3*time.Second))
+	if cache.get(host, servers, at.Add(4*time.Second)) != nil {
+		t.Fatal("late DNS response populated a retired network binding")
 	}
 }

@@ -35,7 +35,7 @@ func FetchLinkObservations(ctx context.Context, store IdentityStore, previous *c
 	if err := ctx.Err(); err != nil {
 		return control.DeviceLinkObservations{}, err
 	}
-	return requestDevice(ctx, store, lkg, 2, deviceRequestTimeout, func(attempt context.Context, connection net.Conn) (control.DeviceLinkObservations, error) {
+	return requestPeriodic(ctx, store, lkg, func(attempt context.Context, connection net.Conn) (control.DeviceLinkObservations, error) {
 		var result control.DeviceLinkObservations
 		if _, err := postJSON(attempt, connection, "/device/link-observations", control.DeviceLinkObservationRequest{Schema: 3, ViewDigest: lkg.ViewDigest, Cursor: cursor}, &result); err != nil {
 			return control.DeviceLinkObservations{}, err

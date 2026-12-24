@@ -6,8 +6,8 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/** Cancellation reaches the blocking private socket call while it is running. */
-internal suspend fun <T> privateCall(run: () -> T, cancel: () -> Unit): T = withContext(Dispatchers.IO) {
+/** Cancellation reaches the blocking call. The caller can own its normal cleanup. */
+internal suspend fun <T> privateCall(run: () -> T, cancel: () -> Unit, finish: () -> Unit = cancel): T = withContext(Dispatchers.IO) {
     suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { cancel() }
         if (!continuation.isActive) return@suspendCancellableCoroutine
@@ -16,7 +16,7 @@ internal suspend fun <T> privateCall(run: () -> T, cancel: () -> Unit): T = with
         } catch (error: Throwable) {
             continuation.resumeWithException(error)
         } finally {
-            cancel()
+            finish()
         }
     }
 }

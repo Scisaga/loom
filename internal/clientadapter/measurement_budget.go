@@ -26,14 +26,15 @@ type MeasurementLimits struct {
 // MeasurementBudget belongs to one running node, across roles and Services.
 // It is disposable admission state; it neither caches health nor changes TTLs.
 type MeasurementBudget struct {
-	discovered map[string]time.Time
-	mu         sync.Mutex
-	limits     MeasurementLimits
-	now        func() time.Time
-	recent     []measurementReservation
-	active     int
-	flights    map[string]*measurementFlight
-	usage      MeasurementUsage
+	discovered     map[string]time.Time
+	backupFailures map[string]failureRun
+	mu             sync.Mutex
+	limits         MeasurementLimits
+	now            func() time.Time
+	recent         []measurementReservation
+	active         int
+	flights        map[string]*measurementFlight
+	usage          MeasurementUsage
 }
 type measurementReservation struct {
 	at    time.Time

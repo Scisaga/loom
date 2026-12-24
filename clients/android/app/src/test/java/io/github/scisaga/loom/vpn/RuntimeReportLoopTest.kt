@@ -15,21 +15,20 @@ import org.junit.Test
 
 class RuntimeReportLoopTest {
     @Test
-    fun completedRoundWakesSingleReporterBeforeMinuteAndCoalescesPendingNotifications(): Unit = runBlocking {
+    fun changeDuringDeliveryCoalescesPendingNotifications(): Unit = runBlocking {
         val wakeups = Channel<Unit>(Channel.CONFLATED)
         val firstSending = CompletableDeferred<Unit>()
         val releaseFirst = CompletableDeferred<Unit>()
         val sent = Channel<Pair<Long, Long>?>(Channel.UNLIMITED)
         var sample: Pair<Long, Long>? = null
         var calls = 0
-        val starts = mutableListOf<Long>()
         val reporting = async {
-            runtimeReportLoop(wakeups, 60_000, 50, elapsedMillis = ::elapsedMillis, current = { true }) {
-                starts += elapsedMillis()
+            runtimeReportLoop(wakeups, 60_000, current = { true }) {
                 val captured = sample
                 calls++
                 if (calls == 1) { firstSending.complete(Unit); releaseFirst.await() }
                 sent.send(captured)
+                true
             }
         }
         firstSending.await()
@@ -41,7 +40,6 @@ class RuntimeReportLoopTest {
         assertEquals(original, withTimeout(1_000) { sent.receive() })
         assertNull(withTimeoutOrNull(80) { sent.receive() })
         assertEquals(2, calls)
-        assertTrue(starts[1] - starts[0] >= 49) // Millisecond clock observation can straddle a boundary.
         assertEquals(original, sample)
         withTimeout(1_000) { reporting.cancelAndJoin() }
     }
@@ -54,10 +52,11 @@ class RuntimeReportLoopTest {
         var current = true
         var calls = 0
         val reporting = async {
-            runtimeReportLoop(wakeups, 60_000, 50, elapsedMillis = ::elapsedMillis, current = { current }) {
+            runtimeReportLoop(wakeups, 60_000, current = { current }) {
                 calls++
                 sending.complete(Unit)
                 release.await()
+                true
             }
         }
         sending.await()
@@ -69,16 +68,17 @@ class RuntimeReportLoopTest {
     }
 
     @Test
-    fun acceptedBatchReportsWhileSelectorIsStillWaiting(): Unit = runBlocking {
+    fun confirmedStateCanBeReportedWhileAnotherSelectorIsWaiting(): Unit = runBlocking {
         val wakeups = Channel<Unit>(Channel.CONFLATED)
         val sent = Channel<Unit>(Channel.UNLIMITED)
         val selectorWaiting = CompletableDeferred<Unit>()
         val releaseSelector = CompletableDeferred<Unit>()
         var calls = 0
         val reporting = async {
-            runtimeReportLoop(wakeups, 60_000, 50, elapsedMillis = ::elapsedMillis, current = { true }) {
+            runtimeReportLoop(wakeups, 60_000, current = { true }) {
                 calls++
                 sent.send(Unit)
+                true
             }
         }
         withTimeout(1_000) { sent.receive() }
@@ -97,5 +97,22 @@ class RuntimeReportLoopTest {
         withTimeout(1_000) { reporting.cancelAndJoin() }
     }
 
-    private fun elapsedMillis(): Long = System.nanoTime() / 1_000_000
+    @Test
+    fun onlyAnUnconfirmedSendRetriesWithoutAnEvent(): Unit = runBlocking {
+        val events = Channel<Unit>(Channel.CONFLATED)
+        val sent = Channel<Int>(Channel.UNLIMITED)
+        val reporting = async {
+            var calls = 0
+            runtimeReportLoop(events, 20, { true }) {
+                sent.send(++calls)
+                calls > 1
+            }
+        }
+        assertEquals(1, withTimeout(1000) { sent.receive() })
+        assertEquals(2, withTimeout(1000) { sent.receive() })
+        assertNull(withTimeoutOrNull(100) { sent.receive() })
+        events.send(Unit)
+        assertEquals(3, withTimeout(1000) { sent.receive() })
+        reporting.cancelAndJoin()
+    }
 }

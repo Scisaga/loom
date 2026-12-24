@@ -36,6 +36,58 @@ fi
 
 mkdir -p "$build_dir" "$go_bin" "$go_path" "$go_cache" "$android_dir/app/libs"
 python3 "$repo_dir/scripts/prepare-sing-box.py" "$source_dir"
+# Only the Android VpnService reader uses this patch. Keep the reviewed
+# desktop source package and its preparation script byte-for-byte unchanged.
+GOWORK=off GOTOOLCHAIN="$go_toolchain" python3 - "$repo_dir" "$source_dir" <<'PY'
+import json
+from pathlib import Path
+import subprocess
+import sys
+import zipfile
+
+repo, source = map(Path, sys.argv[1:])
+module = "github.com/sagernet/gvisor@v0.0.0-20241123041152-536d05261cff"
+archive = json.loads(subprocess.check_output(["go", "mod", "download", "-json", module], cwd=repo))
+if (archive["Sum"] != "h1:mlohw3360Wg1BNGook/UHnISXhUx4Gd/3tVLs5T0nSs=" or
+        archive["Origin"]["Hash"] != "536d05261cff8497ae5e863c7e1681ba33280166"):
+    raise ValueError("Android gVisor source does not match the reviewed module and commit")
+target = source / ".loom-gvisor"
+target.mkdir()
+with zipfile.ZipFile(archive["Zip"]) as package:
+    for member in package.infolist():
+        relative = Path(member.filename).relative_to(module)
+        if ".." in relative.parts:
+            raise ValueError("unsafe gVisor archive path")
+        if not member.is_dir():
+            path = target / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(package.read(member))
+PY
+shared_patch="$repo_dir/third_party/sing-box/domain-cache.patch"
+android_patch="$android_dir/third_party/sing-box/runtime.patch"
+(
+    cd "$source_dir"
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+    export GIT_CEILING_DIRECTORIES="$build_dir"
+    git apply --check "$android_patch"
+    git apply "$android_patch"
+    git apply --reverse --check "$android_patch"
+)
+python3 - "$source_dir/.loom-source-provenance.json" "$shared_patch" "$android_patch" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+record, shared, android = map(Path, sys.argv[1:])
+provenance = json.loads(record.read_bytes())
+shared_body = shared.read_bytes()
+if provenance["patch_sha256"] != hashlib.sha256(shared_body).hexdigest():
+    raise ValueError("Android source must derive from the verified common patch")
+provenance["patch_sha256"] = hashlib.sha256(shared_body + android.read_bytes()).hexdigest()
+provenance["artifact_version"] = "1.11.4-loom.88"
+record.write_text(json.dumps(provenance, sort_keys=True))
+PY
 sing_box_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["artifact_version"])' "$source_dir/.loom-source-provenance.json")
 
 # Android uses the same schema-3 control/deviceclient source and canonical

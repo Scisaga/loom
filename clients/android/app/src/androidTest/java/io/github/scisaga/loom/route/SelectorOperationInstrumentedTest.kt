@@ -122,17 +122,17 @@ class SelectorOperationInstrumentedTest {
                 val initial = withTimeout(10_000) { joined.routing.applyToRunning(joined.id, joined.profile) }
                 assertTrue("joined profile must provide an executable selection for this regression", initial.selectors.isNotEmpty())
                 assertTrue(JSONArray(joined.report().selections.decodeToString()).length() > 0)
-                // The next recommendation must PUT; its subsequent GET loses the reply.
+                // Explicit reapplication must PUT; its subsequent GET loses the reply.
                 server.rejectAll()
                 val committed = server.loseReadbackAfterNextPut()
                 val failed = runCatching {
-                    withTimeout(10_000) { joined.routing.refreshFromMeasurements(joined.id, joined.profile) }
+                    withTimeout(10_000) { joined.routing.applyToRunning(joined.id, joined.profile) }
                 }
                 assertTrue("the simulated post-PUT readback fault was not observed", failed.isFailure)
                 await(committed, "no selection PUT committed before the readback failed")
                 assertEquals("an ended IO call is not a confirmed selection", 0,
                     JSONArray(joined.report().selections.decodeToString()).length())
-                withTimeout(10_000) { joined.routing.refreshFromMeasurements(joined.id, joined.profile) }
+                withTimeout(10_000) { joined.routing.applyToRunning(joined.id, joined.profile) }
                 assertTrue("a later complete readback must restore confirmation",
                     JSONArray(joined.report().selections.decodeToString()).length() > 0)
                 joined.assertIdentityPreserved()
@@ -192,8 +192,8 @@ class SelectorOperationInstrumentedTest {
         val original: ByteArray,
         val routing: RouteManager,
     ) {
-        suspend fun report(): RuntimeReportData = routing.reportData(id, original, profile.viewDigest, profile.viewDigest, profile.viewDigest)
-        suspend fun reportCurrent(): RuntimeReportData = routing.reportData(id, checkNotNull(identity.state()), profile.viewDigest, profile.viewDigest, profile.viewDigest)
+        suspend fun report(): RuntimeReportData = routing.reportData(id, original, profile.viewDigest, profile.viewDigest)
+        suspend fun reportCurrent(): RuntimeReportData = routing.reportData(id, checkNotNull(identity.state()), profile.viewDigest, profile.viewDigest)
 
         fun assertIdentityPreserved() {
             assertTrue("selector operation changed protected identity", original.contentEquals(identity.state()))

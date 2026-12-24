@@ -89,9 +89,10 @@ class ConnectionLayoutInstrumentedTest {
                 if (index % 2 == 0) "WG" else "Hy2", (index + 18).toULong() * 1048576uL, (680 - index).toULong() * 1024uL,
                 0uL, 1)
         }
+        val traffic = mutableStateOf(PathTrafficSnapshot(Instant.parse("2030-01-02T03:04:20Z"), paths))
         val state = home(first).copy(status = VpnStatus(ConnectionPhase.CONNECTED, activeProfileId = first.id),
             activeRoute = selected,
-            pathTraffic = PathTrafficSnapshot(Instant.parse("2030-01-02T03:04:20Z"), paths))
+            pathTraffic = { traffic.value })
         compose.setContent {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 LoomTheme { LoomHomeScreen(state.copy(wideWindow = maxWidth >= 1044.dp)) }
@@ -106,6 +107,13 @@ class ConnectionLayoutInstrumentedTest {
                 assertTrue(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it))
             }
         }
+        compose.runOnIdle {
+            traffic.value = PathTrafficSnapshot(traffic.value.at.plusSeconds(5), paths.map {
+                it.copy(download = it.download + 24uL * 1048576uL)
+            })
+        }
+        compose.onNodeWithText("42 MiB").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("18 MiB").assertDoesNotExist()
         if (compose.onAllNodesWithTag("tablet-connections").fetchSemanticsNodes().isNotEmpty()) {
             compose.onNodeWithText("有效上行").assertIsDisplayed()
             compose.onNodeWithText("补发字节").assertIsDisplayed()
@@ -275,7 +283,7 @@ class ConnectionLayoutInstrumentedTest {
     }
 
     @Test
-    fun servicePoliciesAreJoinedAndActionsShareTheLeftAlignedRow() {
+    fun serviceActionsShareTheNameRowAboveThePolicyGroup() {
         val service = ServicePolicyStatus(
             "demo-domestic", "国内站点", "demo-policy-a",
             listOf(ServicePolicyOption("demo-policy-a", "固定出口 A"), ServicePolicyOption("demo-policy-d", "固定出口 D")),
@@ -313,12 +321,21 @@ class ConnectionLayoutInstrumentedTest {
 
         val stop = compose.onNodeWithTag("service-enabled-${service.serviceID}")
         val rebuild = compose.onNodeWithTag("service-rebuild-${service.serviceID}")
-        stop.performScrollTo()
+        stop.performScrollTo().assertIsDisplayed().assertTextEquals("停用")
+        rebuild.assertIsDisplayed().assertTextEquals("重建")
+        val nameBounds = compose.onNodeWithText(service.name).getUnclippedBoundsInRoot()
         val stopBounds = stop.getUnclippedBoundsInRoot()
         val rebuildBounds = rebuild.getUnclippedBoundsInRoot()
-        assertEquals(group.getUnclippedBoundsInRoot().left, stopBounds.left)
+        val groupBounds = group.getUnclippedBoundsInRoot()
+        assertEquals(groupBounds.left, nameBounds.left)
+        assertTrue(nameBounds.right < stopBounds.left)
+        assertTrue(nameBounds.top >= stopBounds.top && nameBounds.bottom <= stopBounds.bottom)
         assertEquals(stopBounds.top, rebuildBounds.top)
         assertTrue(stopBounds.right < rebuildBounds.left)
+        assertEquals(groupBounds.right, rebuildBounds.right)
+        assertTrue(rebuildBounds.bottom <= groupBounds.top)
+        compose.onNodeWithText("新连接使用当前优选路径", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("重建会关闭", substring = true).assertDoesNotExist()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         if (UiDevice.getInstance(instrumentation).executeShellCommand("getprop ro.kernel.qemu").trim() == "1") {
             val screenshot = compose.onRoot().captureToImage().asAndroidBitmap()
@@ -329,7 +346,15 @@ class ConnectionLayoutInstrumentedTest {
         rebuild.performClick()
         compose.runOnIdle { assertEquals(listOf(first.id, service.serviceID), actions.last()) }
         stop.performClick()
-        compose.runOnIdle { assertEquals(listOf(first.id, service.serviceID, ""), actions.last()) }
+        compose.runOnIdle {
+            assertEquals(listOf(first.id, service.serviceID, ""), actions.last())
+            val route = state.value.route
+            state.value = state.value.copy(route = route.copy(services = listOf(route.services.single().copy(enabled = false))))
+        }
+        rebuild.assertDoesNotExist()
+        secondPolicy.assertIsNotSelected()
+        stop.assertTextEquals("启用").performClick()
+        compose.runOnIdle { assertEquals(listOf(first.id, service.serviceID, "demo-policy-d"), actions.last()) }
     }
 
     private fun home(vararg profiles: ConnectionProfile) = HomeUiState(

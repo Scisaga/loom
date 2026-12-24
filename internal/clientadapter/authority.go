@@ -213,7 +213,7 @@ func runtimeSource(view control.DeviceView, secret string, access bool, ranges .
 		return "", errors.New("unsupported authorization runtime facilities")
 	}
 	for field := range document {
-		if field != "outbounds" && field != "route" && field != "endpoints" && field != "dns" && field != "loom_internet_ranges" {
+		if field != "outbounds" && field != "route" && field != "endpoints" && field != "dns" && field != "loom_internet_ranges" && field != nodePortsKey {
 			return "", errors.New("unsupported authorization runtime facilities")
 		}
 	}

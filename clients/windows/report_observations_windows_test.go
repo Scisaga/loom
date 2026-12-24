@@ -13,7 +13,7 @@ import (
 	"loom/internal/control"
 )
 
-func TestWindowsReportFiltersAtSnapshotKeepsUnselectedEvidence(t *testing.T) {
+func TestAccessReportDoesNotPublishLocalProbeHistory(t *testing.T) {
 	invite, envelope := windowsFixture(t)
 	public := invite.ControlProof.Genesis.Payload.(control.Genesis).ControlConfig.Members[0].PublicKey
 	lkg := envelope(public, 7, func(view *control.DeviceView) {
@@ -43,15 +43,8 @@ func TestWindowsReportFiltersAtSnapshotKeepsUnselectedEvidence(t *testing.T) {
 	}
 	before, _ := json.Marshal(activation.State)
 	report, err := windowsDeviceReport(&lkg, activation, nil, at)
-	if err != nil || len(report.Observations) != 2 || report.ReportedAt != at.UnixMilli() || len(report.Selections) != 1 {
-		t.Fatal("Windows report did not use the frozen sample window", err)
-	}
-	byID := map[string]string{}
-	for _, value := range report.Observations {
-		byID[value.CandidateID] = value.Result
-	}
-	if byID[testDeviceExecution(lkg.View).Routes[0].ID] != "available" || byID[testDeviceExecution(lkg.View).Routes[1].ID] != "unavailable" {
-		t.Fatal("unselected candidate failure was omitted")
+	if err != nil || len(report.Observations) != 0 || report.ReportedAt != at.UnixMilli() || len(report.Selections) != 1 {
+		t.Fatal("access event must contain its selection and no historical samples", err)
 	}
 	after, _ := json.Marshal(activation.State)
 	if string(before) != string(after) {
@@ -81,10 +74,5 @@ func TestWindowsReportFiltersAtSnapshotKeepsUnselectedEvidence(t *testing.T) {
 	changed.State.Preference = clientmodel.EmptyPreference()
 	if _, err := windowsDeviceReport(&lkg, changed, nil, at, pending); err == nil {
 		t.Fatal("partial confirmation reported a selector outside the current saved Policy")
-	}
-	expired := activation.State.Observations[2]
-	activation.State.Observations = []clientmodel.Observation{expired, expired}
-	if _, err := windowsDeviceReport(&lkg, activation, nil, at); err == nil {
-		t.Fatal("expired duplicates bypassed whole-collection validation")
 	}
 }

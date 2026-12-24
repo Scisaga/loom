@@ -29,7 +29,7 @@ func deriveLinuxMixedRuntime(config, nodeID string, forward bool) (string, error
 	}
 	for field := range document {
 		switch field {
-		case "log", "dns", "inbounds", "outbounds", "endpoints", "route", "experimental", "loom_internet_ranges":
+		case "log", "dns", "inbounds", "outbounds", "endpoints", "route", "experimental", "loom_internet_ranges", "loom_node_ports":
 		default:
 			return "", errors.New("explicit Mixed source contains an unsupported runtime facility")
 		}

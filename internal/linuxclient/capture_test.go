@@ -50,6 +50,9 @@ func mixedSourceDocument() map[string]any {
 
 func TestMixedCapturePreservesCertifiedRouting(t *testing.T) {
 	source := mixedSourceDocument()
+	source["loom_node_ports"] = map[string]any{
+		"demo-service": control.NodeService{NodeID: "demo-target", Loopback: "127.0.0.1", TCPPorts: []uint16{4321}},
+	}
 	source["loom_internet_ranges"] = map[string]any{"demo-service": map[string]any{
 		"schema": 3, "rules": []string{"demo-service.example"},
 	}}

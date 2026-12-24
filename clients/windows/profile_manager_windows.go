@@ -118,7 +118,7 @@ func (m *windowsProfileManager) makeChild(id string) (*portableGUI, error) {
 func (m *windowsProfileManager) makeProfileChild(root string) *portableGUI {
 	ctx, cancel := context.WithCancel(m.owner.ctx)
 	child := &portableGUI{edition: m.owner.edition, root: root, ctx: ctx, cancel: cancel,
-		state: guiNeedsJoin, routeSelected: -1, profileChild: true, hostname: m.owner.hostname}
+		state: guiNeedsJoin, routeSelected: -1, profileChild: true, hostname: m.owner.hostname, presentationOwner: m.owner}
 	store, err := deviceclient.LoadProtected(windowsProfileStatePath(root), child.protector())
 	if err == nil {
 		lkg := store.LKG()
@@ -152,16 +152,21 @@ func (app *portableGUI) loadOfflineProfileRoutes() {
 	app.possiblePermissionRestoration = store.PossiblePermissionRestoration()
 	app.routeOptions, app.routeSelected = options, routeOptionIndex(options, store.Preference())
 	app.mu.Unlock()
+	app.repaint()
 }
 
 func (m *windowsProfileManager) snapshot() portableGUISnapshot {
+	return m.snapshotFor(false)
+}
+
+func (m *windowsProfileManager) snapshotFor(trayOnly bool) portableGUISnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	index := m.store.Snapshot()
 	s := portableGUISnapshot{state: guiNeedsJoin, routeSelected: -1, hostname: m.owner.hostname,
 		selectedProfile: index.Selected, profilesReady: true}
 	if child := m.children[index.Selected]; child != nil {
-		s = child.snapshot()
+		s = child.snapshotFor(trayOnly)
 		s.profilesReady = true
 		s.selectedProfile = index.Selected
 		s.routeBusy = s.routeBusy || m.routeRequests[index.Selected]
@@ -169,7 +174,9 @@ func (m *windowsProfileManager) snapshot() portableGUISnapshot {
 	for _, p := range index.Profiles {
 		child := m.children[p.ID]
 		if child == nil {
-			s.profiles = append(s.profiles, windowsProfileDisplay{ID: p.ID, Name: p.Name, State: guiError})
+			if !trayOnly || p.ID == index.Selected {
+				s.profiles = append(s.profiles, windowsProfileDisplay{ID: p.ID, Name: p.Name, State: guiError})
+			}
 			if p.ID == index.Selected {
 				s.state = guiError
 				s.profileName = p.Name
@@ -177,11 +184,13 @@ func (m *windowsProfileManager) snapshot() portableGUISnapshot {
 			}
 			continue
 		}
-		cs := child.snapshot()
-		s.profiles = append(s.profiles, windowsProfileDisplay{p.ID, p.Name, cs.deviceID, cs.state})
 		child.mu.RLock()
+		profile := windowsProfileDisplay{p.ID, p.Name, child.deviceID, child.state}
 		running := child.runCancel != nil
 		child.mu.RUnlock()
+		if !trayOnly || running || p.ID == index.Selected {
+			s.profiles = append(s.profiles, profile)
+		}
 		if running {
 			s.activeProfile = p.ID
 			s.activeProfileName = p.Name
@@ -203,6 +212,10 @@ func (m *windowsProfileManager) snapshot() portableGUISnapshot {
 		}
 	}
 	if m.draftVisible && m.draft != nil {
+		if trayOnly {
+			s.profileDraft = &windowsProfileDraftDisplay{}
+			return s
+		}
 		display := m.draft.display
 		if display.Busy && m.draft.child != nil {
 			display.Detail = m.draft.child.snapshot().detail
@@ -743,16 +756,7 @@ func (app *portableGUI) initializeProfiles() {
 	if initial != nil {
 		app.profileError(m.runConnect(initial))
 	}
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-app.ctx.Done():
-			return
-		case <-ticker.C:
-			app.repaint()
-		}
-	}
+	<-app.ctx.Done()
 }
 
 func (m *windowsProfileManager) resumePendingProfiles() {

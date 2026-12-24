@@ -210,6 +210,8 @@ func TestAndroidSharesAuthorityAndDerivesOnlyHostRuntime(t *testing.T) {
 		Inbounds []struct {
 			Type       string   `json:"type"`
 			Tag        string   `json:"tag"`
+			Stack      string   `json:"stack"`
+			MTU        int      `json:"mtu"`
 			Listen     string   `json:"listen"`
 			Port       int      `json:"listen_port"`
 			Exclusions []string `json:"route_exclude_address"`
@@ -222,8 +224,8 @@ func TestAndroidSharesAuthorityAndDerivesOnlyHostRuntime(t *testing.T) {
 		len(capture.Inbounds[0].Exclusions) != 1 || capture.Inbounds[0].Exclusions[0] != state.LKG.View.Endpoints[0].Host+"/32" {
 		t.Fatal("Android captured its libbox or private management underlay")
 	}
-	if capture.Inbounds[0].Type != "tun" {
-		t.Fatal("ordinary capture lost its one TUN entry")
+	if in := capture.Inbounds[0]; in.Type != "tun" || in.Stack != "gvisor" || in.MTU != androidTunMTU {
+		t.Fatal("ordinary capture lost the local gVisor TUN configuration")
 	}
 	after, err := deviceclient.EncodeIdentityState(state)
 	if err != nil || !bytes.Equal(body, after) {

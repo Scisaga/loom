@@ -324,6 +324,12 @@ func TestFirstHopUsesProtectedDialerAndVerifiedQUICAuthentication(t *testing.T) 
 	})}
 	defer server.Close()
 	go server.Serve(listener)
+	// Each run measures a fresh client's five handshakes. Repeated runs
+	// must not consume one another's per-minute byte allowance.
+	budget, err := NewMeasurementBudget(processMeasurements.limits, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var sockets atomic.Int32
 	ctx := control.WithEndpointDialer(context.Background(), func(ctx context.Context, network, address string) (net.Conn, error) {
 		if network != "udp" || address != "192.0.2.10:443" {
@@ -332,6 +338,7 @@ func TestFirstHopUsesProtectedDialerAndVerifiedQUICAuthentication(t *testing.T) 
 		sockets.Add(1)
 		return (&net.Dialer{}).DialContext(ctx, network, listener.LocalAddr().String())
 	})
+	ctx = WithMeasurementBudget(ctx, budget)
 	for _, test := range []struct {
 		name   string
 		change func(*control.ResourceProbe)

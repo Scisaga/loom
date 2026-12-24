@@ -56,17 +56,27 @@ data class EnrollmentStatus(
     val possiblePermissionRestoration: Boolean = false,
 )
 
-/** The caller holds the existing commit lock; a short confirmation owns no new authority. */
+/**
+ * Only a matching short confirmation leaves the actual protected readback
+ * usable as input to an immediately following wait under the same binding.
+ */
 internal suspend fun consumeConfigurationResponse(
     store: ManagedProfileStore,
     expectedView: String,
     envelope: ByteArray?,
     unchanged: (ByteArray) -> Unit,
     changed: suspend (ByteArray, ByteArray) -> Unit,
-) {
-    val (current, currentView) = checkNotNull(store.stateWithAcceptedViewDigest()) { "设备身份不存在" }
-    if (currentView != expectedView) return
-    if (envelope == null || envelope.isEmpty()) unchanged(current) else changed(current, envelope)
+    observe: ((() -> Boolean) -> Unit)? = null,
+): Pair<ByteArray, String>? {
+    val full = envelope != null && envelope.isNotEmpty()
+    val actual = checkNotNull(store.stateWithAcceptedViewDigest(if (full) null else observe)) { "设备身份不存在" }
+    if (actual.second != expectedView) return null
+    if (full) {
+        changed(actual.first, envelope)
+        return null
+    }
+    unchanged(actual.first)
+    return actual
 }
 
 class EnrollmentManager private constructor(context: Context) {
@@ -140,15 +150,23 @@ class EnrollmentManager private constructor(context: Context) {
         launch(profileId, "重试失败") { store -> resumeUnlocked(profileId, store) }
 
     fun refreshConfiguration(profileId: String) = launch(profileId, "配置更新失败") { store ->
-        syncConfiguration(profileId, store, background = false)
+        if (syncConfiguration(profileId, store, background = false)) {
+            // Explicit refresh can update policy visibility. Do not feed
+            // remote observations back into the selection of a running flow.
+            store.loadCurrent()?.let { RouteManager.get(appContext).refreshLinkObservations(profileId, it) }
+        }
     }
 
     /** Accept authenticated updates independently of the current VPN or business outcome. */
-    suspend fun refreshConfigurationInBackground(profileId: String, round: Long): Boolean {
+    internal suspend fun refreshConfigurationInBackground(
+        profileId: String,
+        round: Long,
+        nextAfterConfirmation: (() -> Long?)? = null,
+    ): Boolean {
         requireProfileId(profileId)
         val store = store(profileId)
         return try {
-            syncConfiguration(profileId, store, background = true, round = round)
+            syncConfiguration(profileId, store, background = true, round = round, nextAfterConfirmation = nextAfterConfirmation)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
@@ -158,10 +176,20 @@ class EnrollmentManager private constructor(context: Context) {
         }
     }
 
-    private suspend fun syncConfiguration(profileId: String, store: ManagedProfileStore, background: Boolean, round: Long = 0): Boolean {
-        val input = operation.withLock {
+    private suspend fun syncConfiguration(
+        profileId: String,
+        store: ManagedProfileStore,
+        background: Boolean,
+        round: Long = 0,
+        nextAfterConfirmation: (() -> Long?)? = null,
+    ): Boolean {
+        var stillWaiting: (() -> Boolean)? = null
+        val observe: ((() -> Boolean) -> Unit)? = if (background && nextAfterConfirmation != null) {
+            { check -> stillWaiting = check }
+        } else null
+        var input = operation.withLock {
             if (!ProfileCatalog.get(appContext).contains(profileId)) return false
-            val current = store.stateWithAcceptedViewDigest()
+            val current = store.stateWithAcceptedViewDigest(observe)
             val state = current?.first
             val digest = current?.second.orEmpty()
             if (background && (state == null || digest.isEmpty())) return false
@@ -177,46 +205,61 @@ class EnrollmentManager private constructor(context: Context) {
             }
             state to digest
         }
-        val envelope: ByteArray? = try {
-            val request = Loomcore.newAndroidConfigurationRequestWithRanges(input.first, background, round, store.rangeDirectory)
-            privateCall(request::run, request::cancel)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Throwable) {
+        var requestRound = round
+        while (true) {
+            val envelope: ByteArray? = try {
+                val request = Loomcore.newAndroidConfigurationRequestWithRanges(input.first, background, requestRound, store.rangeDirectory)
+                privateCall(request::run, request::cancel)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                currentCoroutineContext().ensureActive()
+                if (background) return false // Keep the accepted LKG when its channel is unavailable.
+                throw error
+            }
             currentCoroutineContext().ensureActive()
-            if (background) return false // Keep the accepted LKG when its channel is unavailable.
-            throw error
+            input = operation.withLock {
+                if (!ProfileCatalog.get(appContext).contains(profileId)) return true
+                // Continuing the same wait cannot commit a response or publish
+                // success. Changed records and error recovery need a real read.
+                val actual = if ((envelope == null || envelope.isEmpty()) &&
+                    stillWaiting != null && statusSink(profileId).value.phase != EnrollmentPhase.ERROR &&
+                    stillWaiting?.invoke() == true
+                ) {
+                    input
+                } else {
+                    stillWaiting = null
+                    consumeConfigurationResponse(store, input.second, envelope,
+                        observe = observe,
+                        unchanged = { current ->
+                            if (!background || statusSink(profileId).value.phase == EnrollmentPhase.ERROR) {
+                                ready(profileId, store.decodeProfile(current), "认证配置已是最新")
+                            }
+                        },
+                        changed = { current, received ->
+                            // Merge into the actual current record; a report sequence
+                            // reserved during the HTTP wait must never be lost.
+                            val next = Loomcore.acceptFetchedAndroidCertifiedView(current, received, store.rangeDirectory)
+                            if (Loomcore.androidInternetRangeContentPending(next, store.rangeDirectory)) {
+                                LoomVpnService.acceptRangeAuthority(profileId) { store.saveState(next) }
+                                statusSink(profileId).value = EnrollmentStatus(
+                                    EnrollmentPhase.ERROR,
+                                    "认证权限已更新，正在等待完整的流量范围",
+                                    viewDigest = store.certifiedViewDigest(next),
+                                )
+                            } else if (store.certifiedViewDigest(next) == input.second) {
+                                store.saveState(next)
+                                if (!background) ready(profileId, store.decodeProfile(next), "认证配置已是最新")
+                            } else {
+                                acceptCertifiedUnlocked(profileId, store, next)
+                            }
+                        },
+                    )
+                } ?: return true
+                requestRound = nextAfterConfirmation?.invoke() ?: return true
+                actual
+            }
         }
-        currentCoroutineContext().ensureActive()
-        operation.withLock {
-            if (!ProfileCatalog.get(appContext).contains(profileId)) return true
-            consumeConfigurationResponse(store, input.second, envelope,
-                unchanged = { current ->
-                    if (!background || statusSink(profileId).value.phase == EnrollmentPhase.ERROR) {
-                        ready(profileId, store.decodeProfile(current), "认证配置已是最新")
-                    }
-                },
-                changed = { current, received ->
-                    // Merge into the actual current record; a report sequence
-                    // reserved during the HTTP wait must never be lost.
-                    val next = Loomcore.acceptFetchedAndroidCertifiedView(current, received, store.rangeDirectory)
-                    if (Loomcore.androidInternetRangeContentPending(next, store.rangeDirectory)) {
-                        LoomVpnService.acceptRangeAuthority(profileId) { store.saveState(next) }
-                        statusSink(profileId).value = EnrollmentStatus(
-                            EnrollmentPhase.ERROR,
-                            "认证权限已更新，正在等待完整的流量范围",
-                            viewDigest = store.certifiedViewDigest(next),
-                        )
-                    } else if (store.certifiedViewDigest(next) == input.second) {
-                        store.saveState(next)
-                        if (!background) ready(profileId, store.decodeProfile(next), "认证配置已是最新")
-                    } else {
-                        acceptCertifiedUnlocked(profileId, store, next)
-                    }
-                },
-            )
-        }
-        return true
     }
 
     fun abandonPending(profileId: String) = launch(profileId, "无法放弃待加入事务") { store ->
@@ -245,7 +288,7 @@ class EnrollmentManager private constructor(context: Context) {
                 val (state, acceptedView) = checkNotNull(store.stateWithAcceptedViewDigest()) { "设备身份不存在" }
                 check(acceptedView.isNotEmpty()) { "设备尚未获得认证配置" }
                 val routing = RouteManager.get(appContext).reportData(
-                    profileId, state, acceptedView, runtime.optString("applied_view_digest"),
+                    profileId, state, acceptedView,
                     runtime.optString("permission_view_digest"),
                 )
                 if (runtime.optString("state") == "running" && !routing.applicationComplete) {
@@ -259,12 +302,9 @@ class EnrollmentManager private constructor(context: Context) {
                     val components = Loomcore.androidRuntimeComponents(appContext.packageCodePath, BuildConfig.LOOM_SOURCE_COMMIT, Libbox.version())
                     val addresses = readLocalInterfaceAddresses()
                     val observedAt = reportTimestamp(capturedAt)
-                    val multipath = if (runtime.optString("state") == "running")
-                        RouteManager.get(appContext).multipathReadback(profileId, routing.networkGeneration)
-                    else byteArrayOf()
                     val request = Loomcore.newAndroidReportRequest(
-                        reserved, routing.preference, routing.resourceObservations, routing.observations, routing.selections, runtimeBytes,
-                        components, addresses, multipath, routing.networkGeneration, observedAt,
+                        reserved, routing.preference, byteArrayOf(), "[]".encodeToByteArray(), routing.selections, runtimeBytes,
+                        components, addresses, byteArrayOf(), routing.networkGeneration, observedAt,
                     )
                     val binding = request.reportBinding()?.takeIf { it.isNotEmpty() }
                         ?.toString(Charsets.UTF_8)

@@ -20,7 +20,16 @@ var (
 func (app *portableGUI) updateStatusIcon(state portableGUIState) {
 	// §7.2：进度动画仅使独立状态图标失效，不修改文字、控件大小或整个窗口。
 	procInvalidateRect.Call(app.controls.stateIcon, 0, 0)
-	animated := portableStatusAnimated(state) || slices.ContainsFunc(app.snapshot().profiles, func(p windowsProfileDisplay) bool { return portableStatusAnimated(p.State) })
+	snapshot := app.snapshot()
+	app.setStatusAnimation(!app.windowHidden.Load() && (portableStatusAnimated(state) || profileDraftBusy(snapshot.profileDraft) ||
+		slices.ContainsFunc(snapshot.profiles, func(p windowsProfileDisplay) bool { return portableStatusAnimated(p.State) })))
+}
+
+func profileDraftBusy(draft *windowsProfileDraftDisplay) bool {
+	return draft != nil && draft.Busy
+}
+
+func (app *portableGUI) setStatusAnimation(animated bool) {
 	if animated == app.statusAnimating {
 		return
 	}

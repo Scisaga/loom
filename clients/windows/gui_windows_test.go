@@ -37,7 +37,7 @@ func TestGUIJoinProgressPreservesTransactionState(t *testing.T) {
 				if enabled || message != s.detail {
 					t.Fatal("pending join lost progress or allowed a second import")
 				}
-				if remote := app.brokerSnapshot(); remote.Detail != s.detail || remote.Joined {
+				if remote := app.brokerSnapshot(false); remote.Detail != s.detail || remote.Joined {
 					t.Fatal("Installed broker lost join progress or prematurely reported joined")
 				}
 				app.update(guiError, false, "", "加入已结束")

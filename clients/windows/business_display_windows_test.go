@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"loom/internal/clientadapter"
 	"loom/internal/clientmodel"
 	"loom/internal/control"
 	"loom/protocol"
@@ -96,5 +97,32 @@ func TestWindowsCurrentPathsShowDirectionalBytesForCurrentPolicy(t *testing.T) {
 	}
 	if expired := windowsObservedPaths(view, status, control.AccessSelectorScope, now.Add(time.Minute)); expired.statusLabel() != "路径状态未知" || len(expired.Rows) != 0 {
 		t.Fatal("old path bytes were presented as current", expired)
+	}
+
+	status.DeviceID = view.DeviceID
+	status.ViewDigest = "demo-view"
+	status.Selections = []clientadapter.SelectionStatus{{Scope: control.AccessSelectorScope, PolicyID: "demo-policy", CandidateID: "demo-candidate"}}
+	var projection windowsPathProjection
+	first := projection.project(view, status.Preference, status, now)
+	status.Reported = true
+	stable := projection.project(view, status.Preference, status, now.Add(time.Second))
+	if len(first) != 1 || len(first[0].Observed.Rows) != 1 || &stable[0] != &first[0] {
+		t.Fatal("unrelated report acknowledgement rebuilt the path display")
+	}
+	next := *status.Multipath
+	next.Paths = slices.Clone(next.Paths)
+	next.Paths[0].Download = "2048"
+	status.Multipath = &next
+	current := projection.project(view, status.Preference, status, now.Add(time.Second))
+	if current[0].Observed.Rows[0].Down != "2 KiB" {
+		t.Fatal("fresh traffic did not invalidate the display", current)
+	}
+	expired := projection.project(view, status.Preference, status, now.Add(windowsPathSampleLifetime))
+	if expired[0].Observed.statusLabel() != "路径状态未知" {
+		t.Fatal("cached traffic outlived its observation", expired)
+	}
+	rewound := projection.project(view, status.Preference, status, now)
+	if rewound[0].Observed.Rows[0].Down != "2 KiB" {
+		t.Fatal("clock adjustment did not re-evaluate the sample")
 	}
 }

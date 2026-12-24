@@ -178,23 +178,28 @@ func testDeviceTunnel(t *testing.T, publicKey string, handlers ...http.HandlerFu
 					_, _ = io.Copy(connection, reader)
 					return
 				}
-				request, err := http.ReadRequest(reader)
-				if err != nil {
-					return
+				for {
+					request, err := http.ReadRequest(reader)
+					if err != nil {
+						return
+					}
+					response := &deviceTunnelResponse{ResponseRecorder: httptest.NewRecorder(), connection: connection}
+					handlers[0](response, request)
+					_ = request.Body.Close()
+					if response.flushed {
+						return
+					}
+					result := response.Result()
+					if result.Header.Get("Content-Length") == "" {
+						result.ContentLength = int64(response.Body.Len())
+					}
+					result.Close = request.Close || result.Header.Get("Connection") == "close"
+					err = result.Write(connection)
+					_ = result.Body.Close()
+					if err != nil || result.Close {
+						return
+					}
 				}
-				defer request.Body.Close()
-				response := &deviceTunnelResponse{ResponseRecorder: httptest.NewRecorder(), connection: connection}
-				handlers[0](response, request)
-				if response.flushed {
-					return
-				}
-				result := response.Result()
-				defer result.Body.Close()
-				if result.Header.Get("Content-Length") == "" {
-					result.ContentLength = int64(response.Body.Len())
-				}
-				result.Close = true
-				_ = result.Write(connection)
 			}()
 		}
 	}()

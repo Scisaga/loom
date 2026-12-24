@@ -26,7 +26,7 @@ func FetchMemberAuthority(ctx context.Context, store IdentityStore) (MemberAutho
 	// Each candidate supplies one complete, independently verified collection.
 	// Mixing partial collections could conceal a stale or inconsistent source.
 	return tryDeviceEndpoints(withCertifiedDNS(ctx, lkg.View.DNSServers), servingDeviceEndpoints(lkg), 2, 0,
-		func(attempt context.Context, endpoint control.EndpointGeneration) (MemberAuthorityOriginals, error) {
+		func(attempt context.Context, _ int, endpoint control.EndpointGeneration) (MemberAuthorityOriginals, error) {
 			return fetchMemberAuthorityFrom(attempt, store, lkg, endpoint)
 		})
 }

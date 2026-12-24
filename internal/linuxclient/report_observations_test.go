@@ -48,6 +48,27 @@ func TestLinuxReportFiltersAtSnapshotWithoutChangingCandidateRecovery(t *testing
 	if err != nil || len(report.Observations) != 2 || len(report.Selections) != 1 {
 		t.Fatal("report did not retain exactly the current candidates", err)
 	}
+	access := lkg
+	access.View.Responsibilities = []string{"access"}
+	event, e := selectionReport(context.Background(), access, activation, at, nil, control.RuntimeReadback{State: "running", AppliedViewDigest: access.ViewDigest}, report.Observations, &control.WireGuardCounters{})
+	if e != nil || len(event.Observations) != 0 || len(event.Selections) != 1 || event.WireGuardCounters != nil {
+		t.Fatal("access selection was lost or historical samples were published", e)
+	}
+	prior := Status{Runtime: "running", NetworkGeneration: state.NetworkGeneration, Preference: state.Preference, ViewDigest: access.ViewDigest, FactFrontier: access.FactFrontier}
+	if !unchangedAccessInput(prior, &access, state.NetworkGeneration, state.Preference) ||
+		unchangedAccessInput(prior, &access, "demo-other", state.Preference) ||
+		unchangedAccessInput(prior, &access, state.NetworkGeneration, clientmodel.EmptyPreference()) {
+		t.Fatal("invalid access event suppression")
+	}
+	prior.Runtime = "unknown"
+	if unchangedAccessInput(prior, &access, state.NetworkGeneration, state.Preference) {
+		t.Fatal("pending activation must retry")
+	}
+	prior.Runtime = "running"
+	prior.ViewDigest = "demo-stale"
+	if unchangedAccessInput(prior, &access, state.NetworkGeneration, state.Preference) {
+		t.Fatal("view change lost")
+	}
 	byID := map[string]string{}
 	for _, value := range report.Observations {
 		byID[value.CandidateID] = value.Result

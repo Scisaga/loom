@@ -1025,6 +1025,23 @@ func ProbeEndpoint(ctx context.Context, endpoint EndpointGeneration) error {
 	}
 	return nil
 }
+
+// DeviceEndpointCertificateCurrent checks the already authenticated TLS peer at
+// the beginning of another configuration wait on this same device channel.
+func DeviceEndpointCertificateCurrent(connection net.Conn, endpoint EndpointGeneration, now time.Time) bool {
+	buffered, ok := connection.(*bufferedConnection)
+	if !ok {
+		return false
+	}
+	secured, ok := buffered.Conn.(*tls.Conn)
+	if !ok {
+		return false
+	}
+	state := secured.ConnectionState()
+	return state.NegotiatedProtocol == tunnelALPN && len(state.PeerCertificates) > 0 &&
+		validateEndpointCertificate(state.PeerCertificates[0], endpoint, now) == nil
+}
+
 func DialEndpoint(ctx context.Context, endpoint EndpointGeneration, hello TunnelHello, private ed25519.PrivateKey) (net.Conn, error) {
 	if hello.Mode != "device" || endpoint.State != "serving" || hello.EndpointID != endpoint.ID || hello.Generation != endpoint.Generation || !containsString(endpoint.Modes, hello.Mode) || hello.Validate() != nil {
 		return nil, errors.New("endpoint generation does not authorize this tunnel")

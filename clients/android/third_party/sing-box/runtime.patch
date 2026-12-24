@@ -1,0 +1,450 @@
+diff --git a/.loom-sing-tun/stack_gvisor_detach_test.go b/.loom-sing-tun/stack_gvisor_detach_test.go
+new file mode 100644
+--- /dev/null
++++ b/.loom-sing-tun/stack_gvisor_detach_test.go
+@@ -0,0 +1,82 @@
++//go:build linux && with_gvisor
++
++package tun
++
++import (
++	"testing"
++	"time"
++
++	"github.com/sagernet/gvisor/pkg/tcpip"
++	"github.com/sagernet/gvisor/pkg/tcpip/link/fdbased"
++	"github.com/sagernet/gvisor/pkg/tcpip/stack"
++	"golang.org/x/sys/unix"
++)
++
++type detachReader struct {
++	stack.NetworkDispatcher
++	entered, resume chan struct{}
++	link            stack.LinkEndpoint
++}
++
++func (r *detachReader) DeliverNetworkPacket(tcpip.NetworkProtocolNumber, *stack.PacketBuffer) {
++	close(r.entered)
++	<-r.resume
++	// A packet already being dispatched can still query the endpoint.
++	r.link.LinkAddress()
++}
++
++func TestFilteredReaderStopsBeforeDescriptorRelease(t *testing.T) {
++	for _, mode := range []string{"idle", "delivering"} {
++		t.Run(mode, func(t *testing.T) {
++			var fd [2]int
++			if err := unix.Pipe2(fd[:], unix.O_CLOEXEC); err != nil {
++				t.Fatal(err)
++			}
++			defer unix.Close(fd[0])
++			defer unix.Close(fd[1])
++			endpoint, err := fdbased.New(&fdbased.Options{FDs: []int{fd[0]}, MTU: 1500, ProcessorsPerChannel: 1})
++			if err != nil {
++				t.Fatal(err)
++			}
++			link := &LinkEndpointFilter{LinkEndpoint: endpoint}
++			reader := &detachReader{entered: make(chan struct{}), resume: make(chan struct{}), link: link}
++			link.Attach(reader)
++			if !link.IsAttached() {
++				t.Fatal("missing dispatcher")
++			}
++			if mode == "delivering" {
++				packet := []byte{0x45, 0, 0, 28, 0, 0, 0, 0, 64, 17, 0, 0, 192, 0, 2, 1, 192, 0, 2, 2, 0x26, 0x01, 0x26, 0x02, 0, 8, 0, 0}
++				if _, err := unix.Write(fd[1], packet); err != nil {
++					t.Fatal(err)
++				}
++				select {
++				case <-reader.entered:
++				case <-time.After(2 * time.Second):
++					t.Fatal("packet did not reach dispatcher")
++				}
++			}
++			done := make(chan struct{})
++			go func() {
++				link.Attach(nil)
++				link.Attach(nil)
++				close(done)
++			}()
++			if mode == "delivering" {
++				select {
++				case <-done:
++					t.Fatal("detach returned with an active reader")
++				case <-time.After(20 * time.Millisecond):
++				}
++				close(reader.resume)
++			}
++			select {
++			case <-done:
++				if link.IsAttached() {
++					t.Fatal("reader still attached after stop")
++				}
++			case <-time.After(2 * time.Second):
++				t.Fatal("stop blocked with no more traffic")
++			}
++		})
++	}
++}
+diff --git a/.loom-sing-tun/stack_gvisor_filter.go b/.loom-sing-tun/stack_gvisor_filter.go
+--- a/.loom-sing-tun/stack_gvisor_filter.go
++++ b/.loom-sing-tun/stack_gvisor_filter.go
+@@ -21,6 +21,11 @@
+ }
+ 
+ func (w *LinkEndpointFilter) Attach(dispatcher stack.NetworkDispatcher) {
++	// A nil dispatcher detaches the endpoint and stops its reader.
++	if dispatcher == nil {
++		w.LinkEndpoint.Attach(nil)
++		return
++	}
+ 	w.LinkEndpoint.Attach(&networkDispatcherFilter{dispatcher, w.BroadcastAddress, w.Writer})
+ }
+ 
+diff --git a/.loom-gvisor/pkg/tcpip/link/fdbased/endpoint.go b/.loom-gvisor/pkg/tcpip/link/fdbased/endpoint.go
+--- a/.loom-gvisor/pkg/tcpip/link/fdbased/endpoint.go
++++ b/.loom-gvisor/pkg/tcpip/link/fdbased/endpoint.go
+@@ -133,6 +133,7 @@
+ 	closed func(tcpip.Error) `state:"nosave"`
+ 
+ 	inboundDispatchers []linkDispatcher
++	attachMu           sync.Mutex `state:"nosave"`
+ 
+ 	mu sync.RWMutex `state:"nosave"`
+ 	// +checklocks:mu
+@@ -420,6 +421,10 @@
+ //
+ // Attach implements stack.LinkEndpoint.Attach.
+ func (e *endpoint) Attach(dispatcher stack.NetworkDispatcher) {
++	// Serialize lifecycle changes separately. A final read may need mu
++	// before its dispatch loop can acknowledge the stop.
++	e.attachMu.Lock()
++	defer e.attachMu.Unlock()
+ 	e.mu.Lock()
+ 	defer e.mu.Unlock()
+ 
+@@ -428,11 +433,20 @@
+ 		for _, dispatcher := range e.inboundDispatchers {
+ 			dispatcher.Stop()
+ 		}
++		e.dispatcher = nil
++		e.mu.Unlock()
+ 		e.Wait()
+-		e.dispatcher = nil
++		e.mu.Lock()
++		for _, d := range e.inboundDispatchers {
++			if reader, ok := d.(*readVDispatcher); ok {
++				unix.Close(reader.EFD)
++			}
++		}
++		// A released reader and its stop descriptor cannot be reused.
++		e.inboundDispatchers = nil
+ 		return
+ 	}
+-	if dispatcher != nil && e.dispatcher == nil {
++	if dispatcher != nil && e.dispatcher == nil && len(e.inboundDispatchers) != 0 {
+ 		e.dispatcher = dispatcher
+ 		// Link endpoints are not savable. When transportation endpoints are
+ 		// saved, they stop sending outgoing packets and all incoming packets
+diff --git a/.loom-gvisor/pkg/tcpip/link/fdbased/packet_dispatchers.go b/.loom-gvisor/pkg/tcpip/link/fdbased/packet_dispatchers.go
+--- a/.loom-gvisor/pkg/tcpip/link/fdbased/packet_dispatchers.go
++++ b/.loom-gvisor/pkg/tcpip/link/fdbased/packet_dispatchers.go
+@@ -197,8 +197,13 @@
+ 	defer pkt.DecRef()
+ 
+ 	d.e.mu.RLock()
+-	addr := d.e.addr
++	addr, attached := d.e.addr, d.e.dispatcher != nil
+ 	d.e.mu.RUnlock()
++	// With a continuously readable TUN, readv can keep succeeding
++	// without ever waiting on the stop descriptor.
++	if !attached {
++		return false, nil
++	}
+ 	if !d.e.parseInboundHeader(pkt, addr) {
+ 		return false, nil
+ 	}
+diff --git a/go.mod b/go.mod
+--- a/go.mod
++++ b/go.mod
+@@ -1,4 +1,6 @@
+ module github.com/sagernet/sing-box
++
++replace github.com/sagernet/gvisor v0.0.0-20241123041152-536d05261cff => ./.loom-gvisor
+ 
+ go 1.25.0
+ 
+diff --git a/.loom-sing-tun/tun_linux_gvisor.go b/.loom-sing-tun/tun_linux_gvisor.go
+--- a/.loom-sing-tun/tun_linux_gvisor.go
++++ b/.loom-sing-tun/tun_linux_gvisor.go
+@@ -3,6 +3,8 @@
+ package tun
+ 
+ import (
++	"runtime"
++
+ 	"github.com/sagernet/gvisor/pkg/tcpip/link/fdbased"
+ 	"github.com/sagernet/gvisor/pkg/tcpip/stack"
+ )
+@@ -20,10 +22,16 @@
+ 			TXChecksumOffload: t.txChecksumOffload,
+ 		})
+ 	}
+-	return fdbased.New(&fdbased.Options{
++	options := fdbased.Options{
+ 		FDs:               []int{t.tunFd},
+ 		MTU:               t.options.MTU,
+ 		RXChecksumOffload: true,
+ 		TXChecksumOffload: t.txChecksumOffload,
+-	})
++	}
++	if runtime.GOOS == "android" && t.options.FileDescriptor != 0 {
++		// A VpnService TUN has one FD. Dispatch on its reader instead of
++		// waking a second goroutine for each non-GSO packet.
++		options.ProcessorsPerChannel = 1
++	}
++	return fdbased.New(&options)
+ }
+diff --git a/experimental/clashapi/trafficontrol/manager.go b/experimental/clashapi/trafficontrol/manager.go
+--- a/experimental/clashapi/trafficontrol/manager.go
++++ b/experimental/clashapi/trafficontrol/manager.go
+@@ -25,6 +25,7 @@
+ 	tcpObservationsAccess   sync.Mutex
+ 	tcpObservations         map[string]tcpObservationEntry
+ 	tcpObservationBytes     int
++	tcpChanges              chan struct{}
+ 	// process     *process.Process
+ 	memory uint64
+ }
+diff --git a/experimental/clashapi/trafficontrol/tcp_observations.go b/experimental/clashapi/trafficontrol/tcp_observations.go
+--- a/experimental/clashapi/trafficontrol/tcp_observations.go
++++ b/experimental/clashapi/trafficontrol/tcp_observations.go
+@@ -39,6 +39,22 @@
+ 	bytes int
+ }
+ 
++// WatchTCPObservations coalesces changes to this instance's ordinary TCP
++// outcomes. Consumers still read and validate the actual snapshot.
++func (m *Manager) WatchTCPObservations() (<-chan struct{}, func()) {
++	changed := make(chan struct{}, 1)
++	m.tcpObservationsAccess.Lock()
++	m.tcpChanges = changed
++	m.tcpObservationsAccess.Unlock()
++	return changed, func() {
++		m.tcpObservationsAccess.Lock()
++		defer m.tcpObservationsAccess.Unlock()
++		if m.tcpChanges == changed {
++			m.tcpChanges = nil
++		}
++	}
++}
++
+ // TCPConnectResult classifies only actual downstream connection outcomes.
+ // An empty value cannot establish either success or a path failure.
+ func TCPConnectResult(cause error) string {
+@@ -149,6 +165,10 @@
+ 		m.tcpObservationBytes -= m.tcpObservations[oldest].bytes
+ 		delete(m.tcpObservations, oldest)
+ 	}
++	select {
++	case m.tcpChanges <- struct{}{}:
++	default:
++	}
+ }
+ 
+ // HasRecentTCPAttempt only reads original ordinary-traffic attempts. A
+diff --git a/experimental/clashapi/trafficontrol/tcp_observations_test.go b/experimental/clashapi/trafficontrol/tcp_observations_test.go
+--- a/experimental/clashapi/trafficontrol/tcp_observations_test.go
++++ b/experimental/clashapi/trafficontrol/tcp_observations_test.go
+@@ -31,6 +31,37 @@
+ 
+ func snapshotTCP(manager *Manager, at time.Time) []TCPObservation {
+ 	return manager.TCPObservations(func() time.Time { return at })
++}
++
++func TestTCPObservationWatchCoalescesOrdinaryChanges(t *testing.T) {
++	manager := NewManager()
++	metadata := ordinaryTCPMetadata()
++	at := time.UnixMilli(1700000000000)
++	older, stopOlder := manager.WatchTCPObservations()
++	current, stopCurrent := manager.WatchTCPObservations()
++	stopOlder()
++	defer stopCurrent()
++
++	recordTCPResult(manager, metadata, at, at, context.Canceled)
++	if len(current) != 0 {
++		t.Fatal("canceled attempt signaled new health evidence")
++	}
++	recordTCPResult(manager, metadata, at, at, nil)
++	recordTCPResult(manager, metadata, at.Add(time.Second), at.Add(time.Second), execution.ErrUnavailable)
++	select {
++	case <-current:
++	default:
++		t.Fatal("ordinary TCP results did not notify the active watch")
++	}
++	if len(older) != 0 || len(current) != 0 ||
++		snapshotTCP(manager, at.Add(time.Second))[0].Result != "unavailable" {
++		t.Fatal("notifications were not coalesced or snapshot did not keep the latest result")
++	}
++	stopCurrent()
++	recordTCPResult(manager, metadata, at.Add(2*time.Second), at.Add(2*time.Second), nil)
++	if len(current) != 0 {
++		t.Fatal("stopped watch received another result")
++	}
+ }
+ 
+ func TestTCPObservationsKeepOnlyActualOrdinaryPathOutcomes(t *testing.T) {
+diff --git a/experimental/libbox/loom_traffic.go b/experimental/libbox/loom_traffic.go
+new file mode 100644
+--- /dev/null
++++ b/experimental/libbox/loom_traffic.go
+@@ -0,0 +1,68 @@
++package libbox
++
++import (
++	"context"
++	"errors"
++	"sync"
++
++	"github.com/sagernet/sing-box/experimental/clashapi"
++)
++
++type LoomTrafficTotals struct {
++	Uploaded   int64
++	Downloaded int64
++}
++
++func (s *BoxService) ReadLoomTrafficTotals() (*LoomTrafficTotals, error) {
++	server, ok := s.clashServer.(*clashapi.Server)
++	if !ok || s.ctx.Err() != nil {
++		return nil, errors.New("native traffic counters unavailable")
++	}
++	up, down := server.TrafficManager().Total()
++	return &LoomTrafficTotals{Uploaded: up, Downloaded: down}, nil
++}
++
++// LoomTCPObservationWatch belongs to one BoxService. Waiting or closing it
++// does not read a selector snapshot, renew evidence or start a probe.
++type LoomTCPObservationWatch struct {
++	ctx     context.Context
++	changed <-chan struct{}
++	done    chan struct{}
++	release func()
++	once    sync.Once
++}
++
++type LoomTCPObservationListener interface {
++	TCPObservationsChanged()
++}
++
++func (s *BoxService) WatchLoomTCPObservations() (*LoomTCPObservationWatch, error) {
++	server, ok := s.clashServer.(*clashapi.Server)
++	if !ok || s.ctx.Err() != nil {
++		return nil, errors.New("native TCP observations unavailable")
++	}
++	changed, release := server.TrafficManager().WatchTCPObservations()
++	return &LoomTCPObservationWatch{
++		ctx: s.ctx, changed: changed, done: make(chan struct{}), release: release,
++	}, nil
++}
++
++func (w *LoomTCPObservationWatch) Observe(listener LoomTCPObservationListener) {
++	for {
++		select {
++		case <-w.ctx.Done():
++			return
++		case <-w.done:
++			return
++		case <-w.changed:
++			listener.TCPObservationsChanged()
++		}
++	}
++}
++
++func (w *LoomTCPObservationWatch) Close() {
++	w.once.Do(func() {
++		close(w.done)
++		w.release()
++	})
++}
+diff --git a/.loom-wireguard/conn/bind_std.go b/.loom-wireguard/conn/bind_std.go
+--- a/.loom-wireguard/conn/bind_std.go
++++ b/.loom-wireguard/conn/bind_std.go
+@@ -278,6 +278,7 @@
+ 	}
+ 	defer s.putMessages(msgs)
+ 	var numMsgs int
++	var receivedAddr netip.AddrPort
+ 	if runtime.GOOS == "linux" {
+ 		if rxOffload {
+ 			readAt := len(*msgs) - 2
+@@ -297,10 +298,12 @@
+ 		}
+ 	} else {
+ 		msg := &(*msgs)[0]
+-		msg.N, msg.NN, _, msg.Addr, err = conn.ReadMsgUDP(msg.Buffers[0], msg.OOB)
++		msg.N, msg.NN, _, receivedAddr, err = conn.ReadMsgUDPAddrPort(msg.Buffers[0], msg.OOB)
+ 		if err != nil {
+ 			return 0, err
+ 		}
++		// Match the existing source conversion, which does not store the zone.
++		receivedAddr = netip.AddrPortFrom(receivedAddr.Addr().WithZone(""), receivedAddr.Port())
+ 		numMsgs = 1
+ 	}
+ 	for i := 0; i < numMsgs; i++ {
+@@ -312,7 +315,11 @@
+ 		if msg.N > 3 {
+ 			common.ClearArray(bufs[i][1:4])
+ 		}
+-		ep := &StdNetEndpoint{AddrPort: M.AddrPortFromNet(msg.Addr)} // TODO: remove allocation
++		address := receivedAddr
++		if msg.Addr != nil {
++			address = M.AddrPortFromNet(msg.Addr)
++		}
++		ep := &StdNetEndpoint{AddrPort: address}
+ 		getSrcFromControl(msg.OOB[:msg.NN], ep)
+ 		eps[i] = ep
+ 	}
+diff --git a/.loom-wireguard/conn/bind_android_datagram_test.go b/.loom-wireguard/conn/bind_android_datagram_test.go
+--- a/.loom-wireguard/conn/bind_android_datagram_test.go
++++ b/.loom-wireguard/conn/bind_android_datagram_test.go
+@@ -89,6 +89,9 @@
+ 				if err != nil || n != 1 || sizes[0] != len(want[i]) || !bytes.Equal(buffer[0][:sizes[0]], want[i]) {
+ 					t.Fatal(fmt.Sprintf("datagram %d lost its boundary: count=%d bytes=%d err=%v", i, n, sizes[0], err))
+ 				}
++				if source, wantSource := endpoints[0].DstToString(), sender.LocalAddr().String(); source != wantSource {
++					t.Fatalf("datagram %d has source %s, want %s", i, source, wantSource)
++				}
+ 			}
+ 		})
+ 	}
+diff --git a/experimental/libbox/loom_selection.go b/experimental/libbox/loom_selection.go
+new file mode 100644
+--- /dev/null
++++ b/experimental/libbox/loom_selection.go
+@@ -0,0 +1,26 @@
++package libbox
++
++import (
++	"encoding/json"
++	"errors"
++
++	"github.com/sagernet/sing-box/protocol/group"
++)
++
++// ReadLoomAccessSelection reads the same snapshot as a selector GET on this
++// BoxService. It neither selects an outbound nor confirms another scope.
++func (s *BoxService) ReadLoomAccessSelection(scope string) ([]byte, error) {
++	if s.ctx.Err() != nil {
++		return nil, s.ctx.Err()
++	}
++	outbound, found := s.instance.Outbound().Outbound(scope)
++	selector, ok := outbound.(*group.Selector)
++	if !found || !ok || !selector.IsAccessSelector() {
++		return nil, errors.New("access selector unavailable")
++	}
++	snapshot := selector.AccessSnapshot()
++	if err := s.ctx.Err(); err != nil {
++		return nil, err
++	}
++	return json.Marshal(snapshot)
++}

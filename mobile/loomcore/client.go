@@ -1,6 +1,7 @@
 package loomcore
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -238,6 +239,11 @@ func androidRuntimeConfig(view control.DeviceView, secret string, websites ...cl
 	return androidHostConfig(view, raw, secret, websites...)
 }
 
+// Android and gVisor terminate TCP on the same device. A larger local
+// segment reduces TUN reads and writes without changing the MTU of the
+// socket used to carry the independent WireGuard or Hy2 connection.
+const androidTunMTU = 16 << 10
+
 func androidHostConfig(view control.DeviceView, raw, secret string, websites ...clientadapter.WebsiteAccess) (string, error) {
 	var err error
 	raw, err = clientadapter.WithBlockedSelectors(raw)
@@ -278,7 +284,7 @@ func androidHostConfig(view control.DeviceView, raw, secret string, websites ...
 		prefixes = append(prefixes, prefix)
 	}
 	sort.Strings(prefixes)
-	document["inbounds"] = []any{map[string]any{"type": "tun", "tag": "tun-in", "address": []string{"192.0.2.1/30", "2001:db8::1/126"}, "mtu": 1500, "auto_route": true, "stack": "gvisor", "route_exclude_address": prefixes}}
+	document["inbounds"] = []any{map[string]any{"type": "tun", "tag": "tun-in", "address": []string{"192.0.2.1/30", "2001:db8::1/126"}, "mtu": androidTunMTU, "auto_route": true, "stack": "gvisor", "route_exclude_address": prefixes}}
 	route := document["route"].(map[string]any)
 	// On Android this enables the existing VpnService.protect callback for
 	// libbox TCP/UDP sockets. It changes neither the signed ACL nor its grants.
@@ -374,64 +380,65 @@ func (*androidIdentity) ReserveReportSequence() (control.U64, error) {
 	return 0, errors.New("Android report reservation must be committed by the protected host store")
 }
 
-// NewAndroidLinkObservationRequest owns one private batch fetch, independently
-// cancellable from local first-hop exploration and report uploads.
-func NewAndroidLinkObservationRequest(body, previousBody []byte) (*AndroidDeviceRequest, error) {
-	state, err := decodeState(body)
-	if err != nil {
-		return nil, err
-	}
-	if state.LKG == nil {
-		return nil, errors.New("shared observations require an accepted configuration")
-	}
-	var previous *control.DeviceLinkObservations
-	if len(previousBody) > 0 {
-		var cache control.DeviceLinkObservations
-		if err := control.DecodeCanonical(previousBody, &cache, control.ContractDecodeLimits{MaxBytes: androidMeasurementSnapshotLimit, MaxDepth: 32, MaxItems: 1 << 20}); err == nil && cache.Reset && cache.ValidateForView(state.LKG.View) == nil {
-			previous = &cache
-		}
-	}
-	ctx, cancel := context.WithTimeout(androidNetworkContext(), 3*time.Second)
-	return &AndroidDeviceRequest{ctx: ctx, cancel: cancel, run: func(ctx context.Context) ([]byte, error) {
-		value, err := deviceclient.FetchLinkObservations(ctx, &androidIdentity{state: state}, previous)
-		if err != nil {
-			return nil, err
-		}
-		return encodeAndroidMeasurementSnapshot(ctx, value)
-	}}, nil
+func ReserveAndroidReportSequence(body []byte) ([]byte, error) {
+	return androidStateReads.reserveReportSequence(body)
 }
 
-// The host commits these complete canonical bytes together with their cursor.
-// Fetch/Merge already checked scope and delta semantics; encoding must still
-// respect the same total bound and the original request's cancellation.
-func encodeAndroidMeasurementSnapshot(ctx context.Context, value control.DeviceLinkObservations) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+func (cache *androidStateReadCache) reserveReportSequence(body []byte) ([]byte, error) {
+	// The bytes used below must be the very snapshot authenticated by the
+	// decoder. Never copy a prefix from the caller after checking its input.
+	var snapshot []byte
+	var state deviceclient.State
+	var err error
+	if len(body) > 0 && len(body) < androidStateReadLimit {
+		snapshot = bytes.Clone(body)
+		defer clear(snapshot)
+		state, err = cache.decodeOwned(snapshot, decodeAndroidIdentity)
+	} else {
+		state, err = decodeAndroidIdentity(body)
 	}
-	body, err := control.CanonicalEncode(value)
 	if err != nil {
 		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if len(body) > androidMeasurementSnapshotLimit {
-		return nil, errors.New("merged measurement snapshot exceeds its byte bound")
-	}
-	return body, nil
-}
-func ReserveAndroidReportSequence(body []byte) ([]byte, error) {
-	state, err := decodeState(body)
-	if err != nil {
-		return nil, err
-	}
-	// decodeState returns an authenticated, independent value. Only this scalar
-	// changes; canonical encoding still validates the complete outgoing state.
 	if state.LKG == nil || state.ReportSequence == control.U64(math.MaxUint64) {
 		return nil, errors.New("report sequence cannot advance")
 	}
 	state.ReportSequence++
-	return deviceclient.EncodeIdentityState(state)
+	next, err := encodeReservedIdentity(snapshot, state)
+	if err == nil && len(next) <= androidStateReadLimit {
+		// The increment changes neither depth nor item count. Transfer the
+		// private state before exposing the canonical bytes to the host.
+		cache.remember(sha256.Sum256(next), state)
+	}
+	return next, err
+}
+
+// The authenticated State with an LKG admits every U64 report sequence.
+// Its other fields, including all signed material, stay byte-for-byte fixed.
+// Only use the exact root suffix in the canonical field order. Larger inputs
+// (including a possible carry) keep the ordinary encoder and its size bound.
+func encodeReservedIdentity(snapshot []byte, next deviceclient.State) ([]byte, error) {
+	if snapshot == nil {
+		return deviceclient.EncodeIdentityState(next)
+	}
+	old, err := control.CanonicalEncode(next.ReportSequence - 1)
+	if err != nil {
+		return nil, err
+	}
+	const key = `,"report_sequence":`
+	const end = `,"schema":3}`
+	if !bytes.HasSuffix(snapshot, []byte(key+string(old)+end)) {
+		return deviceclient.EncodeIdentityState(next)
+	}
+	value, err := control.CanonicalEncode(next.ReportSequence)
+	if err != nil {
+		return nil, err
+	}
+	offset := len(snapshot) - len(end) - len(old)
+	body := make([]byte, 0, len(snapshot)+len(value)-len(old))
+	body = append(body, snapshot[:offset]...)
+	body = append(body, value...)
+	return append(body, snapshot[offset+len(old):]...), nil
 }
 
 type androidObservation struct {
@@ -453,12 +460,12 @@ type androidSelection struct {
 
 const androidReportTimeLayout = "2006-01-02T15:04:05.000Z"
 
-func androidReport(state deviceclient.State, preferenceBody, resourceBody, observationsBody, selectionsBody, runtimeBody, componentsBody, interfaceAddresses []byte, generation, reportedAt string, multipath ...[]byte) (control.DeviceReport, error) {
+func (projection *androidRouteProjection) report(state deviceclient.State, preferenceBody, resourceBody, observationsBody, selectionsBody, runtimeBody, componentsBody, interfaceAddresses []byte, generation, reportedAt string, multipath ...[]byte) (control.DeviceReport, error) {
 	if state.LKG == nil || state.ReportSequence == 0 {
 		return control.DeviceReport{}, errors.New("Android report sequence has not been reserved")
 	}
-	if state.Preference == nil {
-		return control.DeviceReport{}, errors.New("Android report has no durable current Policy preference")
+	if state.Preference == nil || !projection.matches(state) {
+		return control.DeviceReport{}, errors.New("Android report requires the current View and saved preference")
 	}
 	preference := *state.Preference
 	if len(preferenceBody) > 0 {
@@ -510,19 +517,27 @@ func androidReport(state deviceclient.State, preferenceBody, resourceBody, obser
 	if err := clientadapter.SetReportedChoices(&report, state.LKG.View, preference); err != nil {
 		return control.DeviceReport{}, err
 	}
+	executionProjection, err := projection.execution()
+	if err != nil {
+		return control.DeviceReport{}, err
+	}
 	if len(resourceBody) > 0 {
 		if !runtime.HasCurrentPermissions(state.LKG.ViewDigest) {
 			return control.DeviceReport{}, errors.New("resource samples require confirmed current Android permissions")
 		}
-		values, err := clientadapter.DecodeResourceObservations(resourceBody, *state.LKG, generation, clientmodel.MeasurementPolicies(preference, state.LKG.View))
+		identity, err := clientadapter.ResourceCacheIdentity(*state.LKG)
+		if err != nil {
+			return control.DeviceReport{}, err
+		}
+		first, err := projection.firstHops()
+		if err != nil {
+			return control.DeviceReport{}, err
+		}
+		values, err := first.readObservations(resourceBody, identity, generation)
 		if err != nil {
 			return control.DeviceReport{}, err
 		}
 		report.Observations = append(report.Observations, values...)
-	}
-	executionProjection, err := control.ProjectDeviceCandidates(state.LKG.View, clientmodel.MeasurementPolicies(preference, state.LKG.View))
-	if err != nil {
-		return control.DeviceReport{}, err
 	}
 	routes := map[string]control.RouteCandidate{}
 	targets := map[string]map[string]bool{}
@@ -539,7 +554,7 @@ func androidReport(state deviceclient.State, preferenceBody, resourceBody, obser
 	for _, selection := range selections {
 		actualSelections = append(actualSelections, clientadapter.SelectionStatus{Scope: selection.Scope, CandidateID: selection.CandidateID, Targets: selection.Targets})
 	}
-	report.Selections, err = clientadapter.ReportSelections(state.LKG.View, preference, actualSelections)
+	report.Selections, err = clientadapter.ReportSelectionsFromExecution(executionProjection, preference, actualSelections)
 	if err != nil {
 		return control.DeviceReport{}, err
 	}
@@ -580,11 +595,11 @@ func androidReport(state deviceclient.State, preferenceBody, resourceBody, obser
 // Kotlin commits ReserveAndroidReportSequence before creating this call. Its
 // cancellation burns that sequence; it never writes identity or retries a number.
 func NewAndroidReportRequest(stateBody, preferenceBody, resourceBody, observationsBody, selectionsBody, runtimeBody, componentsBody, interfaceAddresses, multipath []byte, networkGeneration, reportedAt string) (*AndroidDeviceRequest, error) {
-	state, err := decodeState(stateBody)
+	state, projection, err := androidStateReads.routing(stateBody)
 	if err != nil {
 		return nil, err
 	}
-	report, err := androidReport(state, preferenceBody, resourceBody, observationsBody, selectionsBody, runtimeBody, componentsBody, interfaceAddresses, networkGeneration, reportedAt, multipath)
+	report, err := projection.report(state, preferenceBody, resourceBody, observationsBody, selectionsBody, runtimeBody, componentsBody, interfaceAddresses, networkGeneration, reportedAt, multipath)
 	if err != nil {
 		return nil, err
 	}

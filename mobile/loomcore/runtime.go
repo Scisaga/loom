@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"loom/internal/clientadapter"
@@ -47,7 +48,7 @@ type runtimeSelection struct {
 	ForceCAS          bool                            `json:"force_cas"`
 }
 
-// AndroidRouteInputs holds immutable, authenticated route inputs for one host operation.
+// AndroidRouteInputs holds only immutable topology and the saved preference.
 // Every decision supplies its own actual selection, observations and clocks.
 type AndroidRouteInputs struct {
 	preference    clientmodel.Preference
@@ -63,17 +64,89 @@ type AndroidRouteInputs struct {
 }
 
 func PrepareAndroidRoutes(stateBody []byte) (*AndroidRouteInputs, error) {
-	identity, err := decodeState(stateBody)
+	_, projection, err := androidStateReads.routing(stateBody)
 	if err != nil {
 		return nil, err
 	}
-	if identity.LKG == nil {
-		return nil, errors.New("no accepted Android authorization")
+	return projection.inputs()
+}
+
+// Only the last authenticated View and preference can retain their expensive
+// derived graph. Report reservations change neither. No samples, current
+// choices, network generation, timers or native readbacks live here.
+type androidRouteProjection struct {
+	viewDigest string
+	preference clientmodel.Preference
+	execution  func() (control.DeviceExecution, error)
+	inputs     func() (*AndroidRouteInputs, error)
+	firstHops  func() (androidFirstHops, error)
+}
+
+type androidFirstHops struct {
+	probes      []control.ResourceProbe
+	byCandidate map[string]control.ResourceProbe
+}
+
+func (p *androidRouteProjection) matches(state deviceclient.State) bool {
+	return state.LKG != nil && p.viewDigest == state.LKG.ViewDigest && p.preference.Equal(androidPreference(state))
+}
+
+// The caller must still supply the complete protected identity on every use.
+// Only a cache-owned immutable copy may back the lazy calculations.
+func (cache *androidStateReadCache) routing(body []byte) (deviceclient.State, *androidRouteProjection, error) {
+	state, err := cache.decode(body, decodeAndroidIdentity)
+	if err != nil {
+		return deviceclient.State{}, nil, err
 	}
-	preference := androidPreference(identity)
-	view := identity.LKG.View
-	selected := clientmodel.MeasurementPolicies(preference, view)
-	routes, graphs, err := clientadapter.AccessRoutingInputs(view, selected)
+	if state.LKG == nil {
+		return deviceclient.State{}, nil, errors.New("no accepted Android authorization")
+	}
+	if len(body) <= androidStateReadLimit {
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+		if cache.routes != nil && cache.routes.matches(state) {
+			return state, cache.routes, nil
+		}
+		// A concurrent replacement can evict this read before the lock.
+		for i := range cache.count {
+			owned := cache.states[i]
+			if owned.LKG != nil && owned.LKG.ViewDigest == state.LKG.ViewDigest && androidPreference(owned).Equal(androidPreference(state)) {
+				cache.routes = newAndroidRouteProjection(owned)
+				return state, cache.routes, nil
+			}
+		}
+	}
+	return state, newAndroidRouteProjection(state), nil
+}
+
+func newAndroidRouteProjection(state deviceclient.State) *androidRouteProjection {
+	view, preference := state.LKG.View, androidPreference(state)
+	execution := sync.OnceValues(func() (control.DeviceExecution, error) {
+		return control.ProjectDeviceCandidates(view, clientmodel.MeasurementPolicies(preference, view))
+	})
+	return &androidRouteProjection{
+		viewDigest: state.LKG.ViewDigest, preference: preference, execution: execution,
+		inputs: sync.OnceValues(func() (*AndroidRouteInputs, error) {
+			current, err := execution()
+			if err != nil {
+				return nil, err
+			}
+			return prepareAndroidRouteInputs(current, preference)
+		}),
+		firstHops: sync.OnceValues(func() (androidFirstHops, error) {
+			current, err := execution()
+			if err != nil {
+				return androidFirstHops{}, err
+			}
+			probes, byCandidate, err := control.ProjectFirstHopProbes(current)
+			return androidFirstHops{probes, byCandidate}, err
+		}),
+	}
+}
+
+func prepareAndroidRouteInputs(current control.DeviceExecution, preference clientmodel.Preference) (*AndroidRouteInputs, error) {
+	view := current.DeviceView
+	routes, graphs, err := clientadapter.AccessRoutingInputsFromExecution(current, current.SelectedPolicyIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +281,11 @@ func (p *AndroidRouteInputs) evaluate(scope string, state clientadapter.State, c
 	if nowMS <= 0 || now.Year() > 9999 {
 		return nil, errors.New("invalid selection time")
 	}
-	routes, err := clientmodel.EstimateRoutePaths(routes, graphs, state.ResourceObservations, state.LinkObservations, state.NetworkGeneration, now.UTC())
+	measurements, err := clientmodel.IndexRoutingMeasurements(state.ResourceObservations, state.LinkObservations, state.NetworkGeneration)
+	if err != nil {
+		return nil, err
+	}
+	routes, err = measurements.EstimateRoutePaths(routes, graphs, now.UTC())
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +311,7 @@ func (p *AndroidRouteInputs) evaluate(scope string, state clientadapter.State, c
 		if scope != control.AccessSelectorScope {
 			scopeTargets = nil
 		}
-		selection, nextMemory, err := clientmodel.ChooseWithNativeStability(byScope[scope], state.Observations, state.NativeObservations, state.ResourceObservations, state.LinkObservations, clientmodel.PolicyForSelector(state.Preference, scope), actual, state.SelectionMemory[scope], state.NetworkGeneration, now.UTC(), monotonicMS, clientmodel.DefaultPerformanceRule, scopeTargets...)
+		selection, nextMemory, err := measurements.ChooseWithNativeStability(byScope[scope], state.Observations, state.NativeObservations, clientmodel.PolicyForSelector(state.Preference, scope), actual, state.SelectionMemory[scope], now.UTC(), monotonicMS, clientmodel.DefaultPerformanceRule, scopeTargets...)
 		if errors.Is(err, clientmodel.ErrNoUsableCandidate) {
 			application.BlockedScopes = append(application.BlockedScopes, scope)
 			if strings.HasPrefix(scope, "internet:") {

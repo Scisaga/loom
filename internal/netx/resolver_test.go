@@ -172,3 +172,30 @@ func TestDoHFallbackAndCancellationNeverUsePlaintext(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCertifiedAddressLifetimeUsesCNAMEAndHTTPAge(t *testing.T) {
+	query, err := certifiedDNSQuery("demo-alias.example", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := append([]byte(nil), query...)
+	answer[2], answer[3], answer[7] = 0x81, 0x80, 2
+	name := []byte{4, 'd', 'e', 'm', 'o', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 0}
+	aliasOffset := len(answer) + 12
+	// The CNAME is valid for 20 seconds. The final A record lives longer.
+	answer = append(answer, 0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 20, 0, byte(len(name)))
+	answer = append(answer, name...)
+	answer = append(answer, 0xc0, byte(aliasOffset), 0, 1, 0, 1, 0, 0, 0, 90, 0, 4, 192, 0, 2, 8)
+	result, err := dnsAnswersWithTTL(query, answer, 1)
+	if err != nil || len(result.addresses) != 1 || result.ttl != 20 {
+		t.Fatal(result, err)
+	}
+	header := http.Header{"Age": {"8"}, "Cache-Control": {"private, max-age=40"}}
+	if got := remainingDoHLifetime(header, result.ttl); got != 12 {
+		t.Fatal("HTTP age did not shorten the DNS lifetime", got)
+	}
+	header.Set("Cache-Control", "no-store")
+	if got := remainingDoHLifetime(header, result.ttl); got != 0 {
+		t.Fatal("DoH response marked no-store was reusable", got)
+	}
+}

@@ -5,8 +5,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 
 	"loom/internal/control"
 	"loom/protocol"
@@ -15,6 +18,55 @@ import (
 // InternetRangeFiles holds disposable private content, addressed by the exact
 // digest in the accepted View. The identity file still owns authorization.
 type InternetRangeFiles string
+
+// The same canonical range may occur in many configuration confirmations.
+// Retain a small number of decoded values without retaining file handles.
+const decodedInternetRangeBudget = 8 << 20
+const decodedInternetRangeEntries = 4
+
+type decodedInternetRange struct {
+	digest  string
+	content control.VerifiedInternetRange
+}
+
+type internetRangeCache struct {
+	sync.Mutex
+	entries []decodedInternetRange
+	bytes   int
+}
+
+var decodedInternetRanges internetRangeCache
+
+func (cache *internetRangeCache) find(digest string) (control.VerifiedInternetRange, bool) {
+	cache.Lock()
+	defer cache.Unlock()
+	for _, prior := range cache.entries {
+		if prior.digest == digest {
+			return prior.content, true
+		}
+	}
+	return control.VerifiedInternetRange{}, false
+}
+
+func (cache *internetRangeCache) retain(digest string, content control.VerifiedInternetRange) {
+	size := content.DecodedSize()
+	if size > decodedInternetRangeBudget {
+		return
+	}
+	cache.Lock()
+	defer cache.Unlock()
+	for _, prior := range cache.entries {
+		if prior.digest == digest {
+			return
+		}
+	}
+	for len(cache.entries) >= decodedInternetRangeEntries || cache.bytes+size > decodedInternetRangeBudget {
+		cache.bytes -= cache.entries[0].content.DecodedSize()
+		cache.entries = slices.Delete(cache.entries, 0, 1)
+	}
+	cache.entries = append(cache.entries, decodedInternetRange{digest: digest, content: content})
+	cache.bytes += size
+}
 
 func (files InternetRangeFiles) dir(create bool) (string, error) {
 	directory := string(files)
@@ -37,32 +89,48 @@ func (files InternetRangeFiles) dir(create bool) (string, error) {
 }
 
 func (files InternetRangeFiles) LoadInternetRange(digest string) (protocol.InternetRangeManifest, error) {
+	content, err := files.loadVerifiedRange(digest)
+	return content.Manifest(), err
+}
+
+func (files InternetRangeFiles) loadVerifiedRange(digest string) (control.VerifiedInternetRange, error) {
 	if control.ValidateDigest(digest) != nil {
-		return protocol.InternetRangeManifest{}, errors.New("invalid Internet range content digest")
+		return control.VerifiedInternetRange{}, errors.New("invalid Internet range content digest")
 	}
 	directory, err := files.dir(false)
 	if err != nil {
-		return protocol.InternetRangeManifest{}, err
+		return control.VerifiedInternetRange{}, err
 	}
 	root, err := os.OpenRoot(directory)
 	if err != nil {
-		return protocol.InternetRangeManifest{}, err
+		return control.VerifiedInternetRange{}, err
 	}
 	defer root.Close()
 	file, err := root.Open(strings.TrimPrefix(digest, "sha256:"))
 	if err != nil {
-		return protocol.InternetRangeManifest{}, err
+		return control.VerifiedInternetRange{}, err
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 || info.Size() > control.InternetRangeMaxBytes {
-		return protocol.InternetRangeManifest{}, errors.New("Internet range content is not a bounded private file")
+		return control.VerifiedInternetRange{}, errors.New("Internet range content is not a bounded private file")
 	}
+	if prior, ok := decodedInternetRanges.find(digest); ok {
+		if err := prior.CheckBytes(file); err != nil {
+			return control.VerifiedInternetRange{}, err
+		}
+		return prior, nil
+	}
+
 	body, err := io.ReadAll(io.LimitReader(file, control.InternetRangeMaxBytes+1))
 	if err != nil {
-		return protocol.InternetRangeManifest{}, err
+		return control.VerifiedInternetRange{}, err
 	}
-	return control.DecodeInternetRangeContent(body, digest)
+	content, err := control.VerifyInternetRangeContent(body, digest)
+	if err == nil {
+		decodedInternetRanges.retain(digest, content)
+	}
+	return content, err
 }
 
 func (files InternetRangeFiles) SaveInternetRange(digest string, manifest protocol.InternetRangeManifest) error {
@@ -99,16 +167,21 @@ func (files InternetRangeFiles) Content(view control.DeviceView) (map[string]pro
 	if view.InternetRanges == nil {
 		return nil, nil
 	}
-	content := make(map[string]protocol.InternetRangeManifest)
-	for _, digest := range view.SortedInternetRangeDigests() {
-		manifest, err := files.LoadInternetRange(digest)
+	digests := view.SortedInternetRangeDigests()
+	verified := make(map[string]control.VerifiedInternetRange, len(digests))
+	for _, digest := range digests {
+		content, err := files.loadVerifiedRange(digest)
 		if err != nil {
 			return nil, errors.Join(ErrInternetRangeContentUnavailable, err)
 		}
-		content[digest] = manifest
+		verified[digest] = content
 	}
-	if _, err := control.AuthenticatedInternetRanges(view, content); err != nil {
+	if err := control.CheckInternetRangePolicies(view, verified); err != nil {
 		return nil, errors.Join(ErrInternetRangeContentUnavailable, err)
+	}
+	content := make(map[string]protocol.InternetRangeManifest, len(verified))
+	for digest, rangeContent := range verified {
+		content[digest] = rangeContent.Manifest()
 	}
 	return content, nil
 }
@@ -143,4 +216,51 @@ func ReadPolicySelectionReplacement(body []byte) (control.DeviceViewEnvelope, *c
 		return control.DeviceViewEnvelope{}, nil, err
 	}
 	return delivery.Configuration, &delivery, nil
+}
+
+// rangeFilesSeen is a repair hint scoped to a live configuration follow.
+// It never supplies file contents or authenticates a configuration. Only a
+// successful full check bracketed by identical observations can seed it.
+type rangeFilesSeen struct {
+	digest string
+	files  []os.FileInfo
+}
+
+func observeRangeFiles(store IdentityStore, view control.DeviceView, digest string) *rangeFilesSeen {
+	if view.InternetRanges == nil || len(*view.InternetRanges) == 0 || store.Platform() != "android" {
+		return nil
+	}
+	storage, ok := store.(internetRangeFileStore)
+	if !ok {
+		return nil
+	}
+	directory, err := storage.InternetRangeFiles().dir(false)
+	if err != nil {
+		return nil
+	}
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	seen := &rangeFilesSeen{digest: digest, files: make([]os.FileInfo, 0, len(*view.InternetRanges))}
+	for _, ref := range *view.InternetRanges {
+		info, err := root.Lstat(strings.TrimPrefix(ref.Digest, "sha256:"))
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Sys() == nil {
+			return nil
+		}
+		seen.files = append(seen.files, info)
+	}
+	return seen
+}
+
+func (a *rangeFilesSeen) same(b *rangeFilesSeen) bool {
+	if a == nil || b == nil || a.digest != b.digest {
+		return false
+	}
+	return slices.EqualFunc(a.files, b.files, func(x, y os.FileInfo) bool {
+		// Android stat includes inode change time. Restoring mtime after a
+		// same-length edit must still trigger the normal content check.
+		return os.SameFile(x, y) && reflect.DeepEqual(x.Sys(), y.Sys())
+	})
 }

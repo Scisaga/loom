@@ -209,25 +209,48 @@ func checkDeviceRangeAdvance(next, previous DeviceViewEnvelope) (bool, error) {
 // returns the ranges needed by this View's execution and target matching.
 // The content store keys files by digest and may share an empty manifest.
 func AuthenticatedInternetRanges(view DeviceView, manifests map[string]protocol.InternetRangeManifest) (map[string]protocol.InternetRangeManifest, error) {
+	validated := make(map[string]bool)
+	return bindInternetRanges(view, func(ref InternetRangeReference) (protocol.InternetRangeManifest, error) {
+		manifest, exists := manifests[ref.Digest]
+		if !exists {
+			return manifest, fmt.Errorf("authenticated Internet range for Service %q is missing", ref.ServiceID)
+		}
+		if !validated[ref.Digest] {
+			digest, err := InternetRangeDigest(manifest)
+			if err != nil || digest != ref.Digest {
+				return manifest, fmt.Errorf("Internet range for Service %q failed digest verification", ref.ServiceID)
+			}
+			validated[ref.Digest] = true
+		}
+		return manifest, nil
+	})
+}
+
+// CheckInternetRangePolicies binds already verified content to the actual
+// View. The content's own digest must match the Service reference.
+func CheckInternetRangePolicies(view DeviceView, contents map[string]VerifiedInternetRange) error {
+	_, err := bindInternetRanges(view, func(ref InternetRangeReference) (protocol.InternetRangeManifest, error) {
+		content := contents[ref.Digest]
+		if content.digest != ref.Digest {
+			return protocol.InternetRangeManifest{}, fmt.Errorf("verified Internet range for Service %q is missing", ref.ServiceID)
+		}
+		return content.manifest, nil
+	})
+	return err
+}
+
+func bindInternetRanges(view DeviceView, load func(InternetRangeReference) (protocol.InternetRangeManifest, error)) (map[string]protocol.InternetRangeManifest, error) {
 	if err := validateDeviceRangeReferences(view); err != nil {
 		return nil, err
 	}
 	if view.InternetRanges == nil {
 		return nil, nil
 	}
-	validated := make(map[string]bool)
 	ranges := make(map[string]protocol.InternetRangeManifest, len(*view.InternetRanges))
 	for _, ref := range *view.InternetRanges {
-		manifest, exists := manifests[ref.Digest]
-		if !exists {
-			return nil, fmt.Errorf("authenticated Internet range for Service %q is missing", ref.ServiceID)
-		}
-		if !validated[ref.Digest] {
-			digest, err := InternetRangeDigest(manifest)
-			if err != nil || digest != ref.Digest {
-				return nil, fmt.Errorf("Internet range for Service %q failed digest verification", ref.ServiceID)
-			}
-			validated[ref.Digest] = true
+		manifest, err := load(ref)
+		if err != nil {
+			return nil, err
 		}
 		ranges[ref.ServiceID] = manifest
 	}

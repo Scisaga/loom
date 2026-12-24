@@ -485,7 +485,7 @@ private fun LoomHomeRoute(
                 activeRoute = activeRoute,
                 notificationsAllowed = notificationsAllowed,
                 diagnostics = diagnostics,
-                pathTraffic = pathTraffic,
+                pathTraffic = { pathTraffic },
                 selectedTab = selectedTab,
                 evidenceTime = evidenceTime,
                 scanning = scanProfileId != null,
@@ -945,7 +945,7 @@ internal fun CurrentPathCard(
     profileId: String,
     profileName: String,
     evidenceTime: Instant = Instant.EPOCH,
-    pathTraffic: PathTrafficSnapshot? = null,
+    pathTraffic: () -> PathTrafficSnapshot? = { null },
     onOpenTraffic: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {

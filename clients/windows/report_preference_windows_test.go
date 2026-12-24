@@ -156,8 +156,12 @@ func TestWindowsReportCaptureUsesLatestDurablePreference(t *testing.T) {
 		Target: "https://demo.example/", Action: "https_request", NetworkGeneration: "demo-underlay", Result: "available",
 		ObservedAt: at.Add(-time.Second).Format(time.RFC3339), ValidUntil: at.Add(time.Minute).Format(time.RFC3339)}}
 	before, err := captureWindowsReport(store, &view, activation, nil, at, windowsResourceReadback(view.ViewDigest, true, true))
-	if err != nil || before.report.PolicyID != previous.PolicyID || len(before.report.Selections) != 1 || len(before.report.Observations) != 1 {
+	if err != nil || before.report.PolicyID != previous.PolicyID || len(before.report.Selections) != 1 ||
+		before.report.Selections[0].CandidateID != execution.Routes[0].ID {
 		t.Fatal("initial report capture unavailable", err)
+	}
+	if len(activation.State.Observations) != 1 || len(before.report.Observations) != 0 {
+		t.Fatal("report capture must leave probe evidence local")
 	}
 	next, err := clientmodel.ChoosePolicy(previous, view.View, "demo-policy-other")
 	if err != nil || app.setRoutePreference(next) != nil {
@@ -216,7 +220,7 @@ func TestWindowsReportCaptureKeepsUnchangedConfirmedLAN(t *testing.T) {
 		other.ID = "demo-policy-other"
 		view.Policies = append(view.Policies, other)
 		view.PolicyIDs = append(view.PolicyIDs, other.ID)
-		prefix, err := control.AllocateLocalNetworkPrefix(view.NetworkID, "demo-z-lan", 0, "192.0.2.0/24", nil)
+		prefix, err := control.AllocateLocalNetworkPrefix(view.NetworkID, "demo-z-lan", "192.0.2.0/24", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

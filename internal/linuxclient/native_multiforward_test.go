@@ -51,6 +51,10 @@ func TestOfficialLinuxNativeFixedExitAddsCarrierToExistingTCP(t *testing.T) {
 	testOfficialLinuxNativeMultiForward(t, &nativeFixedExitCase{rounds: 1})
 }
 
+func TestOfficialLinuxNativeFixedExitRecoversPrimary(t *testing.T) {
+	testOfficialLinuxNativeMultiForward(t, &nativeFixedExitCase{name: "recover-primary"})
+}
+
 func TestOfficialLinuxNativeFixedExitPreservesDatagrams(t *testing.T) {
 	testOfficialLinuxNativeMultiForward(t, &nativeFixedExitCase{name: "wireguard", datagrams: true})
 }
@@ -77,7 +81,16 @@ func TestOfficialLinuxNativeFixedExitGoodputCombined(t *testing.T) {
 	testOfficialLinuxNativeMultiForward(t, &nativeFixedExitCase{name: "combined", rounds: 1})
 }
 
+func TestOfficialLinuxNativeFixedExitFastWireGuard(t *testing.T) {
+	testOfficialLinuxNativeMultiForward(t, &nativeFixedExitCase{name: "fast-wireguard", rounds: 1, fast: "demo-forward-a-wg"})
+}
+
+func TestOfficialLinuxNativeFixedExitFastHy2(t *testing.T) {
+	testOfficialLinuxNativeMultiForward(t, &nativeFixedExitCase{name: "fast-hy2", rounds: 1, fast: "demo-forward-b-hy2"})
+}
+
 type nativeFixedExitCase struct {
+	fast      string
 	name      string
 	rounds    int
 	datagrams bool
@@ -228,7 +241,7 @@ func testOfficialLinuxNativeMultiForward(t *testing.T, fixed *nativeFixedExitCas
 	sort.Slice(p.NetworkIntent.Resources, func(i, j int) bool { return p.NetworkIntent.Resources[i].ID < p.NetworkIntent.Resources[j].ID })
 	const r1, r2, re = "demo-forward-a-wg", "demo-forward-b-hy2", "demo-exit-wg"
 	delays := map[string]*atomic.Int64{}
-	var secondAccessPath *nativeMultiForwardBridge
+	accessPaths := map[string]*nativeMultiForwardBridge{}
 	type wirePath struct {
 		from, owner, resource string
 		delay                 time.Duration
@@ -244,10 +257,16 @@ func testOfficialLinuxNativeMultiForward(t *testing.T, fixed *nativeFixedExitCas
 		bitsPerSecond := 0
 		if fixed != nil && path.from == access {
 			bitsPerSecond = 5_000_000
+			if fixed.fast != "" {
+				bitsPerSecond = 2_000_000
+				if path.resource == fixed.fast {
+					bitsPerSecond = 20_000_000
+				}
+			}
 		}
 		bridge := StartNativeMultiForwardUDPBridge(t, ctx, nodes[path.from], nodes[path.owner], net.JoinHostPort("127.0.0.1", strconv.Itoa(publicPort[path.resource])), net.JoinHostPort("127.0.0.1", strconv.Itoa(ownerPort[path.resource])), delay, bitsPerSecond)
-		if path.from == access && path.resource == r2 {
-			secondAccessPath = bridge
+		if path.from == access {
+			accessPaths[path.resource] = bridge
 		}
 	}
 	for _, socket := range reservations {
@@ -314,6 +333,22 @@ func testOfficialLinuxNativeMultiForward(t *testing.T, fixed *nativeFixedExitCas
 			t.Fatal(err)
 		}
 		run := nodes[id].Command(ctx, cli, args...)
+		if capture == "tun" {
+			// Pass the launcher's pinned namespace through the normal service
+			// descriptor contract before executing in the isolated user namespace.
+			initialPath := "/proc/1/ns/net"
+			if *initialNamespaceFD != 0 {
+				initialPath = fmt.Sprintf("/proc/self/fd/%d", *initialNamespaceFD+1)
+			}
+			initial, err := os.Open(initialPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer initial.Close()
+			const enterTUN = `exec 3<&4 4<&-; export LISTEN_PID=$$ LISTEN_FDS=1 LISTEN_FDNAMES=loom-initial-network; exec "$@"`
+			run = nodes[id].Command(ctx, "/bin/sh", append([]string{"-c", enterTUN, "demo-tun", cli}, args...)...)
+			run.ExtraFiles = append(run.ExtraFiles, initial)
+		}
 		run.Stdout, run.Stderr = log, log
 		if err := run.Start(); err != nil {
 			t.Fatal(err)
@@ -442,13 +477,16 @@ func testOfficialLinuxNativeMultiForward(t *testing.T, fixed *nativeFixedExitCas
 				t.Fatal(err)
 			}
 		}
+		if fixed.name == "recover-primary" {
+			nativeFixedExitRecovery(t, ctx, nodes[access], nodes[exit], business, configs[access], accessPaths)
+		}
 		for round := range fixed.rounds {
 			record := filepath.Join(evidence, fmt.Sprintf("fixed-exit-download-%d.json", round+1))
 			var interrupt *nativeMultiForwardBridge
 			if fixed.name == "" {
-				interrupt = secondAccessPath
+				interrupt = accessPaths[r2]
 			}
-			nativeFixedExitDownload(t, ctx, nodes[access], nodes[exit], business, configs[access], record, expectedPaths, interrupt, func() *protocol.MultipathReadback {
+			nativeFixedExitDownload(t, ctx, nodes[access], nodes[exit], business, configs[access], record, expectedPaths, fixed.fast, interrupt, func() *protocol.MultipathReadback {
 				if !refresh() {
 					return nil
 				}
@@ -789,14 +827,27 @@ func nativeFixedExitDatagrams(t *testing.T, access, exit *nativeMultiForwardNS, 
 	t.Log("native fixed-exit UDP preserved a fragmented datagram, a short datagram, and the exit mapping")
 }
 
-func nativeFixedExitDownload(t *testing.T, ctx context.Context, access, exit *nativeMultiForwardNS, business netip.Addr, config, evidence string, expected []string, interrupt *nativeMultiForwardBridge, signed func() *protocol.MultipathReadback) {
+func nativeFixedExitDownload(t *testing.T, ctx context.Context, access, exit *nativeMultiForwardNS, business netip.Addr, config, evidence string, expected []string, fast string, interrupt *nativeMultiForwardBridge, signed func() *protocol.MultipathReadback) {
 	t.Helper()
 	listener, err := exit.ListenTCP(net.JoinHostPort(business.String(), "0"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { listener.Close() })
-	wanted := make([]byte, 12<<20)
+	initialBytes := 12 << 20
+	if fast != "" {
+		initialBytes = 24 << 20
+	}
+	size := initialBytes
+	var continueDownload chan struct{}
+	if interrupt != nil {
+		// Keep part of the response at the target until the test cuts a carrier.
+		// Active counters from a nearly completed download alone cannot prove
+		// that the original connection delivered data after the cut.
+		size += 1 << 20
+		continueDownload = make(chan struct{})
+	}
+	wanted := make([]byte, size)
 	if _, err := rand.Read(wanted); err != nil {
 		t.Fatal(err)
 	}
@@ -817,9 +868,20 @@ func nativeFixedExitDownload(t *testing.T, ctx context.Context, access, exit *na
 				if _, err := io.ReadFull(conn, trigger[:]); err != nil {
 					return
 				}
-				if _, err := conn.Write(wanted); err == nil {
-					_, _ = io.ReadFull(conn, trigger[:])
+				if _, err := conn.Write(wanted[:initialBytes]); err != nil {
+					return
 				}
+				if continueDownload != nil {
+					select {
+					case <-continueDownload:
+					case <-ctx.Done():
+						return
+					}
+					if _, err := conn.Write(wanted[initialBytes:]); err != nil {
+						return
+					}
+				}
+				_, _ = io.ReadFull(conn, trigger[:])
 			}()
 		}
 	}()
@@ -874,12 +936,14 @@ func nativeFixedExitDownload(t *testing.T, ctx context.Context, access, exit *na
 		return true
 	}
 	var local, report *protocol.MultipathReadback
+	var compareAt time.Time
+	compared := fast == ""
 	var elapsed time.Duration
 	poll := time.NewTicker(350 * time.Millisecond)
 	defer poll.Stop()
 	stop := time.NewTimer(time.Until(deadline))
 	defer stop.Stop()
-	for elapsed == 0 || local == nil || report == nil {
+	for elapsed == 0 || local == nil || report == nil || !compared {
 		select {
 		case result := <-download:
 			if result.err != nil {
@@ -887,16 +951,27 @@ func nativeFixedExitDownload(t *testing.T, ctx context.Context, access, exit *na
 			}
 			elapsed = result.elapsed
 		case <-poll.C:
+			if !compared && !compareAt.IsZero() && time.Now().After(compareAt) {
+				if elapsed != 0 {
+					t.Fatal("bulk transfer ended before comparison")
+				}
+				nativeFixedExitNewConnections(t, ctx, access, exit, business, config, expected, fast)
+				compared = true
+			}
 			if local == nil {
 				var value protocol.MultipathReadback
 				if nativeMultiForwardGet(ctx, access, config, "/loom/multipath", &value) == nil && pathsDelivered(&value, true) {
 					local = &value
+					// Wait for two complete one-second windows including the
+					// boundaries, while the original transfer is still in progress.
+					compareAt = time.Now().Add(3100 * time.Millisecond)
 					if interrupt != nil {
-						nativeFixedExitNewConnections(t, ctx, access, exit, business, config, expected)
+						nativeFixedExitNewConnections(t, ctx, access, exit, business, config, expected, fast)
 						if elapsed != 0 {
 							t.Fatal("the download ended before the path could be tested")
 						}
 						interrupt.Close(t)
+						close(continueDownload)
 						t.Log("disconnected one active carrier while the original download was running")
 					}
 				}
@@ -915,13 +990,88 @@ func nativeFixedExitDownload(t *testing.T, ctx context.Context, access, exit *na
 	if accepted.Load() != 1 {
 		t.Fatalf("one application connection opened %d target sockets", accepted.Load())
 	}
-	if err := writeNativeForwardEvidence(evidence, map[string]any{"runtime": local, "signed_readback": report, "bytes": len(wanted), "elapsed_ms": elapsed.Milliseconds(), "target_sockets": accepted.Load()}); err != nil {
+	if err := writeNativeForwardEvidence(evidence, map[string]any{"runtime": local, "signed_readback": report, "bytes": len(wanted), "elapsed_ms": elapsed.Milliseconds(), "target_sockets": accepted.Load(), "transfer_started_unix_ns": start.UnixNano(), "transfer_finished_unix_ns": start.Add(elapsed).UnixNano()}); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("one target TCP accepted, %d real carriers delivered, Linux and control agreed, %d bytes in %v", len(expected), len(wanted), elapsed)
 }
 
-func nativeFixedExitNewConnections(t *testing.T, ctx context.Context, access, exit *nativeMultiForwardNS, business netip.Addr, config string, expected []string) {
+// Cut the carrier that actually delivered the warm-up response. A fresh
+// request must reach the same exit without waiting for the next probe round.
+func nativeFixedExitRecovery(t *testing.T, ctx context.Context, access, exit *nativeMultiForwardNS, business netip.Addr, config string, paths map[string]*nativeMultiForwardBridge) {
+	t.Helper()
+	listener, err := exit.ListenTCP(net.JoinHostPort(business.String(), "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	var accepted atomic.Int32
+	go func() {
+		for {
+			conn, err := listener.AcceptTCP()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			if exit.retain(conn) != nil {
+				return
+			}
+			go func() { defer conn.Close(); _, _ = io.Copy(conn, conn) }()
+		}
+	}()
+	dialer, err := proxy.SOCKS5("tcp", "127.0.0.1:1080", nil, nativeMultiForwardDialer{access})
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := net.JoinHostPort("demo-forward.example", strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
+	request := func(deadline time.Time, payload string) {
+		t.Helper()
+		attempt, cancel := context.WithDeadline(ctx, deadline)
+		defer cancel()
+		conn, err := dialer.(proxy.ContextDialer).DialContext(attempt, "tcp", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		if err := conn.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(conn, payload); err != nil {
+			t.Fatal(err)
+		}
+		body := make([]byte, len(payload))
+		if _, err := io.ReadFull(conn, body); err != nil || string(body) != payload {
+			t.Fatal("did not receive the full matching response", err)
+		}
+	}
+	request(time.Now().Add(10*time.Second), "demo-before")
+	var readback protocol.MultipathReadback
+	if err := nativeMultiForwardGet(ctx, access, config, "/loom/multipath", &readback); err != nil {
+		t.Fatal(err)
+	}
+	var primary string
+	for _, path := range readback.Paths {
+		if path.Connections > 0 && path.FinalExit == exit.label {
+			if primary != "" {
+				t.Fatal("expected a single warm-up carrier")
+			}
+			primary = path.FirstResource
+		}
+	}
+	if paths[primary] == nil || len(paths) != 2 {
+		t.Fatal("missing active primary or alternate")
+	}
+	start := time.Now()
+	paths[primary].Close(t)
+	request(start.Add(10*time.Second), "demo-after")
+	elapsed := time.Since(start)
+	if elapsed > 10*time.Second || accepted.Load() != 2 {
+		t.Fatalf("recovery took %v with %d target connections for two requests", elapsed, accepted.Load())
+	}
+	t.Logf("complete business response after primary loss in %v with one target per request", elapsed)
+}
+
+func nativeFixedExitNewConnections(t *testing.T, ctx context.Context, access, exit *nativeMultiForwardNS, business netip.Addr, config string, expected []string, fast string) {
 	t.Helper()
 	listener, err := exit.ListenTCP(net.JoinHostPort(business.String(), "0"))
 	if err != nil {
@@ -967,14 +1117,22 @@ func nativeFixedExitNewConnections(t *testing.T, ctx context.Context, access, ex
 	if err := nativeMultiForwardGet(attempt, access, config, "/loom/multipath", &value); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range expected {
-		if !slices.ContainsFunc(value.Paths, func(path protocol.MultipathPath) bool {
-			return path.FinalExit == exit.label && path.FirstResource == id && path.Connections >= 2
-		}) {
-			t.Fatal("new connections were not distributed over the two active paths")
+	var total, preferred uint32
+	for _, path := range value.Paths {
+		if path.FinalExit != exit.label || !slices.Contains(expected, path.FirstResource) {
+			t.Fatal("new flow used an ineligible path")
+		}
+		total += path.Connections
+		if path.FirstResource == fast {
+			preferred += path.Connections
 		}
 	}
-	t.Log("two new flows used different first hops to the same fixed exit")
+	// Both short flows must be live alongside the bulk transfer. They must
+	// not be split merely to equalize connection counts.
+	if total < 3 || fast != "" && preferred < 3 {
+		t.Fatalf("unexpected carrier placement: %d active, %d on faster first hop, paths=%+v", total, preferred, value.Paths)
+	}
+	t.Logf("two new flows reached the same exit, %d on the faster first hop including the bulk connection", preferred)
 }
 
 type nativeMultiForwardDialer struct{ node *nativeMultiForwardNS }

@@ -80,11 +80,24 @@ class EncryptedStore(context: Context) {
         }
     }
 
-    fun get(name: String): ByteArray? = synchronized(storageLock) {
+    fun get(name: String): ByteArray? = read(name, null)
+
+    // A running configuration wait can stay open while the exact encrypted
+    // record and Keystore handle are unchanged. This check returns no record.
+    // Every actual read, including before accepting a response, still decrypts.
+    internal fun read(name: String, observe: ((() -> Boolean) -> Unit)?): ByteArray? = synchronized(storageLock) {
         validateName(name)
         val file = directory.resolve(name)
         if (!file.exists()) return@synchronized null
-        decrypt(file.readBytes())
+        val encoded = file.readBytes()
+        val key = encryptionKey(allowCreate = false)
+        val value = decrypt(encoded, key)
+        observe?.invoke {
+            synchronized(storageLock) {
+                file.exists() && encoded.contentEquals(file.readBytes()) && encryptionKey(allowCreate = false) == key
+            }
+        }
+        value
     }
 
     internal fun recordNames(): Set<String>? = synchronized(storageLock) {
@@ -108,15 +121,14 @@ class EncryptedStore(context: Context) {
         check(evidence.readBytes().contentEquals(original)) { "保全位置已有不同原始密文" }
     }
 
-    private fun decrypt(encoded: ByteArray): ByteArray {
+    private fun decrypt(encoded: ByteArray, key: SecretKey = encryptionKey(allowCreate = false)): ByteArray {
         require(encoded.size >= 2 + 12 + 16 && encoded[0] == FORMAT_VERSION) { "受保护数据格式无效" }
         val ivSize = encoded[1].toInt() and 0xff
         require(ivSize in 12..16 && encoded.size > 2 + ivSize + 15) { "受保护数据 IV 无效" }
-        val iv = encoded.copyOfRange(2, 2 + ivSize)
-        val ciphertext = encoded.copyOfRange(2 + ivSize, encoded.size)
+        val offset = 2 + ivSize
         return Cipher.getInstance(TRANSFORMATION).run {
-            init(Cipher.DECRYPT_MODE, encryptionKey(allowCreate = false), GCMParameterSpec(128, iv))
-            doFinal(ciphertext)
+            init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, encoded, 2, ivSize))
+            doFinal(encoded, offset, encoded.size - offset)
         }
     }
 

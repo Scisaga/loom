@@ -12,6 +12,7 @@ import (
 	"loom/internal/netx"
 	"net"
 	"net/http"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ type IdentityStore interface {
 	ClaimRequestID() string
 	PublicKey() string
 	PrivateKey() ed25519.PrivateKey
+	// LKG returns the last configuration authenticated by this store.
 	LKG() *control.DeviceViewEnvelope
 	SaveLKG(control.DeviceViewEnvelope) error
 	ReserveReportSequence() (control.U64, error)
@@ -180,7 +182,7 @@ func enroll(ctx context.Context, store IdentityStore, resume bool) (control.Enro
 		return control.EnrollmentResponse{}, err
 	}
 	if response.DeviceView != nil {
-		if err := FetchInternetRangeContent(ctx, store, store.LKG(), *response.DeviceView); err != nil {
+		if err := stageInternetRangeContent(ctx, store, store.LKG(), *response.DeviceView); err != nil {
 			return control.EnrollmentResponse{}, err
 		}
 		if err := store.SaveLKG(*response.DeviceView); err != nil {
@@ -194,26 +196,43 @@ func enroll(ctx context.Context, store IdentityStore, resume bool) (control.Enro
 // inherited dialer keeps Android socket protection on both DNS and TLS traffic.
 func withCertifiedDNS(ctx context.Context, servers []string) context.Context {
 	underlay := control.EndpointDialer(ctx)
+	cache, _ := ctx.Value(endpointDNSCacheKey{}).(*EndpointDNSCache)
 	return control.WithEndpointDialer(ctx, func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {
 			return nil, err
 		}
-		addresses, err := netx.ResolveCertifiedIPs(ctx, host, servers, underlay)
+		dial := func(addresses []netip.Addr) (net.Conn, error) {
+			var failures []error
+			for _, ip := range addresses {
+				attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
+				connection, err := underlay(attempt, network, net.JoinHostPort(ip.String(), port))
+				cancel()
+				if err == nil {
+					return connection, nil
+				}
+				failures = append(failures, err)
+			}
+			return nil, errors.Join(failures...)
+		}
+		if cache != nil {
+			if entry := cache.get(host, servers, time.Now()); entry != nil {
+				if connection, err := dial(entry.addresses); err == nil {
+					return connection, nil
+				}
+				cache.remove(entry)
+			}
+		}
+		started := time.Now()
+		addresses, lifetime, err := netx.ResolveCertifiedIPLifetime(ctx, host, servers, underlay)
 		if err != nil {
 			return nil, err
 		}
-		var failures []error
-		for _, ip := range addresses {
-			attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
-			connection, err := underlay(attempt, network, net.JoinHostPort(ip.String(), port))
-			cancel()
-			if err == nil {
-				return connection, nil
-			}
-			failures = append(failures, err)
+		connection, err := dial(addresses)
+		if err == nil && cache != nil {
+			cache.store(host, servers, addresses, started, started.Add(min(lifetime, 2*time.Minute)), time.Now())
 		}
-		return nil, errors.Join(failures...)
+		return connection, err
 	})
 }
 func endpointDialAddresses(ctx context.Context, address string, dnsAddresses []string) ([]string, error) {
@@ -338,7 +357,7 @@ func fetchConfiguration(ctx context.Context, store IdentityStore, wait bool, rou
 		defer cancel()
 	}
 	var unchanged atomic.Bool
-	value, err := requestDeviceEndpoints(withCertifiedDNS(requestContext, previous.View.DNSServers), endpoints, previous.View.DeviceID, store.PrivateKey(), 2, timeout, control.DialEndpoint, func(attempt context.Context, connection net.Conn) (control.DeviceViewEnvelope, error) {
+	read := func(attempt context.Context, do func(*http.Request) (*http.Response, error)) (control.DeviceViewEnvelope, error) {
 		var envelope control.DeviceViewEnvelope
 		request, err := http.NewRequestWithContext(attempt, http.MethodPost, "http://loom.private/device/config", strings.NewReader("{}"))
 		if err != nil {
@@ -357,7 +376,7 @@ func fetchConfiguration(ctx context.Context, store IdentityStore, wait bool, rou
 				request.Header.Set(control.DeviceConfigWaitHeader, waiting)
 			}
 		}
-		response, err := tunnelHTTPClient(connection).Do(request)
+		response, err := do(request)
 		if err != nil {
 			return envelope, err
 		}
@@ -391,14 +410,46 @@ func fetchConfiguration(ctx context.Context, store IdentityStore, wait bool, rou
 			}
 		}
 		return envelope, nil
-	})
+	}
+	requestContext = withCertifiedDNS(requestContext, previous.View.DNSServers)
+	var value control.DeviceViewEnvelope
+	follow, _ := requestContext.Value(configurationFollowKey{}).(*ConfigurationFollow)
+	if wait && follow != nil {
+		if store.PublicKey() != previous.View.DevicePublicKey {
+			return value, errors.New("device view identity changed")
+		}
+		value, err = follow.await(requestContext, endpoints, previous.View.DeviceID, store.PrivateKey(), digest, round, timeout, read)
+		if stopped := follow.ctx.Err(); stopped != nil {
+			return control.DeviceViewEnvelope{}, stopped
+		}
+	} else {
+		value, err = requestDeviceEndpoints(requestContext, endpoints, previous.View.DeviceID, store.PrivateKey(), 2, timeout, control.DialEndpoint,
+			func(attempt context.Context, connection net.Conn) (control.DeviceViewEnvelope, error) {
+				return read(attempt, tunnelHTTPClient(connection).Do)
+			})
+	}
+	var seen *rangeFilesSeen
 	if wait && err != nil && unchanged.Load() && ctx.Err() == nil {
+		// An authenticated short receipt installs nothing. Only look for
+		// local repair after all competing requests for changes have joined.
+		if follow != nil {
+			seen = observeRangeFiles(store, previous.View, digest)
+			if seen.same(follow.ranges.Load()) {
+				return *previous, nil
+			}
+		}
 		value, err = *previous, nil
 	}
 	if err == nil {
-		if err = FetchInternetRangeContent(ctx, store, previous, value); err != nil {
+		if err = stageInternetRangeContent(ctx, store, previous, value); err != nil {
 			err = errors.Join(ErrInternetRangeContentUnavailable, err)
 		}
+	}
+	if wait && follow != nil {
+		if err != nil || (seen != nil && !seen.same(observeRangeFiles(store, previous.View, digest))) {
+			seen = nil
+		}
+		follow.ranges.Store(seen)
 	}
 	return value, err
 }
@@ -504,7 +555,7 @@ func PostSignedReport(ctx context.Context, store IdentityStore, report control.D
 		}
 		body, encoding = compressed.Bytes(), "gzip"
 	}
-	_, err = requestDevice(ctx, store, lkg, 2, deviceRequestTimeout, func(attempt context.Context, connection net.Conn) (struct{}, error) {
+	_, err = requestPeriodic(ctx, store, lkg, func(attempt context.Context, connection net.Conn) (struct{}, error) {
 		var response control.DeviceReportResponse
 		if _, err := postEncodedJSON(attempt, connection, "/device/report", body, encoding, &response); err != nil {
 			return struct{}{}, err

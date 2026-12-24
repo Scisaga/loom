@@ -4,12 +4,24 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"reflect"
 
 	"loom/internal/clientadapter"
 	"loom/internal/control"
 	"loom/protocol"
 )
+
+var (
+	windowsTUNIPv4 = netip.MustParsePrefix("172.19.0.1/30")
+	windowsTUNIPv6 = netip.MustParsePrefix("2001:db8::1/126")
+)
+
+// WindowsCaptureAddress identifies the local addresses assigned by the Windows
+// capture projection on its own adapter.
+func WindowsCaptureAddress(address netip.Addr) bool {
+	return address == windowsTUNIPv4.Addr() || address == windowsTUNIPv6.Addr()
+}
 
 const maxSingBoxBytes = 16 << 20
 
@@ -106,7 +118,7 @@ func deriveWindowsCapture(source string, profile WindowsRuntimeProfile, dnsServe
 	inbounds := []map[string]any{{"type": "mixed", "tag": "in-1080", "listen": "127.0.0.1", "listen_port": 1080}}
 	tun := profile != WindowsPortableMixedProfile
 	if tun {
-		inbounds = append(inbounds, map[string]any{"type": "tun", "tag": "tun-in", "address": []string{"172.19.0.1/30", "2001:db8::1/126"},
+		inbounds = append(inbounds, map[string]any{"type": "tun", "tag": "tun-in", "address": []string{windowsTUNIPv4.String(), windowsTUNIPv6.String()},
 			"auto_route": true, "stack": "system", "route_exclude_address": exclusions})
 	}
 	document["inbounds"], _ = json.Marshal(inbounds)

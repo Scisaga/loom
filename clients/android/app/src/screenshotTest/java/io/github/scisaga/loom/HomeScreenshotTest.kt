@@ -182,7 +182,7 @@ private fun FixedExitConnection(wide: Boolean) {
     val state = homeState(HomeTab.CONNECTION, status = connectedStatus, profiles = profiles,
         join = readyEnrollment, route = route).copy(
         wideWindow = wide,
-        pathTraffic = traffic,
+        pathTraffic = { traffic },
         connectableProfiles = profiles.profiles.map(ConnectionProfile::id).toSet(),
     )
     LoomTheme { LoomHomeScreen(state) }
@@ -257,14 +257,15 @@ fun connectionEmpty() {
 @Composable
 fun configurationReadyMultipleProfiles() {
     LoomTheme {
+        val route = connectedRoute.copy(services = connectedRoute.services.map { it.copy(scopedInternet = true) })
         LoomHomeScreen(
             homeState(
                 tab = HomeTab.CONFIGURATION,
                 status = connectedStatus,
                 profiles = multipleProfiles,
                 join = readyEnrollment,
-                route = connectedRoute,
-                activeRoute = connectedRoute,
+                route = route,
+                activeRoute = route,
             ),
         )
     }

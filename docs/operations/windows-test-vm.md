@@ -165,6 +165,102 @@ GUI、broker／服务和数据面分别计量，采集器自身另列。CPU 使�
 MTU、协议处理及其他条件的差异须保留，不将一次顺序短窗当作稳定比例或实体机结论。
 真实指标与私有配置仅进入受保护证据，不写入本文。
 
+对照试验预先保存相同制品的 A/A 顺序与新旧制品的 A/B、B/A 顺序，固定每窗时长及预热。
+以同一对内的进程总 CPU 核秒／分钟差作为分析单位。等字节 HTTPS 传输另核对目标端连接、
+完整长度和摘要后计算 CPU 核秒／GiB。短时间的 WPR CPU、FileIO、Power 跟踪单独运行，
+用于检查配置文件打开、线程切换和软件栈。
+
+宿主提供 RAPL 时，用 `scripts/windows-test-vm/capture-host-energy.py` 定时读 CPU package
+累计微焦耳、计数范围、宿主忙碌时间与该 VM 的 cgroup CPU。用来宾窗前后的时钟探针对齐，
+保留往返时间。将 `schedule.json`、固定制品和工作负载的 `measurement-coordinates.json`、
+按顺序声明的 `measurement-runs.json`、各窗的来宾和中控
+回读以及 `host-energy.jsonl` 放在同一私有证据目录。对该目录运行
+`python3 scripts/windows-test-vm/compare-resource-cost.py <证据目录>` 可重算配对中位差、
+区间及缺失窗口。来宾启动身份取 System 日志里的 Kernel-General 启动事件记录号。
+早期采样可用覆盖窗前、窗后时刻的 `guest-boot-events.json` 核对同一启动记录。
+虚拟机重启会中断当前配对。保存中断样本和启动事件，在相同系统构建与修订号上从该对开头
+重测。`measurement-boot-changes.json` 记录新时段的首个组与配对、前后启动事件号和
+系统回读文件。每一对独立核对启动身份，同时输出各开机时段的比较结果。
+区间以独立配对为单位。宿主 package 焦耳包含其他工作负载，
+须同时查看 QEMU 和其余宿主 CPU 时间。客户端自身瓦数及整机续航需要实体机测量。
+
+`schedule.json` 中的 `aa`、`ab` 各按执行顺序列出版本对，`window_seconds` 给出每个状态
+的采样时长。`measurement-runs.json` 数组中每项的 `kind`、`block`、`slot`、`version`
+对应计划中的组、配对序号、组内顺序和版本，`label` 指向该次采样目录。各目录的
+`clock-before.json` 与 `clock-after.json` 保存最短往返探针的 `host_mid_ns`、
+`guest_ns` 和 `rtt_ns`。文件中保留原始样本，分析时按相邻宿主计数器读数对时间边界插值。
+
+固定出口的等量 HTTPS 传输可另行声明 `bulk-plan.json`，记录版本对的执行顺序、请求数、
+每次请求的字节数、预热时长与负载程序摘要。`bulk-fixture.json` 固定目标内容摘要、Service、
+Policy、最终出口和两条测试资源。安装版从受保护配置核对获授 Policy 的 Service 和最终出口，
+以实际选择对应的策略通过双路传输验收后，将其选择范围与 View 摘要记录在 `bulk-binding.json`。
+各次采样保存 `bulk-cost.json`、来宾工作负载输出
+`equal-https.json`、目标记录 `target-connections.jsonl` 和窗前后时钟。分析脚本同时核对
+目标实际接受的独立连接、客户端校验的字节数、传输中的双路活动和窗前后的运行状态，
+计算 CPU 核秒／GiB 与宿主封装焦耳／GiB。目标在接受 TCP 时连续编号，在响应结束时写日志。
+两次前置 HTTPS 探针的连接编号将本轮传输与上轮延后落盘的记录区分开。超时的尝试计入该版
+的完成率，保留实际消耗和目标已完成的响应数。每 GiB 的配对成本只用两版都完成等量校验的配对。
+同机运行隔离接收端时，其成本也计入宿主读数。
+
+## 指定 Service 的 Edge 视频验收
+
+用 Installed 客户端的受限交互任务运行 `TestWindowsScopedBrowserVideoLive`。从正常界面
+启用本次获授的 Internet Service，选择指定 Policy，连接后核对中控已收到当前签报。
+通过 `LOOM_ACCEPT_WINDOWS_SCOPED_VIDEO` 指定本次私有 JSON 文件。文件包含来宾
+`ProfileRoot`、`DeviceID`、`ServiceID`、`PolicyID`、`FinalExit`、`VideoURL`、
+`MediaSuffix`、`Width`、`Height` 和 `Mode`。正式 YouTube 测试填写已核对的观看 URL、
+媒体后缀及固定出口，使用同一段足够长的视频和同一分辨率比较 A/B。邀请和凭据继续由
+各自的受保护入口处理，浏览器证据只保存汇总计数。
+真实视频可将 `UsePlayerQualityMenu` 设为 `true`，由测试通过播放器设置固定分辨率，并以实际解码尺寸校验。
+匿名验收使用新的 Edge 用户目录。普通播放保留播放器原有行为，诊断轮可设置
+`Diagnostics` 采集媒体流水线的错误码、解码器和缓冲事件。浏览器分别观察页面和其 worker
+上的网络请求，只将范围匹配、来自网络、有正文且已完成的成功媒体响应计入有效负载。
+观看页返回成功、播放器要求登录、媒体请求遭拒和中途停止分别记录。仅在两版都完整播放
+相同负载时比较播放能耗。普通 Edge 的界面复测可使用独立用户目录，避开调试器的观测开销。
+
+- `playback` 从独立 Edge 配置经本地 Mixed 入口播放五分钟。开始前校验已认证 View、
+  当前选择、最终出口和观看域名的实际范围匹配。采集起播时间、播放位置、总帧、丢帧、
+  停顿样本及归属同一范围的未缓存媒体响应。播放进展要求时间和实际呈现的帧数
+  （总帧减丢帧）同时增加。A/B 的资源采样使用相同的浏览器和视频设置。
+- `denied` 从界面关闭指定 Service，在运行态确认观看域名无可用范围和兜底。重新打开
+  一份空白 Edge 配置，校验浏览器隧道请求被拒绝且没有可播放的视频。
+- `failover` 先完成五分钟播放，随后在 `browser-fault-ready.json` 记录当前候选。
+  执行器按签报与可用路径核对精确首跳，将其绑定到该 VM 数据网卡、数据面实例及远端地址端口，
+  写入 `fault-plan.json`，安装并回读临时规则后创建 `fault-applied`。
+  播放器跳到未缓冲位置。记录原 Service、Policy 和最终出口的新候选时间、各首跳流量计数、
+  新媒体响应与恢复播放的时间。故障窗口从实际施加规则起算，验收检查候选切换和连续播放两项结果。
+  执行器恢复首跳并回读中控接受的报告。若故障前未能起播，则保留该轮起播失败记录。
+  单独复测首跳故障时可通过 `FaultWarmupSeconds` 指定故障前的播放窗口，连续五分钟实播仍由独立样本验收。
+
+## 固定出口的单连接与多连接验收
+
+将测试 VM 连接到隔离签发环境中的固定出口 Service 和 Policy，核对该设备自己的运行状态与签报。
+运行 `TestWindowsFixedExitConnectionsLive`，通过 `LOOM_ACCEPT_WINDOWS_FIXED_EXIT` 指定私有 JSON。
+输入包含 `ProfileRoot`、`DeviceID`、`ServiceID`、`PolicyID`、`FinalExit`、两个不同首跳的
+`Resources`、隔离 HTTPS `Target` 与目标内容的 `TargetSHA`。同目录的 `demo-tls.pem` 只信任
+该测试目标。目标使用独立端口上的 `demo-fixed-exit.example`，从服务器接受 TCP 时给连接编号。
+
+- `/single` 返回已知摘要的 28 MiB 内容。用一个 HTTP/1.1 连接读完，核对目标接受一次连接，
+  从两路空闲、近期下载量均为零起测，确认两个获授权首跳在同一观测时刻各有一个活动连接及实际下载字节。
+  数据面返回最近几个时间桶内的字节，旧桶到期后该数值可下降。
+- `/warm` 返回同样内容。在该连接活跃期间，使用两个独立 HTTP 客户端访问 `/flow-a` 与
+  `/flow-b`，响应正文分别为 `demo-fixed-exit-flow-a` 和 `demo-fixed-exit-flow-b`。
+  在目标日志确认两个请求使用不同的 TCP 连接。同速时核对原下载的两条承载和两个新连接同时存在，
+  新连接不强制均分。另将两条线路分别限速 20 和 2 Mbps，再调换限速重测。非对称试验在私有测试
+  输入的 `FastResource` 填入快线资源，它只用于断言，不传入客户端。确认两路同时交付后再等两个
+  完整采样窗口，核对两个新连接和原下载都使用较快首跳。原下载试用的慢路可以因无收益释放。
+  保留 `evidence/fixed-exit-single.json`、`evidence/fixed-exit-multiple.json` 与目标接受日志。
+
+独立 Linux 隔离环境的 `TestOfficialLinuxNativeFixedExitGoodputWireGuard`、
+`TestOfficialLinuxNativeFixedExitGoodputHy2`、`TestOfficialLinuxNativeFixedExitGoodputCombined`
+分别测算相同逐路限速下的有效吞吐。`TestOfficialLinuxNativeFixedExitAddsCarrierToExistingTCP`
+在传输中切断一个实际承载通道，检查原目标 TCP 连接交付剩余内容。
+`TestOfficialLinuxNativeFixedExitFastWireGuard` 和 `TestOfficialLinuxNativeFixedExitFastHy2`
+覆盖快慢对调。单轮核对业务摘要、目标连接数、客户端承载回读及中控签名回读。
+重组微基准只反映固定字节量的分配和 CPU 开销。比较实体设备续航时分别记录长时熄屏掉电，
+以及同一网络、出口、视频、清晰度、编解码器、亮度和时长下的电量、有效字节和停顿。
+分别列出新旧客户端和各对照客户端。缺少同条件测量的场景保留未验状态。
+
 ## 身份、快照与恢复
 
 干净基线只能建立在 Windows、SSH 和测试权限准备完成而**尚未 Enrollment**的状态。

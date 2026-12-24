@@ -306,12 +306,8 @@ func TestGUIMisakaResizeAndDPIKeepInlineRenameUncommitted(t *testing.T) {
 	callProcedure := portableUser32.NewProc("CallWindowProcW")
 	callback := windows.NewCallback(func(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		if message == 0x0046 && lParam != 0 { // WM_WINDOWPOSCHANGING
-			position := (*struct {
-				window, after uintptr
-				x, y, w, h    int32
-				flags         uint32
-			})(unsafe.Pointer(lParam))
-			if position.flags&0x0080 != 0 { // SWP_HIDEWINDOW：隐藏会引发失焦提交。
+			position, ok := readWindowMessage[portableWindowPos](lParam)
+			if ok && position.flags&0x0080 != 0 { // SWP_HIDEWINDOW：隐藏会引发失焦提交。
 				hidden++
 			}
 		}

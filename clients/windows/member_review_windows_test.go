@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,6 +20,22 @@ import (
 	"loom/internal/control"
 	"loom/internal/deviceclient"
 )
+
+func TestUnavailableRouteReadKeepsPermissionRestorationWarning(t *testing.T) {
+	app := &portableGUI{
+		runSequence: 1, runCancel: func() {}, joined: true,
+		possiblePermissionRestoration: true, routeSelected: 0,
+		routeOptions: []portableRouteOption{{Label: "Demo route"}},
+	}
+	app.routeSnapshotUnavailable(1, errors.New("current protected profile unavailable"))
+	snapshot := app.snapshot()
+	if !app.possiblePermissionRestoration || !strings.Contains(snapshot.detail, "成员变更可能恢复部分权限") {
+		t.Fatal("a temporary route read failure removed the accepted permission warning")
+	}
+	if len(snapshot.routeOptions) != 0 || snapshot.routeSelected != -1 || snapshot.routeDetail == "" {
+		t.Fatal("failed read did not invalidate the route choices")
+	}
+}
 
 func windowsMemberReviewEnvelope(t *testing.T, store *deviceclient.ProtectedStore) control.DeviceViewEnvelope {
 	t.Helper()
@@ -103,7 +120,7 @@ func TestWindowsMemberWarningFromDPAPIAndNativeReadback(t *testing.T) {
 			}
 			app.loadOfflineProfileRoutes()
 			app.deviceID = reopened.LKG().View.DeviceID
-			if !strings.Contains(app.snapshot().detail, "可能恢复部分权限") || !strings.Contains(app.brokerSnapshot().Detail, "可能恢复部分权限") {
+			if !strings.Contains(app.snapshot().detail, "可能恢复部分权限") || !strings.Contains(app.brokerSnapshot(false).Detail, "可能恢复部分权限") {
 				t.Fatal("offline UI or installed broker omitted derived warning")
 			}
 			hwnd, err := createPortableWindow(app)

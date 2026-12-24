@@ -16,7 +16,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -299,7 +298,7 @@ func windowsProbeTargets(view control.DeviceView, policyID string) (string, []st
 	return "", nil
 }
 func activateWindowsServices(ctx context.Context, selector clientadapter.Selector, view control.DeviceView,
-	routes []clientmodel.RouteCandidate, state clientadapter.State, _ bool) (clientadapter.Activation, error) {
+	routes []clientmodel.RouteCandidate, state clientadapter.State) (clientadapter.Activation, error) {
 	graphs, err := clientadapter.PolicyGraphs(view, clientmodel.MeasurementPolicies(state.Preference, view))
 	if err != nil {
 		return clientadapter.Activation{}, err
@@ -352,60 +351,18 @@ func windowsDeviceReport(lkg *control.DeviceViewEnvelope, activation clientadapt
 	if err != nil {
 		return control.DeviceReport{}, err
 	}
-	routes := map[string]control.RouteCandidate{}
-	for _, route := range execution.Routes {
-		routes[route.ID] = route
-	}
 	complete := report.Runtime.State == "running" && report.Runtime.AppliedViewDigest == lkg.ViewDigest
 	partial := report.Runtime.State == "unknown" && report.Runtime.AppliedViewDigest == "" && report.Runtime.PermissionViewDigest == lkg.ViewDigest
 	// Activation contains only complete native selector readbacks. A confirmed
 	// scope remains reportable while another scope or sender resource is pending;
 	// it does not establish whole-runtime application or business sample proof.
 	if complete || partial {
-		report.Selections, err = clientadapter.ReportSelections(lkg.View, activation.State.Preference, activation.Selections)
+		report.Selections, err = clientadapter.ReportSelectionsFromExecution(execution, activation.State.Preference, activation.Selections)
 		if err != nil {
 			return control.DeviceReport{}, err
 		}
 	}
 
-	for _, observation := range activation.State.ResourceObservations {
-		if !report.Runtime.HasCurrentPermissions(lkg.ViewDigest) {
-			break
-		}
-		if observation.Validate() != nil || observation.Level != "resource" || observation.NetworkGeneration != report.NetworkGeneration {
-			return control.DeviceReport{}, errors.New("resource sample does not belong to this Windows runtime")
-		}
-		report.Observations = append(report.Observations, observation)
-	}
-	for _, observation := range activation.State.Observations {
-		if !complete {
-			break
-		}
-		route, ok := routes[observation.CandidateID]
-		service, targets := windowsProbeTargets(lkg.View, route.PolicyID)
-		target := observation.Target
-		if target == "" || !slices.Contains(targets, target) || observation.Action != "https_request" || !ok || route.ServiceID != service || observation.Scope != control.AccessSelectorScope || observation.NetworkGeneration != report.NetworkGeneration {
-			continue
-		}
-		observed, err := time.Parse(time.RFC3339, observation.ObservedAt)
-		if err != nil {
-			return control.DeviceReport{}, err
-		}
-		valid, err := time.Parse(time.RFC3339, observation.ValidUntil)
-		if err != nil {
-			return control.DeviceReport{}, err
-		}
-		duration := observation.MetricMillis
-		report.Observations = append(report.Observations, control.Observation{Level: "service", ServiceID: service, CandidateID: route.ID, Target: target, Action: "https_request", SpecDigest: route.SpecDigest, NetworkGeneration: report.NetworkGeneration, Result: observation.Result, ObservedAt: observed.UnixMilli(), ValidUntil: valid.UnixMilli(), DurationMS: &duration})
-	}
-	order := func(value control.Observation) string {
-		return strings.Join([]string{value.Level, value.ServiceID, value.CandidateID, value.ResourceID, value.LinkID, value.Target, value.Action, value.SpecDigest}, "\x00")
-	}
-	sort.Slice(report.Observations, func(i, j int) bool { return order(report.Observations[i]) < order(report.Observations[j]) })
-	report.Observations, err = clientadapter.CurrentReportObservations(report.Observations, report.NetworkGeneration, report.ReportedAt)
-	if err != nil {
-		return control.DeviceReport{}, err
-	}
 	return report, nil
 }
 
@@ -540,8 +497,12 @@ func refreshWindowsCertifiedView(ctx context.Context, store *deviceclient.Protec
 		// request failed. Its runtime cancellation cannot depend on network success.
 		return changed(), nil
 	}
-	// Every authenticated envelope advances the durable proof/frontier. Only
-	// changed execution inputs stop the current data-plane generation.
+	// Reload includes any concurrent progress made during the wait.
+	// An exact confirmation has nothing to commit. Comparing only ViewDigest
+	// would discard changes to the proof or frontier.
+	if current != nil && reflect.DeepEqual(*current, envelope) {
+		return changed(), nil
+	}
 	if err = store.SaveLKG(envelope); err != nil {
 		// Another protected handle may advance authority after the read above.
 		// Its accepted progress wins over this stale response, without turning
@@ -726,12 +687,8 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 	// observation baseline here; comparing it to pre-capture interfaces would
 	// mistake our own successful startup for an underlay change forever.
 	// The resolved website input was checked immediately before capture.
-	resourceSamples, cacheErr := readWindowsResourceCache(root, *lkg, generation, clientmodel.MeasurementPolicies(store.Preference(), lkg.View))
-	if cacheErr != nil {
-		log.Printf("first-hop observation cache unavailable; resource samples remain unknown: %v", cacheErr)
-	}
 	activation, activationErr := activateWindowsServices(ctx, selector, lkg.View, routes, clientadapter.State{
-		Preference: store.Preference(), NetworkGeneration: generation, ResourceObservations: resourceSamples}, false)
+		Preference: store.Preference(), NetworkGeneration: generation})
 	selectorReadAt := time.Now()
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -744,117 +701,12 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 	if err := writeStatus(activation, false, selectorReadAt); err != nil {
 		return err
 	}
+	if profile != clientruntime.WindowsPortableMixedProfile {
+		ctx = control.WithEndpointDialer(ctx, dialWindowsUnderlay)
+	}
 	diagnosticContext, err := clientadapter.WithNativeDiagnostic(ctx, string(config), nil)
 	if err != nil {
 		return err
-	}
-	var measurements *control.DeviceLinkObservations
-
-	measureFirstHops := func(workContext context.Context, active *clientadapter.Activation, initial []string) error {
-		ctx, diagnosticContext := workContext, workContext
-		preference, network := active.State.Preference, active.State.NetworkGeneration
-		_, targets := windowsProbeTargets(lkg.View, preference.PolicyID)
-		progress := func() error {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if _, err := store.Reload(); err != nil {
-				return err
-			}
-			generation, err := windowsNetworkGeneration()
-			if err != nil {
-				return err
-			}
-			current := store.LKG()
-			if current == nil || current.ViewDigest != lkg.ViewDigest || !store.Preference().Equal(preference) || generation != network {
-				return clientadapter.ErrSelectionSuperseded
-			}
-			// Reuse the graph already built by activation for this View.
-			next, err := clientadapter.Activate(diagnosticContext, selector, routes, active.State, targets, time.Now, clientmodel.SelectorScopes(lkg.View)...)
-			if errors.Is(err, clientadapter.ErrResourcesNotReady) {
-				resourcesReady = false
-				return writeStatus(*active, false, selectorReadAt)
-			}
-			if !windowsActivationApplied(next, routes, clientmodel.SelectorScopes(lkg.View)...) {
-				return errors.Join(err, errors.New("Windows progressive selector application was not confirmed"))
-			}
-			if err != nil && !errors.Is(err, clientmodel.ErrNoUsableCandidate) {
-				return err
-			}
-			*active = next
-			selectorReadAt = time.Now()
-			if !resourcesReady {
-				ready, resourceErr := selector.ReconcileRuntimeResources(ctx, string(config))
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				resourcesReady = ready && resourceErr == nil
-			}
-			return writeStatus(*active, false, selectorReadAt)
-		}
-		recovery := &clientadapter.TCPRecoveryInput{Selector: selector, Routes: routes, State: active.State}
-		recovery.Progress = func(batch []clientmodel.Observation) error {
-			if _, err := store.Reload(); err != nil {
-				return err
-			}
-			currentGeneration, err := windowsNetworkGeneration()
-			if err != nil {
-				return err
-			}
-			current := store.LKG()
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if current == nil || current.ViewDigest != lkg.ViewDigest || currentGeneration != network || !store.Preference().Equal(preference) {
-				return clientadapter.ErrSelectionSuperseded
-			}
-			active.State.NativeObservations, err = clientadapter.AcceptTCPRecovery(ctx, selector, recovery.State, active.State, routes, batch, time.Now)
-			if err != nil {
-				return err
-			}
-			return progress()
-		}
-		err := observeWindowsFirstHops(diagnosticContext, root, *lkg, active, initial, progress, recovery)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if !errors.Is(err, clientadapter.ErrSelectionSuperseded) {
-			return err
-		}
-		// A UI choice can replace the preference during sampling. Discard the
-		// old work and reconcile immediately without restarting the data plane.
-		current := store.LKG()
-		if current == nil || current.ViewDigest != lkg.ViewDigest {
-			return errWindowsConfigurationPending
-		}
-		generation, err := windowsNetworkGeneration()
-		if err != nil {
-			return err
-		}
-		if generation != network {
-			if website.Port != 0 || windowsHasLocalNetwork(lkg.View) {
-				return errWindowsRuntimeInputsChanged
-			}
-			active.State.NetworkGeneration = generation
-			active.State.Observations, active.State.ResourceObservations = nil, nil
-			active.State.SelectionMemory = nil
-		}
-		active.State.Preference = store.Preference()
-		routes, err = clientadapter.AccessCandidates(lkg.View, clientmodel.MeasurementPolicies(active.State.Preference, lkg.View))
-		if err != nil {
-			return err
-		}
-		next, err := activateWindowsServices(diagnosticContext, selector, lkg.View, routes, active.State, false)
-		if errors.Is(err, clientadapter.ErrResourcesNotReady) {
-			resourcesReady = false
-			return writeStatus(*active, false, selectorReadAt)
-		}
-		if !windowsActivationApplied(next, routes, clientmodel.SelectorScopes(lkg.View)...) {
-			return errors.Join(err, errors.New("Windows replacement selection was not confirmed"))
-		}
-		*active = next
-		selectorReadAt = time.Now()
-		return writeStatus(*active, false, selectorReadAt)
 	}
 	// Only this goroutine applies runtime changes. Private workers accept
 	// authentication and send temporary notifications/snapshots, never selectors.
@@ -918,9 +770,6 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 			if current == nil || current.ViewDigest != report.ViewDigest {
 				return errWindowsConfigurationPending
 			}
-			report.WireGuardCounters, _ = clientadapter.ObserveWireGuardCounters(attempt, current.View, time.Now)
-			multipath, _ := clientadapter.ObserveMultipath(attempt)
-			clientadapter.SetMultipathReport(&report, current.View, multipath)
 			return deviceclient.Report(attempt, store, report)
 		})
 	}()
@@ -939,7 +788,6 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 		log.Printf("actual Windows component readback incomplete: %v", componentErr)
 	}
 	var pendingReport *windowsReportAttempt
-	lastReportAt := time.Time{}
 	lastFacts, lastReportedView := "", ""
 	queueReport := func() error {
 		now := time.Now()
@@ -948,15 +796,17 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 			return err
 		}
 		facts := attempt.facts
-		if facts == lastFacts && lastReportedView == lkg.ViewDigest && now.Sub(lastReportAt) < 60*time.Second ||
-			windowsReportMatches(pendingReport, lkg.ViewDigest, facts) {
+		if windowsReportAlreadyQueued(pendingReport, lastReportedView, lastFacts, lkg.ViewDigest, facts) {
 			return nil
 		}
+		// Once B may have reached control, a return to A needs a
+		// new acknowledgement even if B's reply is lost.
+		lastReportedView, lastFacts = "", ""
 		pendingReport = attempt
 		offerLatestWindows(reportRequests, pendingReport)
 		return nil
 	}
-	// Publish the locally applied selector before any full sampling round or
+	// Publish the locally applied selector without waiting for
 	// report acknowledgement. Business success remains a separate observation.
 	if err := queueReport(); err != nil && !errors.Is(err, errWindowsConfigurationPending) {
 		return err
@@ -964,11 +814,15 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 	if activationErr != nil {
 		log.Printf("Windows candidate activation completed with unavailable outcome: %v", activationErr)
 	}
+	// A different Windows process may write the protected preference.
+	// Check that input and failed delivery here, without scheduling a route scan.
 	refresh := time.NewTicker(30 * time.Second)
 	defer refresh.Stop()
 	nativeRefresh := time.NewTicker(5 * time.Second)
 	defer nativeRefresh.Stop()
-	requestWork()
+	if !resourcesReady {
+		requestWork()
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -996,7 +850,7 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 				return captureErr
 			}
 			if captureErr == nil && windowsReportMatches(result.attempt, lkg.ViewDigest, current.facts) {
-				lastReportAt, lastFacts, lastReportedView = time.Now(), result.attempt.facts, result.attempt.report.ViewDigest
+				lastFacts, lastReportedView = result.attempt.facts, result.attempt.report.ViewDigest
 				reported := current.facts == windowsRuntimeFactsDigest(activation, componentReadbacks, readback())
 				if err := writeStatus(activation, reported, selectorReadAt); err != nil {
 					return err
@@ -1004,6 +858,17 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 			}
 			continue
 		case <-refresh.C:
+			if _, err := store.Reload(); err != nil {
+				return err
+			}
+			if current := store.LKG(); current != nil && current.ViewDigest == lkg.ViewDigest && resourcesReady && store.Preference().Equal(activation.State.Preference) {
+				if pendingReport == nil && (lastReportedView != lkg.ViewDigest || lastFacts != windowsRuntimeFactsDigest(activation, componentReadbacks, readback())) {
+					if err := queueReport(); err != nil && !errors.Is(err, errWindowsConfigurationPending) {
+						return err
+					}
+				}
+				continue
+			}
 		case <-nativeRefresh.C:
 			if !resourcesReady {
 				requestWork()
@@ -1079,8 +944,11 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 			}
 			if needsRouting {
 				selectorReadAt = time.Now()
+				if err := queueReport(); err != nil && !errors.Is(err, errWindowsConfigurationPending) {
+					return err
+				}
 			}
-			reported := !needsRouting && lastReportedView == lkg.ViewDigest &&
+			reported := lastReportedView == lkg.ViewDigest &&
 				lastFacts == windowsRuntimeFactsDigest(activation, componentReadbacks, readback())
 			if err := writeStatus(activation, reported, selectorReadAt); err != nil {
 				return err
@@ -1171,24 +1039,14 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 				if website.Port != 0 || windowsHasLocalNetwork(lkg.View) {
 					return errWindowsRuntimeInputsChanged
 				}
+			}
+			if changed || nextGeneration != nextState.NetworkGeneration {
 				nextState.NetworkGeneration = nextGeneration
 				nextState.Observations, nextState.ResourceObservations = nil, nil
 				nextState.SelectionMemory = nil
-			} else if changed {
-				execution, err := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(nextState.Preference, lkg.View))
-				if err != nil {
-					return err
-				}
-				probes, err := control.FirstHopProbes(execution)
-				if err != nil {
-					return err
-				}
-				nextState.ResourceObservations = clientadapter.RetainResourceObservations(probes, nextState.ResourceObservations, nextGeneration)
 			}
-			// Apply accepted authorization and UI choices before private sample
-			// retrieval. Neither retrieval nor a full probe round is an apply gate.
 			if selectionChanged || !resourcesReady {
-				next, nextErr := activateWindowsServices(workContext, selector, lkg.View, routes, nextState, false)
+				next, nextErr := activateWindowsServices(workContext, selector, lkg.View, routes, nextState)
 				if workContext.Err() != nil {
 					return workContext.Err()
 				}
@@ -1199,45 +1057,17 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 					return fmt.Errorf("Windows selector application failed: %w", nextErr)
 				} else {
 					activation = next
+					resourcesReady = ready && resourceErr == nil
 				}
 				selectorReadAt = time.Now()
 				if err := writeStatus(activation, false, selectorReadAt); err != nil {
 					return err
 				}
 			}
-			measurements = refreshWindowsLinkObservations(workContext, store, lkg, &activation.State, measurements)
-			if workContext.Err() != nil {
-				return workContext.Err()
-			}
-			next, nextErr := activateWindowsServices(workContext, selector, lkg.View, routes, activation.State, true)
-			if workContext.Err() != nil {
-				return workContext.Err()
-			}
-			if errors.Is(nextErr, clientadapter.ErrSelectionSuperseded) {
-				return nil
-			}
-			if errors.Is(nextErr, clientadapter.ErrResourcesNotReady) {
-				resourcesReady = false
-			} else if !windowsActivationApplied(next, routes, clientmodel.SelectorScopes(lkg.View)...) {
-				return fmt.Errorf("Windows sampled selector application failed: %w", nextErr)
-			}
-			activation = next
-			selectorReadAt = time.Now()
-			if err := measureFirstHops(workContext, &activation, nil); err != nil {
-				return err
-			}
-			ready, resourceErr = selector.ReconcileRuntimeResources(workContext, string(config))
-			if workContext.Err() != nil {
-				return workContext.Err()
-			}
-			resourcesReady = ready && resourceErr == nil && windowsActivationApplied(activation, routes, clientmodel.SelectorScopes(lkg.View)...)
 			if err := queueReport(); err != nil {
 				return err
 			}
-			if nextErr != nil {
-				log.Printf("Windows candidate refresh completed with unavailable outcome: %v", nextErr)
-			}
-			return writeStatus(activation, time.Since(lastReportAt) < 60*time.Second && lastReportedView == lkg.ViewDigest && lastFacts == windowsRuntimeFactsDigest(activation, componentReadbacks, readback()), selectorReadAt)
+			return writeStatus(activation, lastReportedView == lkg.ViewDigest && lastFacts == windowsRuntimeFactsDigest(activation, componentReadbacks, readback()), selectorReadAt)
 		}()
 		workCancel()
 		workMu.Lock()

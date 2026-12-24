@@ -91,14 +91,24 @@ func ChooseWithStability(routes []RouteCandidate, observations []Observation, re
 // from HTTPS samples. Neither input can change the other action's evidence.
 func ChooseWithNativeStability(routes []RouteCandidate, observations, native []Observation, resources []control.Observation, shared []control.DeviceLinkObservation,
 	preference Preference, current Selection, memory SelectionMemory, generation string, now time.Time, clockMS int64, rule PerformanceRule, targets ...string) (Selection, SelectionMemory, error) {
-	if rule.Validate() != nil || clockMS < 0 {
-		return Selection{}, memory, errors.New("invalid performance clock or rule")
-	}
-	evaluation, err := evaluateNativeRouting(routes, observations, native, resources, shared, preference, current.CandidateID, generation, now, targets, rule)
+	m, err := IndexRoutingMeasurements(resources, shared, generation)
 	if err != nil {
 		return Selection{}, memory, err
 	}
-	desired, next, err := chooseStable(evaluation, preference, current, memory, generation, now, clockMS, rule, targets)
+	return m.ChooseWithNativeStability(routes, observations, native, preference, current, memory, now, clockMS, rule, targets...)
+}
+
+// ChooseWithNativeStability applies this scope's own evidence, clocks and
+// confirmation memory against the common transport input.
+func (m RoutingMeasurements) ChooseWithNativeStability(routes []RouteCandidate, observations, native []Observation, preference Preference, current Selection, memory SelectionMemory, now time.Time, clockMS int64, rule PerformanceRule, targets ...string) (Selection, SelectionMemory, error) {
+	if rule.Validate() != nil || clockMS < 0 {
+		return Selection{}, memory, errors.New("invalid performance clock or rule")
+	}
+	evaluation, err := m.evaluate(routes, observations, native, preference, current.CandidateID, now, targets, rule)
+	if err != nil {
+		return Selection{}, memory, err
+	}
+	desired, next, err := chooseStable(evaluation, preference, current, memory, m.generation, now, clockMS, rule, targets)
 	if err == nil && ValidSelectorScope(desired.Scope) {
 		desired, err = BindSelectionChoices(desired, routes)
 	}

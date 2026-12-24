@@ -456,3 +456,107 @@ func TestDeviceRequestTimeoutReachesThirdCandidate(t *testing.T) {
 		t.Fatalf("business blackholes starved third candidate: %d %v", value, err)
 	}
 }
+
+func TestMobilePeriodicDeliveryUsesOneHealthyEndpoint(t *testing.T) {
+	var queries, reports, dials atomic.Int32
+	var samples control.DeviceLinkObservations
+	serve := func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/device/link-observations":
+			queries.Add(1)
+			writeDeviceResponse(t, w, samples)
+		case "/device/report":
+			reports.Add(1)
+			_, _ = io.Copy(io.Discard, r.Body)
+			writeDeviceResponse(t, w, control.DeviceReportResponse{Schema: 3, ReportSequence: 1, Status: "accepted"})
+		default:
+			t.Errorf("unexpected request %q", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}
+	fixture := newDeviceRequestFixture(t, serve, serve)
+	samples = measurementFetchScope(t, fixture)
+	f := NewConfigurationFollow()
+	defer f.Close()
+	ctx := control.WithEndpointDialer(WithConfigurationFollow(t.Context(), f), func(ctx context.Context, n, a string) (net.Conn, error) {
+		dials.Add(1)
+		return fixture.dial(ctx, n, a)
+	})
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if _, err := FetchLinkObservations(ctx, fixture.store, nil); err != nil {
+		t.Fatal(err)
+	}
+	report := control.DeviceReport{NetworkGeneration: "demo-network", ReportedAt: time.Now().UnixMilli(), Selections: []control.ReportSelection{}, Observations: []control.Observation{}, Runtime: control.RuntimeReadback{State: "stopped"}, Components: []control.ComponentReadback{}}
+	if err := Report(ctx, fixture.store, report); err != nil {
+		t.Fatal(err)
+	}
+	if queries.Load() != 1 || reports.Load() != 1 || dials.Load() != 2 {
+		t.Fatalf("unnecessary background work links=%d reports=%d dials=%d", queries.Load(), reports.Load(), dials.Load())
+	}
+}
+
+func TestMobilePeriodicFallback(t *testing.T) {
+	for _, scenario := range []string{"reject", "slow", "cancel"} {
+		t.Run(scenario, func(t *testing.T) {
+			var started atomic.Int32
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			r := func(attempt context.Context, i int, ep control.EndpointGeneration) (int, error) {
+				started.Add(1)
+				if i == 1 {
+					return 1, nil
+				}
+				switch scenario {
+				case "reject":
+					return 0, errors.New("bad first result")
+				case "cancel":
+					cancel()
+				}
+				<-attempt.Done()
+				return 0, attempt.Err()
+			}
+			delay := time.Hour
+			if scenario == "slow" {
+				delay = 20 * time.Millisecond
+			}
+			ctx, end := context.WithTimeout(ctx, time.Second)
+			defer end()
+			before := time.Now()
+			v, err := raceDeviceEndpoints(ctx, []control.EndpointGeneration{{ID: "demo-a"}, {ID: "demo-b"}}, 2, deviceRequestTimeout, delay, r)
+			if scenario == "cancel" {
+				if !errors.Is(err, context.Canceled) || started.Load() != 1 {
+					t.Fatal("cancellation dispatched a backup", err)
+				}
+			} else if err != nil || v != 1 || started.Load() != 2 || scenario == "slow" && time.Since(before) < delay {
+				t.Fatal("invalid backup dispatch", v, err, started.Load())
+			}
+		})
+	}
+}
+
+func TestMobileShortDeadlineStartsBothCandidates(t *testing.T) {
+	// The first attempt blocks until its peer starts. Both must get a chance
+	// even with less than the usual hedge delay left on the original call.
+	var dials atomic.Int32
+	both := make(chan struct{})
+	fixture := newDeviceRequestFixture(t, nil, nil)
+	f := NewConfigurationFollow()
+	defer f.Close()
+	ctx, cancel := context.WithTimeout(WithConfigurationFollow(t.Context(), f), 200*time.Millisecond)
+	defer cancel()
+	ctx = control.WithEndpointDialer(ctx, func(call context.Context, n, a string) (net.Conn, error) {
+		if dials.Add(1) == 2 {
+			close(both)
+		}
+		select {
+		case <-call.Done():
+			return nil, call.Err()
+		case <-both:
+			return nil, errors.New("demo unavailable")
+		}
+	})
+	if _, err := FetchLinkObservations(ctx, fixture.store, nil); err == nil || dials.Load() != 2 {
+		t.Fatal("short deadline lost a candidate", err, dials.Load())
+	}
+}

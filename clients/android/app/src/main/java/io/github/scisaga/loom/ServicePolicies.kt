@@ -50,49 +50,40 @@ internal fun ServicePolicyCard(status: RouteStatus, onRebuild: (String) -> Unit,
             status.services.forEachIndexed { index, service ->
                 if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(service.name, fontWeight = FontWeight.Bold)
-                    if (service.policyID.isEmpty()) {
+                    val hasPolicy = service.policyID.isNotEmpty()
+                    val actionsEnabled = status.available && !status.busy
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(service.name, modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                        if (hasPolicy && (service.scopedInternet || service.nodeService)) {
+                            ServicePolicyAction(
+                                label = if (service.enabled) "停用" else "启用",
+                                icon = if (service.enabled) R.drawable.ic_service_stop else R.drawable.ic_service_start,
+                                enabled = actionsEnabled,
+                                modifier = Modifier.testTag("service-enabled-${service.serviceID}"),
+                                onClick = { onSelect(service.serviceID, if (service.enabled) "" else service.policyID) },
+                            )
+                        }
+                        if (hasPolicy && status.running && service.enabled) {
+                            ServicePolicyAction(
+                                label = "重建",
+                                icon = R.drawable.ic_service_rebuild,
+                                enabled = actionsEnabled,
+                                modifier = Modifier.testTag("service-rebuild-${service.serviceID}"),
+                                onClick = { onRebuild(service.serviceID) },
+                            )
+                        }
+                    }
+                    if (!hasPolicy) {
                         Text("请选择策略后使用此服务", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                     }
                     if (service.options.isNotEmpty()) {
                         ServicePolicyGroup(service, enabled = status.available) { policyID ->
                             onSelect(service.serviceID, policyID)
                         }
-                    }
-                    val canToggle = (service.scopedInternet || service.nodeService) && service.policyID.isNotEmpty()
-                    val canRebuild = status.running && service.enabled && service.policyID.isNotEmpty()
-                    val actionsEnabled = status.available && !status.busy
-                    if (canToggle || canRebuild) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(24.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (canToggle) {
-                                ServicePolicyAction(
-                                    label = if (service.enabled) "停用此服务" else "启用此服务",
-                                    icon = if (service.enabled) R.drawable.ic_service_stop else R.drawable.ic_service_start,
-                                    enabled = actionsEnabled,
-                                    modifier = Modifier.weight(1f, fill = false).testTag("service-enabled-${service.serviceID}"),
-                                    onClick = { onSelect(service.serviceID, if (service.enabled) "" else service.policyID) },
-                                )
-                            }
-                            if (canRebuild) {
-                                ServicePolicyAction(
-                                    label = "重建该服务连接",
-                                    icon = R.drawable.ic_service_rebuild,
-                                    enabled = actionsEnabled,
-                                    modifier = Modifier.weight(1f, fill = false).testTag("service-rebuild-${service.serviceID}"),
-                                    onClick = { onRebuild(service.serviceID) },
-                                )
-                            }
-                        }
-                    }
-                    if (canRebuild) {
-                        Text(
-                            "新连接使用当前优选路径，已有连接保持原路径。\n重建会关闭该服务的现有连接。",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp,
-                        )
                     }
                 }
             }
@@ -153,6 +144,6 @@ private fun ServicePolicyAction(
     ) {
         Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(8.dp))
-        Text(label)
+        Text(label, maxLines = 1)
     }
 }

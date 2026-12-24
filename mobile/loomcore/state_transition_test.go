@@ -78,3 +78,31 @@ func TestAndroidReportReservationChangesOnlyOwnedSequenceAndRejectsOverflow(t *t
 		}
 	}
 }
+
+func TestAndroidReportSequenceMatchesFullEncodingAcrossCarries(t *testing.T) {
+	state, _ := androidFixture(t, 10, false)
+	var cache androidStateReadCache
+	for _, seq := range []control.U64{0, 9, 99, 9999999999999999999, math.MaxUint64 - 1} {
+		state.ReportSequence = seq
+		raw, err := deviceclient.EncodeIdentityState(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.ReportSequence++
+		want, err := deviceclient.EncodeIdentityState(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			got, err := cache.reserveReportSequence(raw)
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("sequence %d differs from full encoding: %v", seq, err)
+			}
+			clear(got)
+		}
+		fresh, err := decodeAndroidIdentity(want)
+		if err != nil || !reflect.DeepEqual(fresh, state) {
+			t.Fatal("restart lost the reserved state", err)
+		}
+	}
+}

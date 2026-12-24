@@ -2,29 +2,37 @@ package loomcore
 
 import (
 	"encoding/json"
-	"errors"
+	"math"
 	"time"
 
 	"loom/internal/control"
 )
 
-// HiddenAndroidInternetPolicies projects an already received complete batch.
-// It performs no candidate projection, request, preference or authority write.
-func HiddenAndroidInternetPolicies(stateBody, linksBody []byte, nowMS int64) ([]byte, error) {
-	state, err := decodeState(stateBody)
+type androidPolicyVisibility struct {
+	body        []byte
+	from, until int64
+}
+
+func (visibility androidPolicyVisibility) covers(at int64) bool {
+	return at >= visibility.from && at < visibility.until
+}
+
+// Policy visibility depends on the observation times even if a delivery only
+// advances its cursor. Reuse is bounded by the next possible change in evidence.
+func projectAndroidPolicyVisibility(view control.DeviceView, shared []control.DeviceLinkObservation, now time.Time) (androidPolicyVisibility, error) {
+	hidden, err := control.HiddenInternetPolicies(view, "", shared, nil, "", now)
 	if err != nil {
-		return nil, err
+		return androidPolicyVisibility{}, err
 	}
-	if state.LKG == nil || nowMS <= 0 {
-		return nil, errors.New("current Android authorization and time are required")
+	from, until := now.UnixMilli(), int64(math.MaxInt64)
+	for _, sample := range shared {
+		if at := sample.Observation.ObservedAt; sample.Observation.Level == "egress" && at > from {
+			until = min(until, at)
+		}
 	}
-	var shared []control.DeviceLinkObservation
-	if err := decodeStrictJSON(linksBody, androidMeasurementSnapshotLimit, &shared); err != nil {
-		return nil, err
+	for _, at := range hidden {
+		until = min(until, at)
 	}
-	hidden, err := control.HiddenInternetPolicies(state.LKG.View, "", shared, nil, "", time.UnixMilli(nowMS))
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(hidden)
+	body, err := json.Marshal(hidden)
+	return androidPolicyVisibility{body: body, from: from, until: until}, err
 }

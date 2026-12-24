@@ -19,10 +19,92 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class SelectorLoopbackHttpTest {
+    @Test
+    fun selectorOperationReusesOneSocketForFreshReadbacksAndClosesItOnRelease() = runBlocking {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 3_000
+            val stopped = CountDownLatch(1)
+            val requests = mutableListOf<Pair<String, String>>()
+            val worker = FutureTask {
+                server.accept().use { socket ->
+                    socket.soTimeout = 3_000
+                    val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII))
+                    requests += readAuthenticatedRequest(reader)
+                    val initial = rejectedSnapshot("demo-first")
+                    socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: ${initial.size}\r\n\r\n".toByteArray())
+                    socket.getOutputStream().write(initial)
+                    socket.getOutputStream().flush()
+
+                    requests += readAuthenticatedRequest(reader)
+                    val next = rejectedSnapshot("demo-next")
+                    socket.getOutputStream().write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".toByteArray())
+                    socket.getOutputStream().write("${next.size.toString(16)}\r\n".toByteArray())
+                    socket.getOutputStream().write(next)
+                    socket.getOutputStream().write("\r\n0\r\n\r\n".toByteArray())
+                    socket.getOutputStream().flush()
+                    if (reader.readLine() == null) stopped.countDown()
+                }
+            }.also { task -> thread(isDaemon = true) { task.run() } }
+            val client = reusableSelectorClient(server.localPort)
+            val scope = AppliedSelector("access", "reject", emptyList(), "")
+            try {
+                assertEquals(mapOf("access" to "reject"), client.readCurrent(listOf(scope)))
+                assertEquals("demo-first", client.readbackRevisions["access"])
+                assertEquals(mapOf("access" to "reject"), client.readCurrent(listOf(scope)))
+                assertEquals("demo-next", client.readbackRevisions["access"])
+                assertEquals(1L, stopped.count)
+            } finally {
+                client.cancel()
+                worker.get(3, TimeUnit.SECONDS)
+            }
+            assertEquals(listOf("GET /proxies/access HTTP/1.1" to "Authorization: Bearer demo-secret",
+                "GET /proxies/access HTTP/1.1" to "Authorization: Bearer demo-secret"), requests)
+            assertEquals(0L, stopped.count)
+        }
+    }
+
+    @Test
+    fun twoReadbacksReconnectAfterTheServerRequestsClosure() = runBlocking {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 3_000
+            val opened = AtomicInteger()
+            val worker = FutureTask {
+                repeat(2) { index ->
+                    server.accept().use { socket ->
+                        opened.incrementAndGet()
+                        socket.soTimeout = 3_000
+                        val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII))
+                        readAuthenticatedRequest(reader)
+                        val body = rejectedSnapshot("demo-${index + 1}")
+                        socket.getOutputStream().write(
+                            "HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray(),
+                        )
+                        socket.getOutputStream().write(body)
+                        socket.getOutputStream().flush()
+                        assertEquals(null, reader.readLine())
+                    }
+                }
+            }.also { task -> thread(isDaemon = true) { task.run() } }
+            val client = reusableSelectorClient(server.localPort)
+            val scope = AppliedSelector("access", "reject", emptyList(), "")
+            try {
+                repeat(2) { index ->
+                    assertEquals(mapOf("access" to "reject"), client.readCurrent(listOf(scope)))
+                    assertEquals("demo-${index + 1}", client.readbackRevisions["access"])
+                }
+            } finally {
+                client.cancel()
+                worker.get(3, TimeUnit.SECONDS)
+            }
+            assertEquals(2, opened.get())
+        }
+    }
+
     @Test
     fun cancellationClosesARealBlockedSelectorSocket() = runBlocking {
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
@@ -131,6 +213,13 @@ class SelectorLoopbackHttpTest {
     }
 
     @Test
+    fun rejectsConflictingResponseFraming() {
+        assertThrows(IllegalStateException::class.java) {
+            exchange("Transfer-Encoding: chunked\r\nContent-Length: 5\r\n", "0\r\n\r\n".toByteArray())
+        }
+    }
+
+    @Test
     fun rejectsUnframedResponseBeyondTheReadbackLimit() {
         assertThrows(IllegalStateException::class.java) {
             exchange("", ByteArray(SELECTOR_READBACK_LIMIT + 1) { 'x'.code.toByte() })
@@ -179,6 +268,29 @@ class SelectorLoopbackHttpTest {
             loopbackHttpRequest("192.0.2.1", 61800, "secret", "GET", "/", null, 1024)
         }
         assertTrue(error.message.orEmpty().contains("回环"))
+    }
+
+    private fun reusableSelectorClient(port: Int): SelectorClient {
+        var previous: LoopbackHttpConnection? = null
+        val config = SelectorConfig("""{"experimental":{"clash_api":{"external_controller":"127.0.0.1:61800","secret":"demo-secret"}}}""")
+        return SelectorClient(config, reuseConnection = true) { secret, method, path, body, maximum, socket ->
+            val connection = previous?.takeIf { it.socket === socket }
+                ?: LoopbackHttpConnection("127.0.0.1", port, socket).also { previous = it }
+            connection.exchange(secret, method, path, body, maximum, keepAlive = true)
+        }
+    }
+
+    private fun rejectedSnapshot(revision: String): ByteArray =
+        """{"now":"reject","revision":"$revision","policy_id":"","targets":{},"choices":{}}""".encodeToByteArray()
+
+    private fun readAuthenticatedRequest(input: BufferedReader): Pair<String, String> {
+        val line = checkNotNull(input.readLine())
+        var authorization = ""
+        while (true) {
+            val header = checkNotNull(input.readLine())
+            if (header.isEmpty()) return line to authorization
+            if (header.startsWith("Authorization: ")) authorization = header
+        }
     }
 
     private fun exchange(headers: String, body: ByteArray): LoopbackHttpResponse {

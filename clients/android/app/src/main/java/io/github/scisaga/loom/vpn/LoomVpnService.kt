@@ -3,7 +3,10 @@ package io.github.scisaga.loom.vpn
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -14,17 +17,18 @@ import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
-import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.system.OsConstants
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
 import io.github.scisaga.libbox.BoxService
 import io.github.scisaga.libbox.InterfaceUpdateListener
 import io.github.scisaga.libbox.Libbox
+import io.github.scisaga.libbox.LoomTCPObservationListener
 import io.github.scisaga.libbox.NetworkInterface as BoxNetworkInterface
 import io.github.scisaga.libbox.NetworkInterfaceIterator
 import io.github.scisaga.libbox.Notification
@@ -42,7 +46,6 @@ import io.github.scisaga.loom.profiles.ProfileCatalog
 import io.github.scisaga.loom.route.ConfirmedRouteReport
 import io.github.scisaga.loom.route.RouteManager
 import io.github.scisaga.loom.route.SelectionSuperseded
-import io.github.scisaga.loom.route.SelectorClient
 import io.github.scisaga.loomcore.Loomcore
 import io.github.scisaga.loomcore.AndroidDeviceRequest
 import kotlinx.coroutines.CoroutineScope
@@ -54,10 +57,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -68,6 +74,7 @@ import java.net.NetworkInterface
 import java.time.Instant
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
 internal data class RankedUnderlying<T>(
@@ -94,6 +101,14 @@ internal fun underlyingNetworkRank(
 }
 
 internal fun networkGenerationIdentity(bootCount: Int, networkHandle: Long): String = "$bootCount:$networkHandle"
+
+internal fun nativeObservationDelayMillis(
+    retryNeeded: Boolean, deadlineWall: Long, nowWall: Long, allowedIn: Long,
+): Long? {
+    if (retryNeeded) return allowedIn.coerceAtLeast(1)
+    if (deadlineWall == Long.MAX_VALUE) return null
+    return maxOf(1, allowedIn, deadlineWall - nowWall)
+}
 
 internal class UnderlyingPublicationTracker<T> {
     private var published: T? = null
@@ -123,18 +138,32 @@ class LoomVpnService : VpnService(), PlatformInterface {
     private val underlyingPublicationLock = Any()
     private val underlyingPublication = UnderlyingPublicationTracker<Network>()
     private val connectivity by lazy { getSystemService<ConnectivityManager>()!! }
-    private var boxService: BoxService? = null
+    @Volatile private var boxService: BoxService? = null
     @Volatile private var tunnel: ParcelFileDescriptor? = null
     private var reportJob: Job? = null
-    @Volatile private var measurementWakeups: Channel<Unit>? = null
+    @Volatile private var runtimeReportWakeups: Channel<Unit>? = null
+    @Volatile private var nativeObservationWakeups: Channel<Unit>? = null
     @Volatile private var sessionID = 0L
     @Volatile private var desiredProfileId = ""
     @Volatile private var runtimeProfileId = ""
     @Volatile private var selectedUnderlyingNetwork: Network? = null
+    private val configurationBinding = MutableStateFlow<Any?>(null)
     @Volatile private var activeManagedProfile: ManagedProfile? = null
     @Volatile private var activeSourceConfig: String? = null
     @Volatile private var runtimeResourcesReady = false
+        set(value) {
+            if (field == value) return
+            field = value
+            runtimeReportWakeups?.trySend(Unit)
+            nativeObservationWakeups?.trySend(Unit)
+        }
     @Volatile private var runtimePermissionCurrent = false
+        set(value) {
+            if (field == value) return
+            field = value
+            runtimeReportWakeups?.trySend(Unit)
+            nativeObservationWakeups?.trySend(Unit)
+        }
     private var resourceRetryJob: Job? = null
     @Volatile private var resourceRetryRequest: AndroidDeviceRequest? = null
     @Volatile private var permissionRequest: AndroidDeviceRequest? = null
@@ -258,7 +287,7 @@ class LoomVpnService : VpnService(), PlatformInterface {
         } ?: return
         // The reporter may have sampled before the initial runningProfile was
         // installed. Wake its existing loop instead of restarting its children.
-        requestFirstHopMeasurement(owner.profileID)
+        requestNativeObservation(owner.profileID)
         confirmFirstSelection(current)
     }
 
@@ -281,7 +310,7 @@ class LoomVpnService : VpnService(), PlatformInterface {
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
-            Log.w(TAG, "首条选择尚未确认；继续测量并等待实际回读")
+            Log.w(TAG, "首条选择尚未确认；等待实际回读")
         }
     }
 
@@ -490,7 +519,7 @@ class LoomVpnService : VpnService(), PlatformInterface {
         val websiteNetwork = if (profile.hasWebsite) checkNotNull(preparationNetwork()) {
             "网站入口准备需要可用的底层网络"
         } else null
-        if (websiteNetwork != null) selectedUnderlyingNetwork = websiteNetwork
+        if (websiteNetwork != null) bindUnderlyingNetwork(websiteNetwork)
         routing.beginNetworkGeneration(
             profileID,
             (websiteNetwork ?: active?.takeIf { activeCapabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true })
@@ -552,6 +581,7 @@ class LoomVpnService : VpnService(), PlatformInterface {
             ),
         )
         updateNotification("已连接 · $detail")
+        runtimeReportWakeups?.trySend(Unit)
         activeManagedProfile = profile
         runtimeResourcesReady = resourcesReady
         runtimePermissionCurrent = true
@@ -579,122 +609,143 @@ class LoomVpnService : VpnService(), PlatformInterface {
 
     private fun startReporter(profileID: String) {
         reportJob?.cancel()
-        val wakeups = Channel<Unit>(Channel.CONFLATED)
+        val nativeBox = boxService ?: return
+        val nativeWakeups = Channel<Unit>(Channel.CONFLATED)
         val reportWakeups = Channel<Unit>(Channel.CONFLATED)
-        val measurementCheckMillis = Loomcore.androidMeasurementCheckIntervalMillis().also { check(it > 0) }
-        val traffic = FirstHopTrafficPriority(measurementCheckMillis * 2)
-        val power = getSystemService<PowerManager>()
-        measurementWakeups = wakeups
+        runtimeReportWakeups = reportWakeups
+        nativeObservationWakeups = nativeWakeups
         val reporterSession = sessionID
-        fun activeSession(): Boolean = reporterSession == sessionID && boxService != null && runtimeProfileId == profileID &&
+        fun activeSession(): Boolean = reporterSession == sessionID && boxService === nativeBox && runtimeProfileId == profileID &&
             VpnRuntime.status.value.phase in setOf(ConnectionPhase.STARTING, ConnectionPhase.CONNECTED)
         reportJob = scope.launch {
             val reporter = HealthReporter(this@LoomVpnService, profileID)
             val routing = RouteManager.get(this@LoomVpnService)
             val routeStatus = routing.runtimeStatus(profileID)
             launch {
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(context: Context, intent: Intent) {
+                        nativeWakeups.trySend(Unit)
+                    }
+                }
+                val filter = IntentFilter(Intent.ACTION_SCREEN_ON).apply {
+                    addAction(Intent.ACTION_TIME_CHANGED)
+                }
+                ContextCompat.registerReceiver(this@LoomVpnService, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+                try {
+                    awaitCancellation()
+                } finally {
+                    unregisterReceiver(receiver)
+                }
+            }
+            launch {
                 var lastConfirmation: Triple<ConfirmedRouteReport, String, Boolean>? = null
+                var lastSelectionReady: Boolean? = null
                 routeStatus.collect {
                     if (!activeSession()) return@collect
+                    val selectionReady = !it.busy && !it.blocked && it.confirmedReport?.complete == true
+                    if (selectionReady != lastSelectionReady) {
+                        lastSelectionReady = selectionReady
+                        nativeWakeups.trySend(Unit)
+                    }
                     if (!it.busy) it.confirmedReport?.let { report ->
                         val confirmation = Triple(report, it.networkGeneration, runtimeResourcesReady && runtimePermissionCurrent)
                         if (confirmation != lastConfirmation) {
                             lastConfirmation = confirmation
                             reportWakeups.trySend(Unit)
+                            nativeWakeups.trySend(Unit)
                         }
                     }
                     if (VpnRuntime.status.value.phase != ConnectionPhase.STARTING) return@collect
                     runtimeOwner(profileID)?.let { owner -> confirmFirstSelection(owner) }
                 }
             }
-            // Reports and authenticated refreshes do not await measurement.
+            // A confirmed change wakes the reporter. No periodic access heartbeat.
             // All children belong to this VPN session and cancel with it.
             launch {
-                runtimeReportLoop(reportWakeups, REPORT_INTERVAL_MS, measurementCheckMillis,
-                    elapsedMillis = SystemClock::elapsedRealtime, current = { activeSession() }) {
+                // Connection startup produces several intermediate snapshots.
+                // connected() signals after the first usable selection. Startup
+                // failures and stop are reported by their own lifecycle owner.
+                while (activeSession() && VpnRuntime.status.value.phase == ConnectionPhase.STARTING) {
+                    reportWakeups.receive()
+                }
+                runtimeReportLoop(reportWakeups, REPORT_RETRY_MS, current = { activeSession() }) {
                     val reportedProfile = activeManagedProfile?.recordID
                     val reportedReady = runtimeResourcesReady
                     val report = runCatching { reporter.send() }
+                    currentCoroutineContext().ensureActive()
                     if (isActive && activeSession() && activeManagedProfile?.recordID == reportedProfile && runtimeResourcesReady == reportedReady) {
                         VpnRuntime.transform { it.copy(trustedReport = if (report.isSuccess) "签名上报成功" else "失败；将重试") }
                     }
+                    report.isSuccess
+                }
+            }
+            val nativeWatch = if (activeManagedProfile?.selectorScopes?.contains("access") == true) {
+                runCatching { nativeBox.watchLoomTCPObservations() }.getOrNull()
+            } else null
+            val watchingNative = AtomicBoolean(nativeWatch != null)
+            if (nativeWatch != null) launch {
+                try {
+                    privateCall({
+                        nativeWatch.observe(LoomTCPObservationListener {
+                            if (activeManagedProfile?.selectorScopes?.contains("access") == true) {
+                                nativeWakeups.trySend(Unit)
+                            }
+                        })
+                    }, nativeWatch::close)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    Log.w(TAG, "本机 TCP 变更通知暂不可用")
+                } finally {
+                    nativeWatch.close()
+                    watchingNative.set(false)
+                    nativeWakeups.trySend(Unit)
                 }
             }
             launch {
                 // Local TCP results have a short failure lifetime. Consume
                 // them independently of reports and remote measurement work.
-                while (isActive && reporterSession == sessionID) {
-                    delay(5_000L)
-                    if (!activeSession()) break
-                    retryRuntimeResources(profileID)
-                    activeManagedProfile?.let { profile ->
-                        runCatching { routing.refreshNativeObservations(profileID, profile) }
-                            .onFailure { Log.w(TAG,"本机连接结果未应用；下轮重读",it) }
-                    }
-                }
-            }
-            launch {
-                var round = 0L
-                while (isActive && reporterSession == sessionID) {
-                    if (!activeSession()) break
-                    // Await outside the operation lock. The current VPN owns
-                    // cancellation, including the underlying private socket.
-                    val confirmed = EnrollmentManager.get(this@LoomVpnService)
-                        .refreshConfigurationInBackground(profileID, round++)
-                    if (!confirmed) delay(5_000L)
-                }
-            }
-            launch {
-                while (isActive && reporterSession == sessionID) {
-                    if (!activeSession()) break
-                    activeManagedProfile?.let { profile ->
-                        val changed = routing.refreshLinkObservations(profileID, profile)
-                        if (!isActive || reporterSession != sessionID) return@launch
-                        if (changed) runCatching { routing.refreshFromMeasurements(profileID, profile) }
-                            .onFailure { Log.w(TAG,"共享测量推荐未应用；下轮重读",it) }
-                    }
-                    delay(REPORT_INTERVAL_MS)
-                }
-            }
-            var woken = true
-            while (isActive && reporterSession == sessionID) {
-                if (!activeSession()) break
-                val roundStarted = SystemClock.elapsedRealtime()
-                var checkFrom = roundStarted
-                // A choice only wakes this VPN-owned loop; rapid choices
-                // coalesce and never start another sampler in application scope.
-                val queued = wakeups.tryReceive().isSuccess
-                activeManagedProfile?.let { profile ->
+                var pending = true
+                var nextWall = 0L
+                var nextAllowed = 0L
+                while (isActive && activeSession()) {
                     val status = routeStatus.value
+                    val elapsed = SystemClock.elapsedRealtime()
+                    val wall = System.currentTimeMillis()
                     val stable = runtimeResourcesReady && runtimePermissionCurrent && !status.busy &&
-                        status.confirmedReport?.let { it.complete && it.viewDigest == profile.viewDigest } == true
-                    val prioritize = if (power?.isInteractive != false || !stable) {
-                        traffic.reset()
+                        !status.blocked && status.confirmedReport?.complete == true
+                    val pollNative = !watchingNative.get() && activeManagedProfile?.selectorScopes?.contains("access") != false
+                    val due = pending || !stable || pollNative || nextWall <= wall
+                    if (due && elapsed >= nextAllowed) {
+                        if (!runtimeResourcesReady) retryRuntimeResources(profileID)
+                        val profile = activeManagedProfile
+                        nextWall = if (profile == null) 0L else runCatching {
+                            if (routing.refreshNativeObservations(profileID, profile)) {
+                                routing.nativeObservationDeadline(profileID, profile)
+                            } else System.currentTimeMillis() + NATIVE_RETRY_MS
+                        }.onFailure { Log.w(TAG,"本机连接结果未应用；下轮重读",it) }
+                            .getOrElse { System.currentTimeMillis() + NATIVE_RETRY_MS }
+                        pending = false
+                        nextAllowed = SystemClock.elapsedRealtime() + NATIVE_RETRY_MS
+                    }
+                    val allowedIn = nextAllowed - SystemClock.elapsedRealtime()
+                    val delay = nativeObservationDelayMillis(
+                        pending || !stable || pollNative, nextWall, System.currentTimeMillis(), allowedIn,
+                    )
+                    val signaled = if (delay == null) {
+                        nativeWakeups.receive()
                         true
-                    } else woken || queued || traffic.prioritize(profile, status.networkGeneration, roundStarted) {
-                        try {
-                            SelectorClient(profile.selectorConfig).readRoutedTraffic()
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            null
-                        }
+                    } else {
+                        withTimeoutOrNull(delay) { nativeWakeups.receive() } != null
                     }
-                    if (!activeSession() || activeManagedProfile !== profile) return@let
-                    val sampled = routing.sampleFirstHops(profileID, profile, prioritize) { reportWakeups.trySend(Unit) }
-                    if (!isActive || reporterSession != sessionID) return@launch
-                    checkFrom = sampled.completedAt ?: roundStarted
-                    if (!sampled.evaluated) {
-                        // Check expiry, an elapsed performance hold or a delta whose callback lost the selector race.
-                        runCatching {
-                            routing.refreshFromMeasurements(profileID, profile,
-                                reuseIfCurrent = !woken && !queued && runtimePermissionCurrent && runtimeResourcesReady)
-                        }
-                            .onFailure { Log.w(TAG,"本机测量推荐未应用；下轮重读",it) }
-                    }
+                    pending = pending || signaled
                 }
-                val remaining = (measurementCheckMillis - (SystemClock.elapsedRealtime() - checkFrom)).coerceAtLeast(1)
-                woken = withTimeoutOrNull(remaining) { wakeups.receive() } != null
+            }
+            launch {
+                val enrollment = EnrollmentManager.get(this@LoomVpnService)
+                runtimeConfigurationLoop(configurationBinding, ::activeSession) { round, next ->
+                    enrollment.refreshConfigurationInBackground(profileID, round, next)
+                }
             }
         }
     }
@@ -717,7 +768,7 @@ class LoomVpnService : VpnService(), PlatformInterface {
                 else Log.e(TAG, "stop tunnel cleanup remains unconfirmed", cleanup.exceptionOrNull())
             }
         } finally {
-            // The periodic reporter ended with this runtime. The application
+            // The session reporter ended with this runtime. The application
             // scope reads the actual stopped/error state after releasing this
             // lock; destroying the VPN service must not cancel that report.
             if (stoppedProfileId.isNotBlank()) EnrollmentManager.get(this).reportRuntimeOutcome(stoppedProfileId)
@@ -745,7 +796,8 @@ class LoomVpnService : VpnService(), PlatformInterface {
         resourceRetryRequest = null
         reportJob?.cancel()
         reportJob = null
-        measurementWakeups = null
+        nativeObservationWakeups = null
+        runtimeReportWakeups = null
         synchronized(this) {
             activeManagedProfile = null
             activeSourceConfig = null
@@ -753,7 +805,7 @@ class LoomVpnService : VpnService(), PlatformInterface {
         monitors.entries.toList().forEach { (listener, monitor) ->
             removeUnderlyingMonitor(listener, monitor)
         }
-        selectedUnderlyingNetwork = null
+        bindUnderlyingNetwork(null)
         synchronized(underlyingPublicationLock) { underlyingPublication.clear() }
         val boxClosed = runCatching { boxService?.close() }
         val tunnelClosed = runCatching { tunnel?.close() }
@@ -997,7 +1049,10 @@ class LoomVpnService : VpnService(), PlatformInterface {
 
         if (monitor.session != sessionID || monitors[listener] !== monitor) return@synchronized
         monitor.selected = selected?.network
-        selectedUnderlyingNetwork = selected?.network
+        val selectedAddressesChanged = selected?.network?.let {
+            priorAddresses[it] != monitor.snapshots[it]?.linkProperties?.linkAddresses?.toSet()
+        } == true
+        bindUnderlyingNetwork(selected?.network, selectedAddressesChanged)
         if (tunnel != null) publishUnderlyingNetwork(selected?.network)
         val selectionChanged = !monitor.notified || monitor.lastSelection != selected
         monitor.notified = true
@@ -1114,6 +1169,20 @@ class LoomVpnService : VpnService(), PlatformInterface {
                         Log.w(TAG, "android: failed to publish selected VPN underlying network")
                     }
                 }
+        }
+    }
+
+    private fun bindUnderlyingNetwork(network: Network?, addressesChanged: Boolean = false) {
+        synchronized(underlyingPublicationLock) {
+            if (selectedUnderlyingNetwork == network && !addressesChanged) return
+            // Only a completed socket binding can start another wait.
+            configurationBinding.value = null
+            Loomcore.resetAndroidEndpointDNS(false)
+            selectedUnderlyingNetwork = network
+            if (network != null) {
+                Loomcore.resetAndroidEndpointDNS(true)
+                configurationBinding.value = Any()
+            }
         }
     }
 
@@ -1308,9 +1377,23 @@ class LoomVpnService : VpnService(), PlatformInterface {
         private val configurationLifecycle = Mutex()
         @Volatile private var runningService: LoomVpnService? = null
 
-        internal fun requestFirstHopMeasurement(profileId: String) {
+        // A retained service can own a different profile after reauthorization.
+        // Bind the read and its publication to this exact running profile and box.
+        internal fun selectorBox(profileId: String, profile: ManagedProfile): BoxService? {
+            val service = runningService ?: return null
+            val owner = service.runtimeOwner(profileId) ?: return null
+            return owner.box.takeIf { owner.profile === profile && service.ownsRuntime(owner) }
+        }
+
+        internal fun notifyRuntimeChoice(profileId: String): Boolean {
+            val service = runningService ?: return false
+            if (service.runtimeProfileId != profileId || VpnRuntime.status.value.phase != ConnectionPhase.CONNECTED) return false
+            return service.runtimeReportWakeups?.trySend(Unit)?.isSuccess == true
+        }
+
+        internal fun requestNativeObservation(profileId: String) {
             val service = runningService ?: return
-            if (service.runtimeProfileId == profileId) service.measurementWakeups?.trySend(Unit)
+            if (service.runtimeProfileId == profileId) service.nativeObservationWakeups?.trySend(Unit)
         }
 
         internal suspend fun runtimeResourcesPending(profileId: String, profile: ManagedProfile) {
@@ -1489,7 +1572,8 @@ class LoomVpnService : VpnService(), PlatformInterface {
         private const val TAG = "LoomVpnService"
         private const val CHANNEL_ID = "loom-vpn"
         private const val NOTIFICATION_ID = 4101
-        private const val REPORT_INTERVAL_MS = 60_000L
+        private const val REPORT_RETRY_MS = 60_000L
+        private const val NATIVE_RETRY_MS = 5_000L
         const val ACTION_CONNECT = "io.github.scisaga.loom.action.CONNECT"
         const val ACTION_SYNC_SYSTEM_POLICY = "io.github.scisaga.loom.action.SYNC_SYSTEM_POLICY"
         const val ACTION_DISCONNECT = "io.github.scisaga.loom.action.DISCONNECT"

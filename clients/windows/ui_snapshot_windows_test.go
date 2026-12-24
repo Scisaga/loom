@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"testing"
+	"time"
 
 	"loom/internal/clientmodel"
 	"loom/internal/clientsecret"
@@ -43,7 +44,9 @@ func TestWindowsUIReadSnapshotDoesNotOverwriteNewProtectedPreference(t *testing.
 		t.Fatal(err)
 	}
 	app := &portableGUI{runSequence: 1, runCancel: func() {}, routeSelected: -1}
-	if err := app.refreshRoutePreferenceSnapshot(context.Background(), 1, lkg, preference, false); err != nil {
+	var projection windowsRouteProjection
+	now := time.Now()
+	if err := app.refreshRoutePreferenceSnapshot(context.Background(), 1, lkg, preference, false, &projection, now); err != nil {
 		t.Fatal(err)
 	}
 	if app.routeSelected < 0 || app.routeOptions[app.routeSelected].PolicyID != first.PolicyID {
@@ -53,14 +56,14 @@ func TestWindowsUIReadSnapshotDoesNotOverwriteNewProtectedPreference(t *testing.
 	if err != nil || !after.Preference().Equal(second) {
 		t.Fatal("read-only UI projection overwrote newer protected intent", err)
 	}
-	if err := app.refreshRoutePreferenceSnapshot(context.Background(), 1, after.LKG(), after.Preference(), false); err != nil {
+	if err := app.refreshRoutePreferenceSnapshot(context.Background(), 1, after.LKG(), after.Preference(), false, &projection, now); err != nil {
 		t.Fatal(err)
 	}
 	if app.routeSelected < 0 || app.routeOptions[app.routeSelected].PolicyID != second.PolicyID {
 		t.Fatal("next authenticated read did not replace the displayed preference")
 	}
 	previous := app.routeSelected
-	if err := app.refreshRoutePreferenceSnapshot(context.Background(), 0, lkg, preference, true); err != nil {
+	if err := app.refreshRoutePreferenceSnapshot(context.Background(), 0, lkg, preference, true, &projection, now); err != nil {
 		t.Fatal(err)
 	}
 	if app.routeSelected != previous || app.possiblePermissionRestoration {
@@ -68,7 +71,7 @@ func TestWindowsUIReadSnapshotDoesNotOverwriteNewProtectedPreference(t *testing.
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := app.refreshRoutePreferenceSnapshot(ctx, 1, lkg, preference, true); err == nil || app.routeSelected != previous {
+	if err := app.refreshRoutePreferenceSnapshot(ctx, 1, lkg, preference, true, &projection, now); err == nil || app.routeSelected != previous {
 		t.Fatal("cancelled UI read changed the current projection")
 	}
 }

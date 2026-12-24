@@ -27,7 +27,7 @@ TEST_GROUPS = (
         "./protocol/wireguard", "./protocol/hysteria2", "./protocol/group",
         "./transport/wireguard", "./experimental/clashapi", "./route")),
     ("quic", ".loom-sing-quic", ("./hysteria2",)),
-    ("quic-congestion", ".loom-quic-go", ("./internal/ackhandler",)),
+    ("quic-congestion", ".loom-quic-go", (".", "./internal/ackhandler")),
     ("wireguard", ".loom-wireguard", ("./conn", "./device")),
     ("pause", ".loom-sing", ("./service/pause",)),
     ("gvisor", ".loom-sing-tun", (

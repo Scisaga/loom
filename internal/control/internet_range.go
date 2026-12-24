@@ -193,7 +193,18 @@ func importInternetRangeSource(body []byte, source InternetRangeSource, rules ma
 }
 
 func InternetRangeDigest(manifest protocol.InternetRangeManifest) (string, error) {
-	return digestContractValue(internetRangeDigestDomain, manifest)
+	body, err := encodeInternetRangeManifest(manifest)
+	if err != nil {
+		return "", err
+	}
+	return internetRangeContentDigest(body), nil
+}
+
+func internetRangeContentDigest(canonical []byte) string {
+	hash := sha256.New()
+	_, _ = hash.Write([]byte(internetRangeDigestDomain))
+	_, _ = hash.Write(canonical)
+	return "sha256:" + hex.EncodeToString(hash.Sum(nil))
 }
 
 func (policy NetworkPolicy) ValidateForInternetRange(manifest protocol.InternetRangeManifest) error {

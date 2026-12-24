@@ -29,36 +29,62 @@ func TestAndroidPolicyVisibilityUsesExistingSharedBatchAndOriginalDeadline(t *te
 	at := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
 	sample := control.Observation{Level: "egress", Target: probes[0].Target, Action: "https_request", SpecDigest: probes[0].SpecDigest, NetworkGeneration: "demo-exit-network", Result: "unavailable", ObservedAt: at.UnixMilli(), ValidUntil: at.Add(30 * time.Second).UnixMilli(), DurationMS: new(int64(1))}
 	shared := []control.DeviceLinkObservation{{DeviceID: exitView.DeviceID, ReportSequence: 1, ReportDigest: control.ReleaseDigest([]byte("demo-report")), CurrentUntil: sample.ValidUntil, Observation: sample}}
-	batch, _ := json.Marshal(shared)
-	body, err := HiddenAndroidInternetPolicies(stateBody, batch, at.Add(time.Second).UnixMilli())
+	state, err := decodeState(stateBody)
 	if err != nil {
 		t.Fatal(err)
 	}
+	batch := control.DeviceLinkObservations{
+		DeviceID: state.LKG.View.DeviceID, NetworkID: state.LKG.View.NetworkID, ViewDigest: state.LKG.ViewDigest,
+		Schema: 3, Reset: true, Cursor: "demo-one", Removed: []string{}, Observations: shared,
+	}
+	project := func(value control.DeviceLinkObservations, previous *AndroidLinkObservationSnapshot, now time.Time) *AndroidLinkObservationSnapshot {
+		t.Helper()
+		snapshot, err := projectAndroidLinkObservationSnapshot(state.LKG.View, value, previous, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snapshot
+	}
+	first := project(batch, nil, at.Add(time.Second))
 	var hidden map[string]int64
-	if json.Unmarshal(body, &hidden) != nil || hidden["demo-policy"] != sample.ValidUntil {
+	if json.Unmarshal(first.HiddenPolicies(), &hidden) != nil || hidden["demo-policy"] != sample.ValidUntil {
 		t.Fatal("existing batch was not projected with its original expiry")
 	}
-	// The bridge accepts ordinary strict JSON, not canonical signed bytes.
-	// Whitespace keeps one fully valid sample while exercising its byte bound.
-	padded := append(bytes.Repeat([]byte(" "), 5<<20), batch...)
-	if len(padded) <= 4<<20 || len(padded) >= androidMeasurementSnapshotLimit {
-		t.Fatal("fixture does not exercise the received response range")
+	samples, err := first.ChangedObservations()
+	expected, _ := control.CanonicalEncode(shared)
+	if err != nil || !bytes.Equal(samples, expected) {
+		t.Fatal("the bridge changed an original sample", err)
 	}
-	if _, err := HiddenAndroidInternetPolicies(stateBody, padded, at.Add(time.Second).UnixMilli()); err != nil {
-		t.Fatal("legal received batch was narrowed by the visibility bridge", err)
+	batch.Cursor = "demo-two"
+	unchanged := project(batch, first, at.Add(2*time.Second))
+	noSamples, err := unchanged.ChangedObservations()
+	if err != nil || len(noSamples) != 0 || unchanged.batch.Cursor != batch.Cursor ||
+		unchanged.visibility.from != first.visibility.from {
+		t.Fatal("a cursor update didn't retain the original samples and valid projection", err)
 	}
+	expired := project(batch, unchanged, at.Add(30*time.Second))
+	if string(expired.HiddenPolicies()) != "{}" || expired.samplesChanged {
+		t.Fatal("expiry extended the old presentation or replaced the samples")
+	}
+	before := project(batch, unchanged, at.Add(-time.Millisecond))
+	if string(before.HiddenPolicies()) != "{}" || before.visibility.until != at.UnixMilli() {
+		t.Fatal("a clock rollback borrowed future evidence")
+	}
+	arrived := project(batch, before, at)
+	if !bytes.Equal(arrived.HiddenPolicies(), first.HiddenPolicies()) {
+		t.Fatal("an unchanged sample did not become current at its original time")
+	}
+	batch.Observations = []control.DeviceLinkObservation{}
+	empty := project(batch, arrived, at)
+	replacement, err := empty.ChangedObservations()
+	if err != nil || string(replacement) != "[]" || string(empty.HiddenPolicies()) != "{}" {
+		t.Fatal("an authenticated removal failed to replace the old samples", err)
+	}
+
+	// Keep coverage of the original maximum across the runtime adapter.
+	padded := append(bytes.Repeat([]byte(" "), 5<<20), samples...)
 	runtime, _, err := decodeAndroidRoutingSamples(nil, nil, nil, padded, nil, "demo-network")
 	if err != nil || len(runtime.LinkObservations) != 1 || runtime.LinkObservations[0].Validate() != nil {
-		t.Fatal("runtime and visibility rejected different shared input sizes", err)
-	}
-	for _, input := range []struct {
-		batch []byte
-		now   int64
-	}{{[]byte(`[]`), at.UnixMilli()}, {batch, sample.ValidUntil}} {
-		body, err = HiddenAndroidInternetPolicies(stateBody, input.batch, input.now)
-		hidden = nil
-		if err != nil || json.Unmarshal(body, &hidden) != nil || len(hidden) != 0 {
-			t.Fatal("unknown or expired evidence stayed hidden", err)
-		}
+		t.Fatal("runtime narrowed the shared input size", err)
 	}
 }

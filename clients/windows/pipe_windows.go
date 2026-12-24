@@ -16,6 +16,7 @@ import (
 )
 
 const installedPipeName = `\\.\pipe\LoomClient`
+const installedNotificationsPipeName = `\\.\pipe\LoomClientNotifications`
 const maxBrokerMessage = 64 << 10
 
 // §13.5：只授权安装时指定的用户收发；不给 FILE_CREATE_PIPE_INSTANCE，拒绝远程客户端。
@@ -39,7 +40,10 @@ func createBrokerPipe(name, operatorSID string) (windows.Handle, error) {
 }
 
 // §13.5：所有管道 I/O 都可取消；取消后等待内核释放 OVERLAPPED 和缓冲区。
-func pipeOperation(ctx context.Context, pipe windows.Handle, start func(*windows.Overlapped) error) (uint32, error) {
+func windowsOverlappedIO(ctx context.Context, handle windows.Handle, start func(*windows.Overlapped) error) (uint32, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	event, err := windows.CreateEvent(nil, 1, 0, nil)
 	if err != nil {
 		return 0, err
@@ -47,30 +51,33 @@ func pipeOperation(ctx context.Context, pipe windows.Handle, start func(*windows
 	defer windows.CloseHandle(event)
 	overlap := windows.Overlapped{HEvent: event}
 	err = start(&overlap)
-	if errors.Is(err, windows.ERROR_PIPE_CONNECTED) {
-		return 0, nil
-	}
 	if err != nil && !errors.Is(err, windows.ERROR_IO_PENDING) {
 		return 0, err
 	}
 	var size uint32
-	for {
-		err = windows.GetOverlappedResult(pipe, &overlap, &size, false)
-		if !errors.Is(err, windows.ERROR_IO_INCOMPLETE) {
-			return size, err
-		}
-		if ctx.Err() != nil {
-			_ = windows.CancelIoEx(pipe, &overlap)
-			_ = windows.GetOverlappedResult(pipe, &overlap, &size, true)
-			return 0, ctx.Err()
-		}
-		_, _ = windows.WaitForSingleObject(event, 50)
+	if err = windows.GetOverlappedResult(handle, &overlap, &size, false); !errors.Is(err, windows.ERROR_IO_INCOMPLETE) {
+		return size, err
 	}
+	cancelDone := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = windows.CancelIoEx(handle, &overlap)
+		close(cancelDone)
+	})
+	err = windows.GetOverlappedResult(handle, &overlap, &size, true)
+	// Both the kernel and the cancellation callback can use the OVERLAPPED.
+	// Join both before the event or the caller's buffer can be released.
+	if !stop() {
+		<-cancelDone
+	}
+	if errors.Is(err, windows.ERROR_OPERATION_ABORTED) && ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	return size, err
 }
 
 func pipeBytes(ctx context.Context, pipe windows.Handle, body []byte, write bool) error {
 	for len(body) > 0 {
-		n, err := pipeOperation(ctx, pipe, func(overlap *windows.Overlapped) error {
+		n, err := windowsOverlappedIO(ctx, pipe, func(overlap *windows.Overlapped) error {
 			if write {
 				return windows.WriteFile(pipe, body, nil, overlap)
 			}
@@ -137,6 +144,20 @@ func connectBrokerPipe(ctx context.Context, name string) (windows.Handle, error)
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
+}
+
+// Commands and invalidations both authenticate the peer against the SCM
+// service. A pipe name alone does not identify its server.
+func openInstalledBrokerPipe(ctx context.Context, name string) (windows.Handle, error) {
+	pipe, err := connectBrokerPipe(ctx, name)
+	if err != nil {
+		return 0, err
+	}
+	if err := verifyBrokerServer(pipe); err != nil {
+		windows.CloseHandle(pipe)
+		return 0, errors.New("无法验证 Loom 后台服务身份；请修复安装")
+	}
+	return pipe, nil
 }
 
 func verifyBrokerServer(pipe windows.Handle) error {

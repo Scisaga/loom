@@ -12,13 +12,15 @@
 缓存文件仅拥有者可读写。没有新增 Service、授权、选路或签名状态。
 同时禁止该 DNS 缓存恢复或保存 selector 与 Clash mode；两者只能消费本次认证运行配置及 Loom 的实际选择。
 
-当前补丁与构建脚本的制品坐标为 `1.11.4-loom.38`。FakeIP 新分配在一个数据库事务内保存双向映射和分配游标，提交成功后回复 DNS。
+当前补丁与构建脚本的制品坐标为 `1.11.4-loom.75`。FakeIP 新分配在一个数据库事务内保存双向映射和分配游标，提交成功后回复 DNS。
 受管 Linux 中继采用备用端口时，WG 只从该公网端口学习对应 peer 的新地址。
-Windows 应用继续消费独立登记的 `.27` 精确制品及其原来源；Windows 应用的成本去重未替换该 native 字节。`.29` 起的可选物理诊断与本次原生拨号计数
-不由原 Windows `.27` 消费。重建
-Windows `.27` 须使用其随包来源，不能将当前补丁只改版本字符串后冒充旧制品。
-`.17`、`.18`、`.19`、`.20`、`.21`、`.22`、`.23`、`.24` 原制品及来源保持原义；当前构建坐标不代表生产或手机已经激活。必须记录源码、
-补丁与制品摘要，不能冒充未修改的上游二进制。
+Linux 和 Windows 使用相同的共享补丁，Android 在该补丁上应用平台适配，原生制品坐标为
+`1.11.4-loom.76`。共享核心按业务实际交付和近期建连结果选择固定出口线路，合并 UDP 反馈，分片只复制一次到重组缓冲区。
+固定出口 UDP 首路校验路径、取得令牌后可在总期限内延长一次确认等待。按方向合并性能试用，连续无收益时逐级退避。
+试用与恢复的分界见[客户端运行模型](../../docs/clients/client-runtime-model.md)。
+节点服务按当前协议和端口交付。仅目标端口变化时，更新本机权限并中止已撤销的流，复用其余连接和接收通道。
+Hy2 按实际可用的数据报上限分片，接收循环直接投递到有界队列。TCP 合写已到期的确认，UDP 按待处理任务唤醒。
+构建坐标只描述目标源码，已发布的历史制品按各自原件验证，实际运行版本须另行回读。
 该坐标是数据面制品修订，控制协议与权威 schema 仍为 3。上游源码和二进制继续遵守其随附许可证；
 发布对应二进制时必须同时交付源码来源、该补丁及构建方法。
 当前脚本默认构建 Linux 的 amd64 与 arm64，也可显式指定 Windows 目标；Android 沿独立 AAR
@@ -45,7 +47,7 @@ python3 scripts/test-native-dataplane.py
 
 - 主模块 `common/loomprotocol`、`common/execution`、`common/sourcepool`、
   `protocol/wireguard`、`protocol/hysteria2`、`protocol/group`、`transport/wireguard`；
-- sing-quic 的 `hysteria2`；quic-go 的 `internal/ackhandler`；wireguard-go 的 `conn`、`device`；
+- sing-quic 的 `hysteria2`；quic-go 的根包和 `internal/ackhandler`；wireguard-go 的 `conn`、`device`；
 - sing-tun 的纯内存 `TestGVisorUDPForwarderPreservesFragmentedPayload`。
 
 随后按正式构建 tags 构建 Linux amd64，记录来源、二进制摘要及 `go version -m`。
@@ -55,6 +57,10 @@ python3 scripts/test-native-dataplane.py
 宿主网络验证仍须遵守[隔离边界](../../docs/incidents/2026-09-21-host-network-takeover.md)。
 
 ## 既有修订与验收边界
+
+`.43` 为并行的 A 和 AAAA 响应分别提供 DNS CIDR 检查上下文。两次检查各自持有响应地址及
+规则缓存，保留原地址匹配、拒绝与返回顺序。回归通过正式 DNS lookup 让两族响应同时进入检查，
+分别验证地址匹配和并发读写。Linux 构建使用本次精确审核字节。
 
 `.36` 包含与控制面共用的互联网范围值及索引。原生构建使用与控制面相同的 IDNA 和 Unicode
 数据，Unicode 17 的规范化反例在两端共用测试。范围在正式运行入口的应用见[实施状态](../../docs/progress.md#internet-service-范围重建)。

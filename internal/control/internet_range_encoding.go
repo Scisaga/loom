@@ -1,8 +1,8 @@
 package control
 
 import (
-	"bytes"
 	"errors"
+	"strings"
 
 	"loom/protocol"
 )
@@ -36,45 +36,48 @@ func encodeInternetRangeManifest(manifest protocol.InternetRangeManifest) ([]byt
 	return append(body, internetRangeJSONSuffix...), nil
 }
 
-func decodeInternetRangeManifest(body []byte, out *protocol.InternetRangeManifest, limits ContractDecodeLimits) error {
+func decodeInternetRangeManifest(body []byte, out *protocol.InternetRangeManifest, limits ContractDecodeLimits) (string, error) {
 	if out == nil || limits.MaxBytes <= 0 || len(body) > limits.MaxBytes || limits.MaxDepth < 2 || limits.MaxItems < 3 {
-		return errors.New("range manifest exceeds entry-point bounds or has no output")
+		return "", errors.New("range manifest exceeds entry-point bounds or has no output")
 	}
-	rules, prefix := bytes.CutPrefix(body, []byte(internetRangeJSONPrefix))
-	rules, suffix := bytes.CutSuffix(rules, []byte(internetRangeJSONSuffix))
+	// Own one string for the canonical body. Each rule can share its
+	// backing storage with the other rules and never aliases caller bytes.
+	canonical := string(body)
+	rules, prefix := strings.CutPrefix(canonical, internetRangeJSONPrefix)
+	rules, suffix := strings.CutSuffix(rules, internetRangeJSONSuffix)
 	if !prefix || !suffix {
-		return errors.New("range manifest has noncanonical JSON")
+		return "", errors.New("range manifest has noncanonical JSON")
 	}
 	count := 0
 	if len(rules) != 0 {
-		count = 1 + bytes.Count(rules, []byte{','})
+		count = 1 + strings.Count(rules, ",")
 		if count > limits.MaxItems-3 || limits.MaxDepth < 3 {
-			return errors.New("range manifest exceeds entry-point bounds")
+			return "", errors.New("range manifest exceeds entry-point bounds")
 		}
 	}
 	manifest := protocol.InternetRangeManifest{Schema: 3, Rules: make([]protocol.InternetRule, 0, count)}
 	for i := 0; i < count; i++ {
-		value, quoted := bytes.CutPrefix(rules, []byte{'"'})
-		key, tail, closed := bytes.Cut(value, []byte{'"'})
+		value, quoted := strings.CutPrefix(rules, `"`)
+		key, tail, closed := strings.Cut(value, `"`)
 		if !quoted || !closed {
-			return errors.New("range manifest rule must be a canonical string")
+			return "", errors.New("range manifest rule must be a canonical string")
 		}
 		manifest.Rules = append(manifest.Rules, protocol.InternetRule(key))
 		if i+1 == count {
 			if len(tail) != 0 {
-				return errors.New("range manifest has trailing rule content")
+				return "", errors.New("range manifest has trailing rule content")
 			}
 		} else {
 			var separated bool
-			rules, separated = bytes.CutPrefix(tail, []byte{','})
+			rules, separated = strings.CutPrefix(tail, ",")
 			if !separated {
-				return errors.New("range manifest needs a separator between rules")
+				return "", errors.New("range manifest needs a separator between rules")
 			}
 		}
 	}
 	if err := manifest.Validate(); err != nil {
-		return err
+		return "", err
 	}
 	*out = manifest
-	return nil
+	return canonical, nil
 }

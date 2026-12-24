@@ -458,6 +458,13 @@ func RuntimePermissionProjections(config string) ([]ReceiverChange, error) {
 	}
 	result := []ReceiverChange{}
 	seen := map[string]bool{}
+	if ports, ok := document[nodePortsKey]; ok {
+		if _, err := nodePorts(ports); err != nil {
+			return nil, err
+		}
+		result = append(result, ReceiverChange{nodePortsTag, map[string]any{nodePortsKey: ports}})
+		seen[nodePortsTag] = true
+	}
 	for _, section := range []string{"outbounds", "inbounds", "endpoints"} {
 		entries, _ := document[section].([]any)
 		for _, raw := range entries {
@@ -542,6 +549,20 @@ func RuntimePermissionChanges(before, after string) ([]ReceiverChange, bool, err
 	if err != nil {
 		return nil, false, err
 	}
+	if !sameNativeRangeServices(a.base[runtimeRangeTableKey], b.base[runtimeRangeTableKey]) {
+		// A membership change is local to the authenticated access dispatcher.
+		// Non-Internet permissions and all static facilities still have to match.
+		left, err := splitInternetDispatch(a.base)
+		if err != nil {
+			return nil, false, nil
+		}
+		right, err := splitInternetDispatch(b.base)
+		if err != nil || left.owner == "" || right.owner != "" && right.owner != left.owner {
+			return nil, false, nil
+		}
+		old = slices.DeleteFunc(old, func(p ReceiverChange) bool { return left.selectors[p.Tag] != nil })
+		next = slices.DeleteFunc(next, func(p ReceiverChange) bool { return right.selectors[p.Tag] != nil })
+	}
 	pa, err := stripPoolBase(&a)
 	if err != nil {
 		return nil, false, err
@@ -555,9 +576,11 @@ func RuntimePermissionChanges(before, after string) ([]ReceiverChange, bool, err
 			return nil, false, nil
 		}
 	}
-	if !sameNativeRangeServices(a.base["loom_internet_ranges"], b.base["loom_internet_ranges"]) {
+	if !sameNodeFacilities(a.base[nodePortsKey], b.base[nodePortsKey]) {
 		return nil, false, nil
 	}
+	delete(a.base, nodePortsKey)
+	delete(b.base, nodePortsKey)
 	delete(a.base, "loom_internet_ranges")
 	delete(b.base, "loom_internet_ranges")
 	if !reflect.DeepEqual(a.base, b.base) || len(old) != len(next) {
@@ -593,6 +616,13 @@ func WithRuntimePermissions(config string, changes []ReceiverChange) (string, er
 			return "", errors.New("duplicate permission scope")
 		}
 		pending[change.Tag] = change.Projection
+	}
+	if p, found := pending[nodePortsTag]; found {
+		if len(p) != 1 || document[nodePortsKey] == nil || !sameNodeFacilities(document[nodePortsKey], p[nodePortsKey]) {
+			return "", errors.New("node port update changed delivery facilities")
+		}
+		document[nodePortsKey] = p[nodePortsKey]
+		delete(pending, nodePortsTag)
 	}
 	for _, section := range []string{"outbounds", "inbounds", "endpoints"} {
 		entries, _ := document[section].([]any)
@@ -654,9 +684,16 @@ func (selector *HTTPSelector) ApplyRuntimeAuthorization(ctx context.Context, bef
 	if err != nil {
 		return result, err
 	}
-	next, err = withRuntimeRangeTable(next, after)
+	next, membership, err := withRuntimeRangeTable(next, after)
 	if err != nil {
 		return result, err
+	}
+	if membership {
+		// A newly admitted scope starts with reject. Native removal invalidates
+		// its old authorization before the new grants can be installed.
+		if err = selector.replaceRuntimeRanges(ctx, before, after); err != nil {
+			return result, err
+		}
 	}
 	if err = selector.ApplyRuntimePermissions(ctx, after); err != nil {
 		return result, err

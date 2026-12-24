@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -82,6 +83,8 @@ func windowsFixedPolicy(view control.DeviceView, policyID string) (control.Netwo
 	return control.NetworkPolicy{}, false
 }
 
+const windowsPathSampleLifetime = time.Minute
+
 func windowsObservedPaths(view control.DeviceView, status windowsRuntimeStatus, scope string, now time.Time) *windowsFixedPaths {
 	policy, fixed := windowsFixedPolicy(view, status.Preference.PolicyForScope(scope))
 	if !fixed {
@@ -90,7 +93,7 @@ func windowsObservedPaths(view control.DeviceView, status windowsRuntimeStatus, 
 	result := &windowsFixedPaths{Exit: policy.ExitScope.NodeIDs[0]}
 	snapshot := status.Multipath
 	if status.RuntimeState != "running" || snapshot == nil || snapshot.ObservedAt <= 0 ||
-		snapshot.ObservedAt > now.UnixMilli() || now.UnixMilli()-snapshot.ObservedAt >= 60_000 {
+		snapshot.ObservedAt > now.UnixMilli() || now.UnixMilli()-snapshot.ObservedAt >= windowsPathSampleLifetime.Milliseconds() {
 		return result
 	}
 	result.At = snapshot.ObservedAt
@@ -203,16 +206,45 @@ func windowsObservationDisplay(result string) (health, summary, selected string)
 }
 
 func readWindowsRuntimeStatus(root string) (windowsRuntimeStatus, error) {
-	var status windowsRuntimeStatus
+	var reader windowsRuntimeStatusReader
+	return reader.read(root)
+}
+
+type windowsRuntimeStatusReader struct {
+	previous bytes.Buffer
+	current  bytes.Buffer
+	status   windowsRuntimeStatus
+}
+
+func (r *windowsRuntimeStatusReader) read(root string) (windowsRuntimeStatus, error) {
 	file, err := openWindowsRuntimeStatus(root)
 	if err != nil {
-		return status, err
+		*r = windowsRuntimeStatusReader{}
+		return windowsRuntimeStatus{}, err
 	}
 	defer file.Close()
-	body, err := io.ReadAll(file)
-	if err != nil {
-		return status, err
+	r.current.Reset()
+	if _, err := r.current.ReadFrom(file); err != nil {
+		*r = windowsRuntimeStatusReader{}
+		return windowsRuntimeStatus{}, err
 	}
+	// Reopen the atomic readback on each poll. Identical verified bytes
+	// already have a display input, and that input carries its original times.
+	if r.previous.Len() != 0 && bytes.Equal(r.previous.Bytes(), r.current.Bytes()) {
+		return r.status, nil
+	}
+	status, err := decodeWindowsRuntimeStatus(r.current.Bytes())
+	if err != nil {
+		*r = windowsRuntimeStatusReader{}
+		return windowsRuntimeStatus{}, err
+	}
+	r.previous, r.current = r.current, r.previous
+	r.status = status
+	return status, nil
+}
+
+func decodeWindowsRuntimeStatus(body []byte) (windowsRuntimeStatus, error) {
+	var status windowsRuntimeStatus
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&status); err != nil {
@@ -257,82 +289,141 @@ func writeWindowsRuntimeStatusFile(path string, body []byte) error {
 	})
 }
 
-func (app *portableGUI) watchCurrentPaths(ctx context.Context, sequence uint64) {
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		status, err := readWindowsRuntimeStatus(app.root)
+type windowsPathProjection struct {
+	preference clientmodel.Preference
+	status     windowsRuntimeStatus
+	rows       []windowsPathDisplay
+	sampledAt  time.Time
+	nextChange time.Time
+}
 
+func (p *windowsPathProjection) project(view control.DeviceView, preference clientmodel.Preference, status windowsRuntimeStatus, now time.Time) []windowsPathDisplay {
+	// These two fields affect reporting and runtime observations outside the
+	// path display. A new ACK alone does not invalidate its rows.
+	status.Reported = false
+	status.ResourceObservations = nil
+	if !preference.Equal(status.Preference) {
+		status.Multipath = nil
+	}
+	if !p.sampledAt.IsZero() && !now.Before(p.sampledAt) && (p.nextChange.IsZero() || now.Before(p.nextChange)) &&
+		p.preference.Equal(preference) && reflect.DeepEqual(p.status, status) {
+		return p.rows
+	}
+	p.preference, p.status = preference, status
+	p.sampledAt = now.Round(0)
+	p.nextChange = windowsPathDisplayChangesAt(status, now)
+	p.rows = windowsPathRows(view, preference, status, now)
+	return p.rows
+}
+
+func windowsPathDisplayChangesAt(status windowsRuntimeStatus, now time.Time) time.Time {
+	var next time.Time
+	consider := func(at time.Time) {
+		if at.After(now) && (next.IsZero() || at.Before(next)) {
+			next = at
+		}
+	}
+	for _, sample := range status.Observations {
+		at, _ := time.Parse(time.RFC3339, sample.ObservedAt)
+		until, _ := time.Parse(time.RFC3339, sample.ValidUntil)
+		consider(at)
+		consider(until)
+	}
+	if status.Multipath != nil && status.Multipath.ObservedAt > 0 {
+		at := time.UnixMilli(status.Multipath.ObservedAt)
+		consider(at)
+		consider(at.Add(windowsPathSampleLifetime))
+	}
+	return next
+}
+
+func windowsPathRows(view control.DeviceView, preference clientmodel.Preference, status windowsRuntimeStatus, now time.Time) []windowsPathDisplay {
+	var rows []windowsPathDisplay
+	byID := map[string]string{}
+	execution, _ := control.ProjectDeviceCandidates(view, clientmodel.MeasurementPolicies(preference, view))
+	for _, route := range execution.Routes {
+		nodes, _, _ := control.CandidateTopologyEstimate(execution, route)
+		chain := "本机 → 目标（直连）"
+		if route.FinalExit != "direct" && len(nodes) == 0 {
+			chain = "本机（出口 " + route.FinalExit + "）→ 目标"
+		} else if len(nodes) > 0 {
+			chain = "拓扑估计：本机 → " + strings.Join(nodes, " → ") + " → 目标"
+		}
+		byID[route.ID] = chain
+	}
+	for _, selection := range status.Selections {
+		_, targets := windowsProbeTargets(view, selection.PolicyID)
+		result, stateErr := clientmodel.ObservationState(status.Observations, selection.CandidateID, selection.Scope, status.NetworkGeneration, targets, now)
+		if stateErr != nil {
+			result = "unknown"
+		}
+		health, summary, selected := windowsObservationDisplay(result)
+		details := []string{}
+		updated := ""
+		for _, target := range targets {
+			sample, found, sampleErr := clientmodel.LatestObservation(status.Observations, selection.CandidateID, selection.Scope, status.NetworkGeneration, target)
+			targetState := "unknown"
+			if found && sampleErr == nil && sample.CurrentAt(now) {
+				targetState = sample.Result
+			}
+			label, _, _ := windowsObservationDisplay(targetState)
+			details = append(details, target+" · "+label+" · "+sample.ObservedAt)
+			if sample.ObservedAt > updated {
+				updated = sample.ObservedAt
+			}
+		}
+		if len(details) > 0 {
+			summary = strings.Join(details, "\n")
+		}
+		rows = append(rows, windowsPathDisplay{Service: selection.Scope, Candidate: selection.CandidateID,
+			Chain: byID[selection.CandidateID], Health: health, MeasurementSummary: summary, SelectedQuality: selected,
+			BestQuality: "当前 selector 候选", Reason: "selector 回读为当前候选", UpdatedAt: updated,
+			BusinessDetails: windowsBusinessDetails(view, status, selection.Scope, selection.CandidateID, now), SelectorReadAt: status.SelectorReadAt,
+			Observed: windowsObservedPaths(view, status, selection.Scope, now)})
+	}
+	for _, scope := range status.BlockedScopes {
+		rows = append(rows, windowsPathDisplay{Service: scope, Chain: "暂无可用路径", Health: "不可用", MeasurementSummary: "当前偏好下没有可用候选", Reason: "该服务 selector 已拒绝；其他服务继续运行",
+			BusinessDetails: windowsBusinessDetails(view, status, scope, "", now), SelectorReadAt: status.SelectorReadAt,
+			Observed: windowsObservedPaths(view, status, scope, now)})
+	}
+	return rows
+}
+
+func (app *portableGUI) watchCurrentPaths(ctx context.Context, sequence uint64, inputsChanged chan struct{}) {
+	watchCtx, cancel := context.WithCancel(ctx)
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); watchWindowsProfileFiles(watchCtx, app.root, inputsChanged) }()
+	defer func() { cancel(); <-stopped }()
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	var routeProjection windowsRouteProjection
+	var pathProjection windowsPathProjection
+	var readback windowsRuntimeStatusReader
+	for {
+		status, err := readback.read(app.root)
 		store, loadErr := deviceclient.LoadProtected(windowsProfileStatePath(app.root), app.protector())
+		now := time.Now()
 		var lkg *control.DeviceViewEnvelope
 		var preference clientmodel.Preference
 		if loadErr == nil {
 			lkg, preference = store.LKG(), store.Preference()
-			if routeErr := app.refreshRoutePreferenceSnapshot(ctx, sequence, lkg, preference, store.PossiblePermissionRestoration()); routeErr != nil {
-				app.routeFailure(sequence, routeErr)
-			}
+			loadErr = app.refreshRoutePreferenceSnapshot(ctx, sequence, lkg, preference, store.PossiblePermissionRestoration(), &routeProjection, now)
 		} else {
-			app.routeFailure(sequence, errors.New("DPAPI profile 暂不可读"))
+			loadErr = errors.New("DPAPI profile 暂不可读")
 		}
+		if loadErr != nil {
+			routeProjection = windowsRouteProjection{}
+			app.routeSnapshotUnavailable(sequence, loadErr)
+		}
+
 		if err == nil && (loadErr != nil || lkg == nil || lkg.ViewDigest != status.ViewDigest || lkg.View.DeviceID != status.DeviceID) {
 			err = errors.New("runtime status does not match accepted View")
 		}
 		var rows []windowsPathDisplay
 		if err == nil {
-			if !preference.Equal(status.Preference) {
-				status.Multipath = nil
-			}
-			now := time.Now()
-			byID := map[string]string{}
-			if lkg != nil {
-				execution, _ := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(preference, lkg.View))
-				for _, route := range execution.Routes {
-					nodes, _, _ := control.CandidateTopologyEstimate(execution, route)
-					chain := "本机 → 目标（直连）"
-					if route.FinalExit != "direct" && len(nodes) == 0 {
-						chain = "本机（出口 " + route.FinalExit + "）→ 目标"
-					} else if len(nodes) > 0 {
-						chain = "拓扑估计：本机 → " + strings.Join(nodes, " → ") + " → 目标"
-					}
-					byID[route.ID] = chain
-				}
-			}
-			for _, selection := range status.Selections {
-				_, targets := windowsProbeTargets(lkg.View, selection.PolicyID)
-				result, stateErr := clientmodel.ObservationState(status.Observations, selection.CandidateID, selection.Scope, status.NetworkGeneration, targets, time.Now())
-				if stateErr != nil {
-					result = "unknown"
-				}
-				health, summary, selected := windowsObservationDisplay(result)
-				details := []string{}
-				updated := ""
-				for _, target := range targets {
-					sample, found, sampleErr := clientmodel.LatestObservation(status.Observations, selection.CandidateID, selection.Scope, status.NetworkGeneration, target)
-					targetState := "unknown"
-					if found && sampleErr == nil && sample.CurrentAt(time.Now()) {
-						targetState = sample.Result
-					}
-					label, _, _ := windowsObservationDisplay(targetState)
-					details = append(details, target+" · "+label+" · "+sample.ObservedAt)
-					if sample.ObservedAt > updated {
-						updated = sample.ObservedAt
-					}
-				}
-				if len(details) > 0 {
-					summary = strings.Join(details, "\n")
-				}
-				rows = append(rows, windowsPathDisplay{Service: selection.Scope, Candidate: selection.CandidateID,
-					Chain: byID[selection.CandidateID], Health: health, MeasurementSummary: summary, SelectedQuality: selected,
-					BestQuality: "当前 selector 候选", Reason: "selector 回读为当前候选", UpdatedAt: updated,
-					BusinessDetails: windowsBusinessDetails(lkg.View, status, selection.Scope, selection.CandidateID, now), SelectorReadAt: status.SelectorReadAt,
-					Observed: windowsObservedPaths(lkg.View, status, selection.Scope, now)})
-			}
-			for _, scope := range status.BlockedScopes {
-				rows = append(rows, windowsPathDisplay{Service: scope, Chain: "暂无可用路径", Health: "不可用", MeasurementSummary: "当前偏好下没有可用候选", Reason: "该服务 selector 已拒绝；其他服务继续运行",
-					BusinessDetails: windowsBusinessDetails(lkg.View, status, scope, "", now), SelectorReadAt: status.SelectorReadAt,
-					Observed: windowsObservedPaths(lkg.View, status, scope, now)})
-			}
-
+			rows = pathProjection.project(lkg.View, preference, status, now)
+		} else {
+			pathProjection = windowsPathProjection{}
 		}
 		app.mu.Lock()
 		if ctx.Err() != nil || sequence != app.runSequence || app.runCancel == nil {
@@ -356,10 +447,24 @@ func (app *portableGUI) watchCurrentPaths(ctx context.Context, sequence uint64) 
 		} else if changed {
 			app.repaint()
 		}
+		// Reconcile rare missed events and wall-clock changes. Earlier display
+		// deadlines and real file/route changes take precedence.
+		next := now.Add(30 * time.Second)
+		if !pathProjection.nextChange.IsZero() && pathProjection.nextChange.Before(next) {
+			next = pathProjection.nextChange
+		}
+		for _, expires := range routeProjection.hidden {
+			if at := time.UnixMilli(expires); at.After(now) && at.Before(next) {
+				next = at
+			}
+		}
+		timer.Reset(time.Until(next))
+
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
+		case <-inputsChanged:
 		}
 	}
 }

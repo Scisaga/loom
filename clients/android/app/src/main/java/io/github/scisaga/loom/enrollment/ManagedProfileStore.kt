@@ -70,6 +70,7 @@ internal class ManagedProfileStore internal constructor(
         object : ProfileByteStore {
             private val encrypted = EncryptedStore(context.applicationContext)
             override fun get(key: String) = encrypted.get(key)
+            override fun readForWait(key: String, observe: (() -> Boolean) -> Unit) = encrypted.read(key, observe)
             override fun put(key: String, value: ByteArray) = encrypted.put(key, value)
             override fun putAndReadBack(key: String, value: ByteArray) = encrypted.putAndReadBack(key, value)
             override fun remove(key: String) = encrypted.remove(key)
@@ -193,34 +194,52 @@ internal class ManagedProfileStore internal constructor(
         checkNotNull(project(next)) { "认证配置已保存；没有可执行的 access 配置" }
     }
 
-    fun state(): ByteArray? = synchronized(stateLock) {
+    // All handles share the same files. The short check and the ordinary
+    // read both reject pending migration material and invalidate on failure.
+    private inline fun <T> checkedState(block: () -> T): T = synchronized(stateLock) {
         // Preserve pre-change pending bytes as evidence. They cannot silently become a
         // second LKG or be discarded when they may contain a later revocation floor.
         try {
             check(protected.get(candidateKey) == null) { "存在旧待激活材料；须先验证前向迁移，原始资料已保留" }
             check(protected.get(preferenceKey) == null) { "存在旧服务偏好，须经显式认证配置前向替换" }
-            val body = protected.get(stateKey)
-            if (body == null || cachedBytes?.contentEquals(body) != true) {
-                forgetRead()
-                if (body != null) {
-                    validate(body)
-                    cachedBytes = body.copyOf()
-                }
-            }
-            body
+            block()
         } catch (error: Throwable) {
             forgetRead()
             throw error
         }
     }
 
+    fun state(): ByteArray? = readState(null)
+
+    private fun readState(observe: ((() -> Boolean) -> Unit)?): ByteArray? = checkedState {
+        val body = if (observe == null) protected.get(stateKey) else protected.readForWait(stateKey, observe)
+        if (body == null || cachedBytes?.contentEquals(body) != true) {
+            forgetRead()
+            if (body != null) {
+                validate(body)
+                cachedBytes = body.copyOf()
+            }
+        }
+        body
+    }
+
     // Callers supply the state freshly read in their current operation phase.
     // This only reuses its pure projection; it never proves current ownership.
     fun preferenceFor(body: ByteArray): ByteArray = synchronized(stateLock) {
         if (cachedBytes?.contentEquals(body) != true) return@synchronized preferenceProjection(body)
-        cachedPreference?.let { return@synchronized it.copyOf() }
-        preferenceProjection(body).also { cachedPreference = it.copyOf() }
+        preferenceOfCurrentRead(body)
     }
+
+    // state() has just read and verified the complete protected record under
+    // this same lock. Never let a caller supply the bytes for this shortcut.
+    internal fun routeStateWithPreference(expectedView: String): Pair<ByteArray, ByteArray>? = synchronized(stateLock) {
+        val (body, view) = stateWithAcceptedViewDigest() ?: return@synchronized null
+        if (view != expectedView) return@synchronized null
+        body to preferenceOfCurrentRead(body)
+    }
+
+    private fun preferenceOfCurrentRead(body: ByteArray): ByteArray =
+        cachedPreference?.copyOf() ?: preferenceProjection(body).also { cachedPreference = it.copyOf() }
 
     fun saveState(body: ByteArray) = synchronized(stateLock) {
         commitState(body, state())
@@ -229,15 +248,24 @@ internal class ManagedProfileStore internal constructor(
     private fun commitState(body: ByteArray, previous: ByteArray?) {
         validate(body)
         if (previous != null) checkAdvance(body, previous)
-        val readback = protected.putAndReadBack(stateKey, body)
-        try {
-            check(readback.contentEquals(body)) { "设备状态持久化回读不一致" }
-        } finally {
-            readback.fill(0)
-        }
+        persistState(body)
         if (cachedBytes?.contentEquals(body) != true) {
             forgetRead()
             cachedBytes = body.copyOf()
+        }
+    }
+
+    private fun persistState(body: ByteArray) {
+        try {
+            val readback = protected.putAndReadBack(stateKey, body)
+            try {
+                check(readback.contentEquals(body)) { "设备状态持久化回读不一致" }
+            } finally {
+                readback.fill(0)
+            }
+        } catch (error: Throwable) {
+            forgetRead()
+            throw error
         }
     }
 
@@ -269,9 +297,17 @@ internal class ManagedProfileStore internal constructor(
 
     fun reserveReportSequence(): ByteArray = synchronized(stateLock) {
         val current = checkNotNull(state()) { "设备身份不存在" }
-        // The fixed native operation is pure. No caller callback or I/O may
-        // re-enter the store between this actual read and the locked commit.
-        advanceReportSequence(current).also { commitState(it, current) }
+        // The fixed native operation validates and encodes the same authority
+        // with its sequence incremented. The actual durable readback binds
+        // these state-only projections to the new complete bytes.
+        val next = advanceReportSequence(current)
+        persistState(next)
+        cachedBytes?.fill(0)
+        cachedBytes = next.copyOf()
+        // The full runtime projection also consumes current range files.
+        cachedProfile = null
+        profileRead = false
+        next
     }
 
     fun updateState(transform: (ByteArray) -> ByteArray): ByteArray = synchronized(stateLock) {
@@ -280,13 +316,18 @@ internal class ManagedProfileStore internal constructor(
         transform(current).also(::saveState)
     }
 
-    // state() always reads the actual protected record. Its complete-byte
-    // comparison binds cachedDigest to this private validated value; callers
-    // supply no body and consume this snapshot under their commit lock, not
-    // across a network wait.
-    internal fun stateWithAcceptedViewDigest(): Pair<ByteArray, String>? = synchronized(stateLock) {
-        val body = state() ?: return@synchronized null
+    // Only a live wait asks to observe the protected file. A local
+    // invalidation, eviction or failed read also ends that observation.
+    internal fun stateWithAcceptedViewDigest(
+        observe: ((() -> Boolean) -> Unit)? = null,
+    ): Pair<ByteArray, String>? = synchronized(stateLock) {
+        var same: (() -> Boolean)? = null
+        val body = (if (observe == null) state() else readState { same = it }) ?: return@synchronized null
         val digest = cachedDigest ?: authenticatedView(body).also { cachedDigest = it }
+        val valid = cachedBytes
+        same?.let { checkFile ->
+            observe?.invoke { checkedState { valid != null && valid === cachedBytes && checkFile() } }
+        }
         body to digest
     }
 

@@ -29,6 +29,189 @@ type reviewedArtifact struct {
 }
 
 var reviewedArtifacts = map[string]reviewedArtifact{
+	"1.11.4-loom.88": {sources: map[string]string{
+		"source-provenance.json": "5327ceb373cdf448ab5293224dfe726e2b3c17048cce6e979c2b97e305b915d0",
+	}},
+	"1.11.4-loom.87": {
+		sources: map[string]string{
+			"LICENSE":                "650d5e3b99a446fb38e820fa87a49562e0c79eab868fff58618ac487a58e554c",
+			"build-dataplane.sh":     "fb2d71eec8898fdc11cc84828797d08a19a375d9db8aea52ef2bfb56ae4baa32",
+			"domain-cache.patch":     "26274f626d33073610a8d552246a5c9fb171c88e9b25647598e9e479ad1b2ee9",
+			"prepare-sing-box.py":    "e78a3c66bf5c9fcc2d444721e67e1946db3f609a0fb77261cc02a0310b6b48d6",
+			"source-provenance.json": "4f3bfad7f8caf4c78b053acb177e21e3b144bf98df6de8d735fa35252fad1a7b",
+		},
+		linux: map[string]string{
+			"amd64": "8da13de76c03dd8b54168037dbf3fb57ae3c6572b48cf6b41d038ea3f36655e3",
+			"arm64": "02d134e5c613affaafdfb35b35cd2274d262c5a302cdd9a64bbcbee7d191f6d8",
+		},
+		windows: map[string]string{
+			"amd64": "7d89b787ca05b92041ae0f361d6b8220877fde644f04958e131e28b66af5ea93",
+			"arm64": "788282a3be9abce5aab514548263b3559876a4fae2bd2fc800736fe5f3214d75",
+		},
+	},
+	"1.11.4-loom.84": {sources: map[string]string{
+		"source-provenance.json": "ea19188354456c668fd23ccbc47662f46c178055a2acbd8b94c6a9dfaf33cda5",
+	}},
+	"1.11.4-loom.83": {
+		sources: map[string]string{
+			"LICENSE":                "650d5e3b99a446fb38e820fa87a49562e0c79eab868fff58618ac487a58e554c",
+			"build-dataplane.sh":     "c85bd3b819265190d1e03f1c5f01bdfefc69c1659d4fb69a36080d3412b7cd1f",
+			"domain-cache.patch":     "5dfae87e1fd9f4edf81560dcae6782886a2eb4f5dbb81d5e9eeea36088b0febe",
+			"prepare-sing-box.py":    "310cfc37e3235da51f4a273f57c57aede7f0c36f3bad13773de13e3c5201c1d4",
+			"source-provenance.json": "7d6495b464607994310bdb7ae9db92d2f2fe2e1f8abe1368e97903c3d3f2697f",
+		},
+		linux: map[string]string{
+			"amd64": "ed450a1dbe710eab54cdedaa2e72cb9ec50f50bd056d519d0f21d8377f44edb4",
+			"arm64": "0cf8dfa3935a6ec2ca739155579d944e0a7cda87ac793f16cef23b021528ea02",
+		},
+		windows: map[string]string{
+			"amd64": "f8801373058b6358ebe43204d942899b5e69a49bacab696e081242017fb67f00",
+			"arm64": "3c49c4b87d98699cf84bbbc998276e9ccdbb0677665b1c7f7bbf16ca0f46c54e",
+		},
+	},
+	"1.11.4-loom.80": {sources: map[string]string{
+		"source-provenance.json": "edd865cbf0a7e1c0651018e14c2fd273a069015ef35ec6d4fe4fca7e703da624",
+	}},
+	"1.11.4-loom.79": {
+		sources: map[string]string{
+			"LICENSE":                "650d5e3b99a446fb38e820fa87a49562e0c79eab868fff58618ac487a58e554c",
+			"build-dataplane.sh":     "203b522d70db043b6b5fa4157326f5ef031c6c54d6f69992037bfc1edd6b8916",
+			"domain-cache.patch":     "a1fc504f8714131fea48407ca880520867d27e9cebe8f8a62e75b9ca22d6da9e",
+			"prepare-sing-box.py":    "9f4673c78f3ce604661e478f5444a1fe01096440f122e0eb88a338de67aced65",
+			"source-provenance.json": "a96b3df6155591a056257a3d9de68a34f995088b556ed98ef796ffbd7cece635",
+		},
+		linux: map[string]string{
+			"amd64": "a493e620557c3c1674bc3538ca238e356c55e8a9453520ed1ca416a0e57033f8",
+			"arm64": "c80217e90ef403d043d0f68a6314d53c6b62667f3eb6543b212155eac46a7cb7",
+		},
+		windows: map[string]string{
+			"amd64": "0eb45135e270d81dee29054b54f49f4941ef2ab2d9d8c5640123986401de3cbe",
+			"arm64": "cad5b08297004f12425d69bf1760653ddc6eae2796e48e0f8b761575098e9033",
+		},
+	},
+	"1.11.4-loom.76": {sources: map[string]string{
+		"source-provenance.json": "b7114729735d55be1a3d578841656fda6c2adb7ee6e69258c450d2d204424c4a",
+	}},
+	"1.11.4-loom.75": {
+		sources: map[string]string{
+			"LICENSE":                "650d5e3b99a446fb38e820fa87a49562e0c79eab868fff58618ac487a58e554c",
+			"build-dataplane.sh":     "c1b5d6de1078f19f65e9814f16c619f25b6aab8f3bab6aad644355fb87e517ee",
+			"domain-cache.patch":     "bfb150dc2a7f02cd501acfb6865e8e94e2f862319033c751207f936fefaa90b9",
+			"prepare-sing-box.py":    "7dc523df814069d2f7f48a81d136862b885016c7fc476da5a7d90e44421c769d",
+			"source-provenance.json": "96963a9519fb64d6aabe11e3caa9928f9521e52e210e4292962f8407c6792c7c",
+		},
+		linux: map[string]string{
+			"amd64": "b034d9e61f87048083183d62a3e3342860ce6a4c7b59581a00597e268e107466",
+			"arm64": "1d9784fbfffcfc1d5fd0cae07a18fc83f0ee1d32260aa39746ee4bbbeed90d49",
+		},
+		windows: map[string]string{
+			"amd64": "11d90eb676ac3f1595cd57499d7ec6fcddb450212e40ba229c8fc7707296857c",
+			"arm64": "6f1c33619f8d748f91bdbd470cad616c753164b7b3b0dd182eea859a0186fd6e",
+		},
+	},
+	"1.11.4-loom.51": {
+		sources: map[string]string{"source-provenance.json": "336016455d40c0ebf6d4e0d7d963f6c41f759e96b43560fec9f4e3464a191805"},
+	},
+	"1.11.4-loom.50": {
+		sources: map[string]string{
+			"LICENSE":                "650d5e3b99a446fb38e820fa87a49562e0c79eab868fff58618ac487a58e554c",
+			"build-dataplane.sh":     "147cbedcee8faf90d0fcadbb25ba995384b531e25f0e29140842ce0c2e2da756",
+			"domain-cache.patch":     "428385ad745d5d76a2de0c951e00d7607eb74da79cd8bd0840d53960d60f2823",
+			"prepare-sing-box.py":    "faa79583734b258f603bb2cee7432b75e413f599ddcc3e0e3e757c346381a7ef",
+			"source-provenance.json": "dce9821c26c0abbc48ee989d560980fb4026962240e869d207f0108be41f41e1",
+		},
+		linux: map[string]string{
+			"amd64": "0cd62ccffaf5e837721de07829aba15501b91fdcc7f292f4a305b02a7ae45e13",
+			"arm64": "ffba4b78cebcc0303722a6ee8cc401edb38148cf4fde681c868f651510bd6a3a",
+		},
+		windows: map[string]string{
+			"amd64": "b0f37e7415287ea49a00765dc4f7d8aac11c27b563bfe6dbffda644611b99599",
+			"arm64": "f62aa79056ae11bb1e186938bc8e65b5fdc6e549ec8d5168832594511a1d8ef5",
+		},
+	},
+	"1.11.4-loom.49": {
+		sources: map[string]string{"source-provenance.json": "d496aca75e8d9ce26c0dffa430ac1b65de3b955ba6750e8c801564cdcd30084b"},
+	},
+	"1.11.4-loom.48": {
+		sources: map[string]string{
+			"LICENSE":                "650d5e3b99a446fb38e820fa87a49562e0c79eab868fff58618ac487a58e554c",
+			"build-dataplane.sh":     "cac5debfc615cf060b8cda39617c7788930fa4c523ebc9496c9866e94d5798c1",
+			"domain-cache.patch":     "81708813ff75dcd73643579ffc5015e4ed412f721f16561cf6c048499b816c69",
+			"prepare-sing-box.py":    "78295be4f6796ad70f91c94fea4a796871fa69a84101d287821da661044c849e",
+			"source-provenance.json": "228bc82b24514f111fb02bb205ae26f8b17568b0bab97bcf1da0c17fa2f8692d",
+		},
+		linux: map[string]string{
+			"amd64": "14c27d669518d5ba102d11a06aa5888a0a4b23f38c133116c8af6bae6e7e2e92",
+			"arm64": "e61e7ed5c6576ae7d88202075f4f3f0537d2ab1330b099ee573ff5d572994ff9",
+		},
+		windows: map[string]string{
+			"amd64": "c7a00834e151c12bb1909d9a163e0d3ae2c585800331934726a49bf02ae71669",
+			"arm64": "a739ab8466247583693f597e32702fba6973b45aac63e60cdcd3402573ee4b83",
+		},
+	},
+	"1.11.4-loom.47": {
+		sources: map[string]string{"source-provenance.json": "c200306c350187d3b042bcdd8e1921b928ca28ae0410f6da12081447c3c60f23"},
+	},
+	"1.11.4-loom.46": {
+		sources: map[string]string{
+			"LICENSE":                "650d5e3b99a446fb38e820fa87a49562e0c79eab868fff58618ac487a58e554c",
+			"build-dataplane.sh":     "992139609ab5c0cac874843f596c2f8a3c7fd8ce64da56c27459d1fd515077f5",
+			"domain-cache.patch":     "7f3b64471344359cf0ca14f3b5965b6ed77589c7da51f95827a521904920054c",
+			"prepare-sing-box.py":    "51aa6f1c5928c406f882f931b76b41525bb405d05fbb4ef853328e566a4d0624",
+			"source-provenance.json": "5cb59dc259260e95ad55be6fcc1045c67ce22b069cf361f17a5ca9b7ad038245",
+		},
+		linux: map[string]string{
+			"amd64": "3a7a28320303ccf120704fac51007ce95f7f395bee10bd4fd7776ab6123e791a",
+			"arm64": "40c41423769cc59bd020d586ce6bbbcd5c2e49cb84241290aae78d58f00f086c",
+		},
+		windows: map[string]string{
+			"amd64": "6ce88a393a53deed394f616ae4b51de16894f600ce8eb0d797cb4a7775e5b61f",
+			"arm64": "3c84609d1d27bb71cfcfed684fe593835512b8b96fee71db7753e11e862a21d4",
+		},
+	},
+	"1.11.4-loom.45": {
+		sources: map[string]string{"source-provenance.json": "0faf3bdfc45bfe344eb03b79953f1124c4b580d235c62710b9e4f3cf99e5bd6e"},
+	},
+	"1.11.4-loom.44": {
+		sources: map[string]string{
+			"LICENSE":                "650d5e3b99a446fb38e820fa87a49562e0c79eab868fff58618ac487a58e554c",
+			"build-dataplane.sh":     "2e2aefb5ebf23cf3f92fd7c026143eedd67d5d6986454da0f516419a3ebe8f49",
+			"domain-cache.patch":     "719cf415057d7b61e7ac4bd43d034579c153d2a30b7e05e6216a78e706cc9ef0",
+			"prepare-sing-box.py":    "15845c7b703527108d387500989ce431f9162bd3176cef17bad65a6fb5862291",
+			"source-provenance.json": "88e06ae17efef1313a0c83b787e8cf07f7f5120d08c419e2c94c6b58836cf58f",
+		},
+		linux: map[string]string{
+			"amd64": "73305efc1b70550e752aed9003b062e853edbc0c1009dcb94f6d95315a28743f",
+			"arm64": "cdb3f0c7a5e2865d57016ead49fbbdd2f271022e9f9317e7da0fa88bf0c94d72",
+		},
+		windows: map[string]string{
+			"amd64": "d3dfe4cee998e6cea32979f3be76c055959e43ab8cc0db7cb35d7bbbf412bb3b",
+			"arm64": "8ab99905ceb881629064c5ad526637264546cbb9363e18f894988674b8d82075",
+		},
+	},
+	"1.11.4-loom.43": {
+		sources: map[string]string{
+			"LICENSE":                "650d5e3b99a446fb38e820fa87a49562e0c79eab868fff58618ac487a58e554c",
+			"build-dataplane.sh":     "645a8e99ba3125478aab988529b92dbe2f3f9906bca37a7ff95fe98b6343936b",
+			"domain-cache.patch":     "919986c8fb689cae40161c8e8e8d45ec61af27d898a60677d6f7b18f1a871d93",
+			"prepare-sing-box.py":    "75180d7eb046f9f10bd8e5d1d2ac8adf048d39d883f088f00d087388168014a4",
+			"source-provenance.json": "0dedabbd1ceb368854d78868ff9df770ceca86c7ba289b42b7c9ff3b8e269043",
+		},
+		linux: map[string]string{
+			"amd64": "c48e0490edcee25e00f21dc724734edef9cf788422143d848924c5c63e8669a4",
+			"arm64": "94e84e653829bb462a4e7ed02aa4cffcfd5d53f5f1c39cf7e079b02491125945",
+		},
+	},
+	"1.11.4-loom.42": {
+		sources: map[string]string{
+			"source-provenance.json": "0a13cb63240bb232ad14dda264f507d9602f91ddb764f777badc05e20b6c57a0",
+		},
+	},
+	"1.11.4-loom.41": {
+		sources: map[string]string{
+			"source-provenance.json": "ba078f2fae2a7fdf619cb5a7fa479814a6b8c4b3401fdb55a1f1d37c91a67934",
+		},
+	},
 	"1.11.4-loom.40": {
 		sources: map[string]string{
 			"LICENSE":                "650d5e3b99a446fb38e820fa87a49562e0c79eab868fff58618ac487a58e554c",

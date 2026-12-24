@@ -163,3 +163,54 @@ func TestAndroidPrivateRequestCancellationAndConcurrentProgress(t *testing.T) {
 		t.Fatal("configuration did not retain the current authentication floor", err)
 	}
 }
+
+func TestAndroidDeviceRequestReleasesCallRegardlessOfOutcome(t *testing.T) {
+	failure := errors.New("demo failure")
+	for _, outcome := range []error{nil, failure, context.Canceled} {
+		ctx, cancel := context.WithCancel(t.Context())
+		calls := 0
+		request := &AndroidDeviceRequest{ctx: ctx, cancel: cancel, run: func(context.Context) ([]byte, error) {
+			calls++
+			return nil, outcome
+		}}
+		if outcome == context.Canceled {
+			request.Cancel()
+			if request.run != nil {
+				t.Fatal("unstarted cancelled call kept its captured input")
+			}
+		}
+		if _, err := request.Run(); err != outcome || request.run != nil || ctx.Err() != context.Canceled {
+			t.Fatal("completed request retained a call or lost its result", err)
+		}
+		if _, err := request.Run(); !errors.Is(err, context.Canceled) {
+			t.Fatal("replayed completed request", err)
+		}
+		if (outcome == context.Canceled && calls != 0) || (outcome != context.Canceled && calls != 1) {
+			t.Fatal("wrong number of invocations", calls)
+		}
+	}
+}
+
+func TestAndroidDeviceRequestCancellationDuringCall(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	started := make(chan struct{})
+	finished := make(chan error, 1)
+	request := &AndroidDeviceRequest{ctx: ctx, cancel: cancel, run: func(ctx context.Context) ([]byte, error) {
+		close(started)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	go func() { _, err := request.Run(); finished <- err }()
+	<-started
+	if request.run != nil {
+		t.Fatal("bridge handle still holds the active call")
+	}
+	if _, err := request.Run(); err == nil || ctx.Err() != nil {
+		t.Fatal("another caller took over the active request")
+	}
+	request.Cancel()
+	if err := <-finished; !errors.Is(err, context.Canceled) {
+		t.Fatal("in-flight cancellation was lost", err)
+	}
+}

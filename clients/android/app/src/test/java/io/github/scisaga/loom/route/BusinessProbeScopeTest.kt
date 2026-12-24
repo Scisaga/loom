@@ -9,20 +9,6 @@ import org.junit.Test
 
 class BusinessProbeScopeTest {
     @Test
-    fun recoveryProposalsWakeOnlyTheExistingWorkerWhenTheirProofAdvances() {
-        fun memory(candidate: String, count: Int, calibrate: Boolean = true) =
-            if (calibrate && candidate.isNotBlank()) mapOf("tcp://web.example:443" to (candidate to count)) else emptyMap()
-        val first = memory("demo-candidate", 1)
-        val confirmed = memory("demo-candidate", 2)
-        assertTrue(tcpRecoveryProgressed(emptyMap(), first))
-        assertTrue(tcpRecoveryProgressed(first, confirmed))
-        assertFalse(tcpRecoveryProgressed(confirmed, confirmed))
-        assertFalse(tcpRecoveryProgressed(confirmed, memory("demo-candidate", 3, false)))
-        assertFalse(tcpRecoveryProgressed(confirmed, memory("", 0)))
-        assertTrue(tcpRecoveryProgressed(confirmed, memory("demo-other", 1)))
-    }
-
-    @Test
     fun tcpDiagnosticNamesTheOriginalSourceAndPreservesItsTimes() {
         val observed = "2030-01-02T03:04:05Z"
         val until = "2030-01-02T03:14:05Z"

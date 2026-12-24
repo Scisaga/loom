@@ -87,6 +87,47 @@ func brokerTestInvite(t *testing.T) control.BootstrapInvite {
 	return invite
 }
 
+func TestBrokerTrayStatusOnlyCarriesTrayState(t *testing.T) {
+	for _, operation := range []string{"status", "connect", "disconnect"} {
+		body, err := control.CanonicalEncode(brokerRequest{Operation: operation, TrayOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := decodeBrokerRequest(body)
+		if operation == "status" {
+			if err != nil || !request.TrayOnly {
+				t.Fatal("tray status rejected", err)
+			}
+		} else if err == nil {
+			t.Fatal("tray status flag changed a command", operation)
+		}
+	}
+	app := &portableGUI{
+		profileHost: true, state: guiStopped, joined: true, deviceID: "demo-stopped", detail: "demo detail",
+		brokerProfilesReady: true, selectedProfile: "demo-stopped", profileName: "Demo stopped",
+		activeProfile: "demo-active", activeProfileName: "Demo active",
+		brokerProfiles: []windowsProfileDisplay{
+			{ID: "demo-stopped", Name: "Demo stopped", DeviceID: "demo-stopped", State: guiStopped},
+			{ID: "demo-active", Name: "Demo active", DeviceID: "demo-active", State: guiConnected},
+			{ID: "demo-other", State: guiStopped},
+		},
+		routeOptions: []portableRouteOption{{Label: "Demo route"}},
+		paths:        []windowsPathDisplay{{Service: "internet:demo-service"}},
+	}
+	full, tray := app.brokerSnapshot(false), app.brokerSnapshot(true)
+	if len(full.Paths) != 1 || len(full.Routes) != 1 || len(full.Profiles) != 3 {
+		t.Fatal("full status lost presentation fields", full)
+	}
+	if len(tray.Paths) != 0 || len(tray.Routes) != 0 || tray.Detail != "" || len(tray.Profiles) != 2 {
+		t.Fatal("tray status contains full window data", tray)
+	}
+	snapshot := app.snapshotFor(true)
+	if windowsTitleSnapshot(snapshot).state != guiConnected || len(snapshot.profiles) != 2 ||
+		app.windowTitle(snapshot) != app.windowTitle(app.snapshot()) {
+		t.Fatal("tray no longer reflects the actual connection while browsing another profile")
+	}
+}
+
 func TestBrokerAcceptsMinimalInvitationReference(t *testing.T) {
 	body, err := control.CanonicalEncode(brokerRequest{Operation: "join_profile", Name: "Demo Installed", Invite: func() *control.InvitationReference {
 		invite, err := control.ReferenceForInvite(brokerTestInvite(t))

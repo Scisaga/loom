@@ -18,6 +18,7 @@ import (
 	"loom/internal/clientsecret"
 	"loom/internal/control"
 	"loom/internal/deviceclient"
+	"loom/protocol"
 )
 
 func windowsCertifiedTestView(t *testing.T, store *deviceclient.ProtectedStore, sequence uint64, revoke bool) control.DeviceViewEnvelope {
@@ -62,6 +63,70 @@ func TestWindowsRuntimeReadyRequiresSelectorStatusWithoutBusinessSuccess(t *test
 	defer cancel()
 	if !waitForPortableRuntime(ctx, root) {
 		t.Fatal("actual selector readback required a successful business probe or report")
+	}
+}
+
+func TestWindowsRuntimeStatusReaderReusesOnlyIdenticalValidBytes(t *testing.T) {
+	root := t.TempDir()
+	path := windowsRuntimeStatusPath(root)
+	const first = `{"schema":3,"runtime_state":"running","multipath":{"observed_at":100,"paths":[]}}`
+	const second = `{"schema":3,"runtime_state":"running","multipath":{"observed_at":200,"paths":[]}}`
+	write := func(value string) {
+		t.Helper()
+		if err := writeWindowsRuntimeStatusFile(path, []byte(value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var reader windowsRuntimeStatusReader
+	read := func() *protocol.MultipathReadback {
+		t.Helper()
+		status, err := reader.read(root)
+		if err != nil || status.Multipath == nil {
+			t.Fatal("did not consume the current valid readback", err)
+		}
+		return status.Multipath
+	}
+	write(first)
+	initial := read()
+	if current := read(); current != initial || current.ObservedAt != 100 {
+		t.Fatal("unchanged bytes did not reuse their original observation")
+	}
+	write(second)
+	updated := read()
+	if updated == initial || updated.ObservedAt != 200 {
+		t.Fatal("replacement status did not supersede the previous observation")
+	}
+	write(second + ` {}`)
+	if invalid, err := reader.read(root); err == nil || invalid.Multipath != nil {
+		t.Fatal("malformed current status returned the previous observation")
+	}
+	write(second)
+	if current := read(); current == updated || current.ObservedAt != 200 {
+		t.Fatal("a successful read after rejection did not rebuild from disk")
+	}
+}
+
+func BenchmarkWindowsRuntimeStatusRead(b *testing.B) {
+	root := b.TempDir()
+	status := []byte(`{"schema":3,"runtime_state":"running","multipath":{"observed_at":100,"paths":[]}}`)
+	if err := writeWindowsRuntimeStatusFile(windowsRuntimeStatusPath(root), status); err != nil {
+		b.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		read func(string) (windowsRuntimeStatus, error)
+	}{
+		{"decode", readWindowsRuntimeStatus},
+		{"unchanged", new(windowsRuntimeStatusReader).read},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := tc.read(root); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 
@@ -346,5 +411,56 @@ func TestWindowsFailedFetchStillReportsConcurrentlyAcceptedRevocation(t *testing
 	}
 	if err := store.SaveLKG(before); err == nil {
 		t.Fatal("failed request allowed the pre-revocation floor")
+	}
+}
+
+// Count only writes through the refreshing handle. A concurrent report
+// reservation must still reach disk, even when the response is unchanged.
+type windowsProfileProtector struct {
+	clientsecret.MachineProtector
+	writes int
+}
+
+func (p *windowsProfileProtector) Protect(purpose string, body []byte) ([]byte, error) {
+	p.writes++
+	return p.MachineProtector.Protect(purpose, body)
+}
+
+func TestWindowsConfirmedConfigurationDoesNotRewriteProfile(t *testing.T) {
+	path := windowsProfileStatePath(t.TempDir())
+	invite, envelope := windowsFixture(t)
+	protector := &windowsProfileProtector{}
+	store, err := deviceclient.OpenProtected(path, invite, protector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted := envelope(store.PublicKey(), 7)
+	if err = store.SaveLKG(accepted); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := deviceclient.LoadProtected(path, clientsecret.MachineProtector{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	protector.writes = 0
+	var reserved control.U64
+	fetch := func(context.Context, deviceclient.IdentityStore) (control.DeviceViewEnvelope, error) {
+		reserved, err = peer.ReserveReportSequence()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return accepted, nil
+	}
+	if changed, err := refreshWindowsCertifiedView(context.Background(), store, fetch); err != nil || changed {
+		t.Fatalf("unexpected refresh: changed=%v err=%v", changed, err)
+	}
+	if protector.writes != 0 {
+		t.Fatalf("unchanged profile reprotected %d times", protector.writes)
+	}
+	if !reflect.DeepEqual(store.LKG(), &accepted) {
+		t.Fatal("lost confirmed configuration")
+	}
+	if seq, err := store.ReserveReportSequence(); err != nil || seq != reserved+1 {
+		t.Fatal("lost concurrent report sequence")
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"loom/internal/control"
 	"maps"
 	"os"
 	"path/filepath"
@@ -15,6 +14,7 @@ import (
 
 	"loom/internal/clientadapter"
 	"loom/internal/clientmodel"
+	"loom/internal/control"
 	"loom/internal/deviceclient"
 )
 
@@ -152,30 +152,62 @@ func routeOptionIndex(options []portableRouteOption, preference clientmodel.Pref
 	return -1
 }
 
-// Both UI projections consume one freshly authenticated poll snapshot. The
-// next poll and every independent operation still read the protected profile.
-func (app *portableGUI) refreshRoutePreferenceSnapshot(ctx context.Context, sequence uint64, lkg *control.DeviceViewEnvelope, preference clientmodel.Preference, possibleRestoration bool) error {
+type windowsRouteProjection struct {
+	viewDigest string
+	preference clientmodel.Preference
+	hidden     map[string]int64
+	options    []portableRouteOption
+	selected   int
+}
+
+// Each caller supplies a newly authenticated snapshot. Only its display
+// options survive the poll.
+func (app *portableGUI) refreshRoutePreferenceSnapshot(ctx context.Context, sequence uint64, lkg *control.DeviceViewEnvelope, preference clientmodel.Preference, possibleRestoration bool, projection *windowsRouteProjection, now time.Time) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if lkg == nil {
 		return errors.New("DPAPI profile 暂不可读")
 	}
-	options, err := windowsRouteOptions(lkg.View, preference, app.routeHiddenForView(sequence, lkg.ViewDigest), time.Now())
-	if err != nil {
-		return err
+	hidden := app.routeHiddenForView(sequence, lkg.ViewDigest)
+	maps.DeleteFunc(hidden, func(_ string, expires int64) bool { return expires <= now.UnixMilli() })
+	if projection.viewDigest != lkg.ViewDigest || !projection.preference.Equal(preference) || !maps.Equal(projection.hidden, hidden) {
+		options, err := windowsRouteOptions(lkg.View, preference, hidden, now)
+		if err != nil {
+			return err
+		}
+		*projection = windowsRouteProjection{
+			viewDigest: lkg.ViewDigest, preference: preference, hidden: hidden, options: options,
+			selected: routeOptionIndex(options, preference),
+		}
 	}
 	app.mu.Lock()
-	if ctx.Err() == nil && sequence == app.runSequence && app.runCancel != nil {
+	if ctx.Err() == nil && sequence == app.runSequence && app.runCancel != nil && !app.stopRequested &&
+		(app.possiblePermissionRestoration != possibleRestoration || app.routeSelected != projection.selected ||
+			app.routeBusy || app.routeDetail != "" || !equalRouteOptions(app.routeOptions, projection.options)) {
 		app.possiblePermissionRestoration = possibleRestoration
-		app.routeOptions = options
-		app.routeSelected = routeOptionIndex(options, preference)
+		app.routeOptions = projection.options
+		app.routeSelected = projection.selected
 		app.routeBusy = false
 		app.routeDetail = ""
+		app.repaint()
 	}
 	app.mu.Unlock()
-	app.repaint()
 	return nil
+}
+
+func (app *portableGUI) routeSnapshotUnavailable(sequence uint64, err error) {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	detail := err.Error()
+	if sequence != app.runSequence || app.runCancel == nil || app.stopRequested {
+		return
+	}
+	if len(app.routeOptions) != 0 || app.routeSelected != -1 || app.routeBusy || app.routeDetail != detail {
+		app.routeOptions, app.routeSelected = nil, -1
+		app.routeBusy, app.routeDetail = false, detail
+		app.repaint()
+	}
 }
 
 func (app *portableGUI) routeFailure(sequence uint64, err error) {
@@ -285,13 +317,7 @@ func (app *portableGUI) setRoutePreference(preference clientmodel.Preference) (r
 				if err != nil {
 					return err
 				}
-				if status.NetworkGeneration != generation {
-					status.Observations, status.ResourceObservations = nil, nil
-				}
-				linkState := clientadapter.State{Preference: preference, NetworkGeneration: generation,
-					Observations: status.Observations, ResourceObservations: status.ResourceObservations}
-				refreshWindowsLinkObservations(app.ctx, store, lkg, &linkState, nil)
-				_, err = activateWindowsServices(app.ctx, selector, lkg.View, routes, linkState, false)
+				_, err = activateWindowsServices(app.ctx, selector, lkg.View, routes, clientadapter.State{Preference: preference, NetworkGeneration: generation})
 				return err
 			}()
 		}

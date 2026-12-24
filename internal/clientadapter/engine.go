@@ -133,7 +133,11 @@ func Activate(ctx context.Context, selector Selector, routes []clientmodel.Route
 		return result, err
 	}
 	transport := append(append([]control.Observation{}, state.ResourceObservations...), state.LocalMeasurements...)
-	routes, err = clientmodel.EstimateRoutePaths(routes, state.Graphs, transport, state.LinkObservations, state.NetworkGeneration, now())
+	measurements, err := clientmodel.IndexRoutingMeasurements(transport, state.LinkObservations, state.NetworkGeneration)
+	if err != nil {
+		return result, err
+	}
+	routes, err = measurements.EstimateRoutePaths(routes, state.Graphs, now())
 	if err != nil {
 		return result, err
 	}
@@ -173,7 +177,7 @@ func Activate(ctx context.Context, selector Selector, routes []clientmodel.Route
 			probeTargets = nil
 		}
 		preference := clientmodel.PolicyForSelector(state.Preference, scope)
-		desired, memory, err := clientmodel.ChooseWithNativeStability(byScope[scope], state.Observations, state.NativeObservations, transport, state.LinkObservations, preference, current, memories[scope], state.NetworkGeneration, now(), selector.ElapsedMillis(), clientmodel.DefaultPerformanceRule, probeTargets...)
+		desired, memory, err := measurements.ChooseWithNativeStability(byScope[scope], state.Observations, state.NativeObservations, preference, current, memories[scope], now(), selector.ElapsedMillis(), clientmodel.DefaultPerformanceRule, probeTargets...)
 		unavailable := errors.Is(err, clientmodel.ErrNoUsableCandidate)
 		if unavailable {
 			desired = clientmodel.Selection{Scope: scope, CandidateID: BlockedSelection, Targets: map[string]string{}, Choices: map[string]protocol.RouteChoice{}}

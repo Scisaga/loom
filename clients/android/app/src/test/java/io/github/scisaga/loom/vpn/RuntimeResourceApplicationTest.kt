@@ -8,10 +8,20 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RuntimeResourceApplicationTest {
+    @Test
+    fun nativeObservationWaitsForEventsOrTheActualDeadline() {
+        assertNull(nativeObservationDelayMillis(false, Long.MAX_VALUE, 10_000, 5_000))
+        assertEquals(32_000L, nativeObservationDelayMillis(false, 42_000, 10_000, 5_000))
+        assertEquals(5_000L, nativeObservationDelayMillis(false, 10_000, 10_000, 5_000))
+        assertEquals(5_000L, nativeObservationDelayMillis(true, Long.MAX_VALUE, 10_000, 5_000))
+        assertEquals(1L, nativeObservationDelayMillis(false, 9_000, 10_000, -1_000))
+    }
+
     @Test
     fun currentPermissionWithPendingResourcesRetainsExecutionWithoutRunningProof() {
         val reply = RuntimeAuthorizationResult(true, true, false, "demo-current-execution")

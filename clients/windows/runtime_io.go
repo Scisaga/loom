@@ -95,20 +95,24 @@ func windowsRuntimeFactsDigest(activation clientadapter.Activation, components [
 		readback = &runtime[0]
 	}
 	body, _ := json.Marshal(struct {
-		NetworkGeneration    string                          `json:"network_generation"`
-		Preference           clientmodel.Preference          `json:"preference"`
-		Selections           []clientadapter.SelectionStatus `json:"selections"`
-		BlockedScopes        []string                        `json:"blocked_scopes,omitempty"`
-		Observations         []clientmodel.Observation       `json:"observations"`
-		ResourceObservations []control.Observation           `json:"resource_observations,omitempty"`
-		Components           []control.ComponentReadback     `json:"components"`
-		Runtime              *control.RuntimeReadback        `json:"runtime,omitempty"`
-	}{NetworkGeneration: activation.State.NetworkGeneration, Preference: activation.State.Preference, Selections: activation.Selections, BlockedScopes: activation.BlockedScopes, Observations: activation.State.Observations,
-		ResourceObservations: activation.State.ResourceObservations, Components: components, Runtime: readback})
+		NetworkGeneration string                          `json:"network_generation"`
+		Preference        clientmodel.Preference          `json:"preference"`
+		Selections        []clientadapter.SelectionStatus `json:"selections"`
+		BlockedScopes     []string                        `json:"blocked_scopes,omitempty"`
+		Components        []control.ComponentReadback     `json:"components"`
+		Runtime           *control.RuntimeReadback        `json:"runtime,omitempty"`
+	}{NetworkGeneration: activation.State.NetworkGeneration, Preference: activation.State.Preference, Selections: activation.Selections, BlockedScopes: activation.BlockedScopes, Components: components, Runtime: readback})
 	digest := sha256.Sum256(body)
 	return hex.EncodeToString(digest[:])
 }
 
 func windowsReportMatches(attempt *windowsReportAttempt, viewDigest, facts string) bool {
 	return attempt != nil && attempt.report.ViewDigest == viewDigest && attempt.facts == facts
+}
+
+func windowsReportAlreadyQueued(pending *windowsReportAttempt, lastView, lastFacts, view, facts string) bool {
+	if pending != nil {
+		return windowsReportMatches(pending, view, facts)
+	}
+	return view == lastView && facts == lastFacts
 }

@@ -38,15 +38,11 @@ func TestFirstHopAdmissionReusesAnEntryAcrossExitsAndSeparatesPolicies(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		current, err := FirstHopProbes(execution)
+		current, refs, err := ProjectFirstHopProbes(execution)
 		if err != nil || len(current) != 2 || len(execution.Routes) != 4 {
 			t.Fatal("entry admission was expanded per final exit or inactive Policy", len(current), len(execution.Routes), err)
 		}
 		probes = append(probes, current...)
-		refs, err := CandidateFirstHopProbes(execution)
-		if err != nil {
-			t.Fatal(err)
-		}
 		for _, route := range execution.Routes {
 			probe, found := refs[route.ID]
 			if !found || probe.PolicyID != route.PolicyID || probe.Credential != credentials[route.FirstResourceID] {

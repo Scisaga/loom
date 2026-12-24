@@ -26,15 +26,8 @@ func (request DeviceInternetRangeRequest) Validate() error {
 }
 
 func DecodeInternetRangeContent(body []byte, expected string) (protocol.InternetRangeManifest, error) {
-	var manifest protocol.InternetRangeManifest
-	limits := ContractDecodeLimits{MaxBytes: InternetRangeMaxBytes, MaxDepth: 8, MaxItems: 1 << 20}
-	if err := DecodeCanonical(body, &manifest, limits); err != nil {
-		return protocol.InternetRangeManifest{}, err
-	}
-	if digest, err := InternetRangeDigest(manifest); err != nil || digest != expected {
-		return protocol.InternetRangeManifest{}, errors.New("Internet range content differs from the authenticated digest")
-	}
-	return manifest, nil
+	content, err := VerifyInternetRangeContent(body, expected)
+	return content.manifest, err
 }
 
 func (server *Server) deviceInternetRange(w http.ResponseWriter, r *http.Request) {

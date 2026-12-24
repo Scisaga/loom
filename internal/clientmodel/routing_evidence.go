@@ -68,8 +68,12 @@ func reportFact(owner string, sample control.Observation, until int64) (routeFac
 	if err != nil {
 		return routeFact{}, err
 	}
+	var rtt *int64
+	if sample.RoundTripMS != nil {
+		rtt = new(*sample.RoundTripMS)
+	}
 	return routeFact{id: sampleTuple(sample.Level, owner, sample.ResourceID, sample.LinkID, sample.SpecDigest, sample.Target, sample.Action) + "\x00" + sample.NetworkGeneration,
-		digest: control.ReleaseDigest(body), result: sample.Result, at: sample.ObservedAt, until: min(until, sample.ValidUntil), rtt: sample.RoundTripMS, generation: sample.NetworkGeneration, spec: sample.SpecDigest}, nil
+		digest: control.ReleaseDigest(body), result: sample.Result, at: sample.ObservedAt, until: min(until, sample.ValidUntil), rtt: rtt, generation: sample.NetworkGeneration, spec: sample.SpecDigest}, nil
 }
 func mergeRouteFact(old routeFact, found bool, value routeFact) routeFact {
 	if !found {
@@ -173,8 +177,75 @@ func evaluateRouting(routes []RouteCandidate, observations []Observation, resour
 	return evaluateNativeRouting(routes, observations, nil, resources, shared, preference, current, generation, now, targets, DefaultPerformanceRule)
 }
 
+// RoutingMeasurements indexes a single evaluation's original transport
+// evidence. It never decides which policy applies or whether a fact is fresh.
+type RoutingMeasurements struct {
+	generation              string
+	local, links            map[string]routeFact
+	localExits, sharedExits []exitMeasurement
+}
+
+type exitMeasurement struct {
+	owner, target string
+	fact          routeFact
+}
+
+// IndexRoutingMeasurements validates even observations outside this network
+// generation. Only the current generation participates in local routing.
+func IndexRoutingMeasurements(resources []control.Observation, shared []control.DeviceLinkObservation, generation string) (RoutingMeasurements, error) {
+	if !validName(generation) {
+		return RoutingMeasurements{}, errors.New("invalid routing generation")
+	}
+	m := RoutingMeasurements{generation: generation, local: map[string]routeFact{}, links: map[string]routeFact{}}
+	for _, sample := range resources {
+		if sample.Validate() != nil || sample.Level != "resource" && sample.Level != "link" && sample.Level != "egress" {
+			return RoutingMeasurements{}, errors.New("invalid local node measurement")
+		}
+		if sample.NetworkGeneration != generation {
+			continue
+		}
+		value, err := reportFact("local", sample, sample.ValidUntil)
+		if err != nil {
+			return RoutingMeasurements{}, err
+		}
+		if sample.Level == "egress" {
+			m.localExits = append(m.localExits, exitMeasurement{target: sample.Target, fact: value})
+			continue
+		}
+		key := sampleTuple(sample.Level, "", sample.ResourceID, sample.LinkID, sample.SpecDigest, sample.Target, sample.Action)
+		old, found := m.local[key]
+		m.local[key] = mergeRouteFact(old, found, value)
+	}
+	for _, sample := range shared {
+		if sample.Validate() != nil {
+			return RoutingMeasurements{}, errors.New("invalid shared measurement")
+		}
+		value, err := reportFact(sample.DeviceID, sample.Observation, sample.CurrentUntil)
+		if err != nil {
+			return RoutingMeasurements{}, err
+		}
+		if sample.Observation.Level == "link" {
+			key := sampleTuple("link", sample.DeviceID, sample.Observation.ResourceID, sample.Observation.LinkID, sample.Observation.SpecDigest, sample.Observation.Target, sample.Observation.Action)
+			old, found := m.links[key]
+			m.links[key] = mergeRouteFact(old, found, value)
+		} else if sample.Observation.Level == "egress" {
+			m.sharedExits = append(m.sharedExits, exitMeasurement{owner: sample.DeviceID, target: sample.Observation.Target, fact: value})
+		}
+	}
+	return m, nil
+}
+
 func evaluateNativeRouting(routes []RouteCandidate, observations, nativeObservations []Observation, resources []control.Observation, shared []control.DeviceLinkObservation,
 	preference Preference, current, generation string, now time.Time, targets []string, rule PerformanceRule) (routingEvaluation, error) {
+	m, err := IndexRoutingMeasurements(resources, shared, generation)
+	if err != nil {
+		return routingEvaluation{}, err
+	}
+	return m.evaluate(routes, observations, nativeObservations, preference, current, now, targets, rule)
+}
+
+func (m RoutingMeasurements) evaluate(routes []RouteCandidate, observations, nativeObservations []Observation, preference Preference, current string, now time.Time, targets []string, rule PerformanceRule) (routingEvaluation, error) {
+	generation := m.generation
 	e := routingEvaluation{paths: map[string]routeEvidence{}, origins: map[string][]string{}, exits: map[string]map[string]routeFact{}, business: map[string]map[string]routeFact{}, native: map[string]map[string]routeFact{}, knownOrigins: map[string]bool{}, originCache: map[string]map[string]originEvidence{}, now: now}
 	if preference.Validate() != nil || !validName(generation) {
 		return e, errors.New("invalid routing input")
@@ -190,41 +261,16 @@ func evaluateNativeRouting(routes []RouteCandidate, observations, nativeObservat
 		configuredOrigins[origin] = true
 		e.origins[origin] = append(e.origins[origin], target)
 	}
-	native := map[string]routeFact{}
-	for _, sample := range resources {
-		if sample.Validate() != nil || sample.Level != "resource" && sample.Level != "link" && sample.Level != "egress" {
-			return e, errors.New("invalid local node measurement")
+	mergeExit := func(owner, target string, fact routeFact) {
+		if e.exits[owner] == nil {
+			e.exits[owner] = map[string]routeFact{}
 		}
-		if sample.NetworkGeneration != generation {
-			continue
-		}
-		value, err := reportFact("local", sample, sample.ValidUntil)
-		if err != nil {
-			return e, err
-		}
-		key := sampleTuple(sample.Level, "", sample.ResourceID, sample.LinkID, sample.SpecDigest, sample.Target, sample.Action)
-		old, found := native[key]
-		native[key] = mergeRouteFact(old, found, value)
+		old, found := e.exits[owner][target]
+		e.exits[owner][target] = mergeRouteFact(old, found, fact)
 	}
-	links := map[string]routeFact{}
-	for _, sample := range shared {
-		if sample.Validate() != nil {
-			return e, errors.New("invalid shared measurement")
-		}
-		value, err := reportFact(sample.DeviceID, sample.Observation, sample.CurrentUntil)
-		if err != nil {
-			return e, err
-		}
-		if sample.Observation.Level == "link" {
-			key := sampleTuple("link", sample.DeviceID, sample.Observation.ResourceID, sample.Observation.LinkID, sample.Observation.SpecDigest, sample.Observation.Target, sample.Observation.Action)
-			old, found := links[key]
-			links[key] = mergeRouteFact(old, found, value)
-		} else if sample.Observation.Level == "egress" && configured[sample.Observation.Target] {
-			if e.exits[sample.DeviceID] == nil {
-				e.exits[sample.DeviceID] = map[string]routeFact{}
-			}
-			old, found := e.exits[sample.DeviceID][sample.Observation.Target]
-			e.exits[sample.DeviceID][sample.Observation.Target] = mergeRouteFact(old, found, value)
+	for _, exit := range m.sharedExits {
+		if configured[exit.target] {
+			mergeExit(exit.owner, exit.target, exit.fact)
 		}
 	}
 	for _, sample := range observations {
@@ -358,7 +404,7 @@ func evaluateNativeRouting(routes []RouteCandidate, observations, nativeObservat
 		if needsEntry {
 			if ref := route.FirstHop; ref != nil {
 				key := sampleTuple("resource", "", ref.ResourceID, "", ref.SpecDigest, ref.Target, ref.Action)
-				sample, found := native[key]
+				sample, found := m.local[key]
 				consume(sample, found, true)
 			} else {
 				path.cost = nil
@@ -371,10 +417,10 @@ func evaluateNativeRouting(routes []RouteCandidate, observations, nativeObservat
 		}
 		for index, ref := range route.RelayLinks {
 			key := sampleTuple("link", "", ref.ResourceID, ref.LinkID, ref.SpecDigest, ref.Target, ref.Action)
-			sample, found := native[key]
+			sample, found := m.local[key]
 			if !found {
 				key = sampleTuple("link", ref.DeviceID, ref.ResourceID, ref.LinkID, ref.SpecDigest, ref.Target, ref.Action)
-				sample, found = links[key]
+				sample, found = m.links[key]
 			}
 			consume(sample, found, !needsEntry && index == 0 && ref.DeviceID == route.SourceNode)
 		}
@@ -406,19 +452,13 @@ func evaluateNativeRouting(routes []RouteCandidate, observations, nativeObservat
 	// A hybrid node consumes its own exit checks immediately, without waiting
 	// for a report round trip. These samples cannot describe another exit.
 	if source != "" {
-		for _, sample := range resources {
-			if sample.Level != "egress" || sample.NetworkGeneration != generation || !configured[sample.Target] {
+		for _, exit := range m.localExits {
+			if !configured[exit.target] {
 				continue
 			}
-			value, err := reportFact(source, sample, sample.ValidUntil)
-			if err != nil {
-				return e, err
-			}
-			if e.exits[source] == nil {
-				e.exits[source] = map[string]routeFact{}
-			}
-			old, found := e.exits[source][sample.Target]
-			e.exits[source][sample.Target] = mergeRouteFact(old, found, value)
+			fact := exit.fact
+			fact.id = sampleTuple("egress", source, "", "", fact.spec, exit.target, "https_request") + "\x00" + fact.generation
+			mergeExit(source, exit.target, fact)
 		}
 	}
 	// Only actual observations of current Policy candidates create target

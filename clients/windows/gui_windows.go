@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf16"
 	"unsafe"
@@ -90,10 +91,14 @@ type portableGUI struct {
 	edition                       clientEdition
 	root                          string
 	hwnd                          uintptr
+	presentationOwner             *portableGUI
+	repaintPending                atomic.Bool
+	windowHidden                  atomic.Bool
+	brokerRefresh                 chan struct{}
 	windowDPI                     int32
 	controls                      portableGUIControls
 	skin                          *misakaUI
-	rendered                      *portableGUISnapshot // §7.2：仅 UI 线程访问；服务轮询不等于界面变化。
+	rendered                      *portableGUISnapshot // §7.2：仅 UI 线程访问。
 	fonts                         []uintptr
 	statusIcon                    uintptr
 	statusIcons                   *portableStatusIcons
@@ -103,6 +108,8 @@ type portableGUI struct {
 	profileListUpdating           bool
 	trayConnectedIcon             uintptr
 	trayAdded                     bool
+	trayTitle                     string
+	trayConnected                 bool
 	routeFiltering                bool
 	routeFilter                   string
 	routeVisible                  []int
@@ -136,6 +143,7 @@ type portableGUI struct {
 	brokerProfiles        []windowsProfileDisplay
 	brokerProfilesReady   bool
 	brokerProfileDraft    *windowsProfileDraftDisplay
+	brokerTrayOnly        bool
 	selectedProfile       string
 	profileName           string
 	activeProfile         string
@@ -164,6 +172,7 @@ func runWindowsGUI(edition clientEdition) error {
 	app := &portableGUI{
 		profileHost:   true,
 		brokerClient:  edition == editionInstalled,
+		brokerRefresh: make(chan struct{}, 1),
 		edition:       edition,
 		root:          root,
 		ctx:           ctx,
@@ -216,7 +225,7 @@ func runWindowsGUI(edition clientEdition) error {
 
 func (app *portableGUI) initialize() {
 	if app.brokerClient {
-		app.pollInstalledBroker()
+		app.watchInstalledBroker()
 		return
 	}
 	if app.profileHost {
@@ -337,7 +346,7 @@ func (app *portableGUI) joinProgress(detail string) {
 		app.joinStarted = time.Now()
 	}
 	app.state, app.detail = guiJoining, detail
-	app.repaintLocked()
+	app.repaint()
 }
 
 func (app *portableGUI) beginJoin(join func() (windowsJoinResult, error)) {
@@ -428,10 +437,12 @@ func (app *portableGUI) startRuntime() {
 			}
 		}()
 		pathsDone := make(chan struct{})
-		go func() { defer close(pathsDone); app.watchCurrentPaths(runCtx, sequence) }()
+		changed := make(chan struct{}, 1)
+		go func() { defer close(pathsDone); app.watchCurrentPaths(runCtx, sequence, changed) }()
 		err = workload(withWindowsRouteVisibility(runCtx, func(viewDigest string, hidden map[string]int64) {
 			app.mu.Lock()
-			if sequence == app.runSequence && app.runCancel != nil && runCtx.Err() == nil {
+			if sequence == app.runSequence && app.runCancel != nil && runCtx.Err() == nil && (viewDigest != app.routeHiddenViewDigest || !maps.Equal(hidden, app.routeHidden)) {
+				signalWindowsProfileChange(changed)
 				app.routeHiddenViewDigest = viewDigest
 				app.routeHidden = maps.Clone(hidden)
 			}
@@ -500,7 +511,7 @@ func (app *portableGUI) finishRuntime(sequence uint64, runCtx context.Context, r
 		app.state = guiError
 		app.detail = "数据面意外停止。"
 	}
-	app.repaintLocked()
+	app.repaint()
 }
 
 func (app *portableGUI) stopRuntime() {
@@ -769,17 +780,41 @@ func (app *portableGUI) update(state portableGUIState, joined bool, deviceID, de
 }
 
 func (app *portableGUI) snapshot() portableGUISnapshot {
+	return app.snapshotFor(false)
+}
+
+func (app *portableGUI) snapshotFor(trayOnly bool) portableGUISnapshot {
 	app.mu.RLock()
 	if manager := app.profiles; manager != nil {
 		message := app.profileMessage
 		app.mu.RUnlock()
-		s := manager.snapshot()
-		if message != "" {
+		s := manager.snapshotFor(trayOnly)
+		if !trayOnly && message != "" {
 			s.detail = strings.TrimSpace(message + "\r\n" + s.detail)
 		}
 		return s
 	}
 	defer app.mu.RUnlock()
+	return app.snapshotLocked(trayOnly)
+}
+
+func (app *portableGUI) snapshotLocked(trayOnly bool) portableGUISnapshot {
+	s := portableGUISnapshot{
+		state: app.state, joined: app.joined, deviceID: app.deviceID,
+		profilesReady: app.brokerProfilesReady, selectedProfile: app.selectedProfile, profileName: app.profileName,
+		activeProfile: app.activeProfile, activeProfileName: app.activeProfileName,
+	}
+	if trayOnly {
+		for _, profile := range app.brokerProfiles {
+			if profile.ID == app.activeProfile || profile.ID == app.selectedProfile {
+				s.profiles = append(s.profiles, profile)
+			}
+		}
+		if app.brokerProfileDraft != nil {
+			s.profileDraft = &windowsProfileDraftDisplay{}
+		}
+		return s
+	}
 	detail := app.detail
 	if app.joined && app.possiblePermissionRestoration {
 		detail += "\r\n成员变更可能恢复部分权限。已保留原认证记录；请管理员核对并补做遗漏的撤权。"
@@ -788,26 +823,45 @@ func (app *portableGUI) snapshot() portableGUISnapshot {
 		elapsed := int64(time.Since(app.joinStarted) / time.Second)
 		detail += fmt.Sprintf("\r\n已用时 %d 分 %02d 秒", elapsed/60, elapsed%60)
 	}
-	return portableGUISnapshot{
-		state: app.state, joined: app.joined, deviceID: app.deviceID,
-		detail: detail, hostname: app.hostname,
-		routeOptions:  append([]portableRouteOption(nil), app.routeOptions...),
-		routeSelected: app.routeSelected, routeBusy: app.routeBusy, routeDetail: app.routeDetail,
-		paths: slices.Clone(app.paths), profilesReady: app.brokerProfilesReady, profiles: slices.Clone(app.brokerProfiles),
-		selectedProfile: app.selectedProfile, profileName: app.profileName, activeProfile: app.activeProfile, activeProfileName: app.activeProfileName,
-		profileDraft: cloneProfileDraft(app.brokerProfileDraft),
-	}
+	s.detail, s.hostname = detail, app.hostname
+	s.routeOptions = slices.Clone(app.routeOptions)
+	s.routeSelected, s.routeBusy, s.routeDetail = app.routeSelected, app.routeBusy, app.routeDetail
+	s.paths = slices.Clone(app.paths)
+	s.profiles = slices.Clone(app.brokerProfiles)
+	s.profileDraft = cloneProfileDraft(app.brokerProfileDraft)
+	return s
 }
 
 func (app *portableGUI) repaint() {
-	app.mu.RLock()
-	defer app.mu.RUnlock()
-	app.repaintLocked()
+	if app.presentationOwner != nil {
+		app = app.presentationOwner
+	}
+	if app.hwnd == 0 {
+		app.requestBrokerRefresh()
+		return
+	}
+	if !app.repaintPending.CompareAndSwap(false, true) {
+		return
+	}
+	if !postPortableMessage(app.hwnd, portableWMAppRepaint, 0, 0) {
+		app.repaintPending.Store(false)
+	}
 }
 
-func (app *portableGUI) repaintLocked() {
-	if app.hwnd != 0 {
-		postPortableMessage(app.hwnd, portableWMAppRepaint, 0, 0)
+func (app *portableGUI) setWindowHidden(hidden bool) {
+	if app.windowHidden.Swap(hidden) == hidden {
+		return
+	}
+	if hidden {
+		app.setStatusAnimation(false)
+	} else {
+		if app.controls.stateIcon != 0 {
+			app.updateStatusIcon(app.snapshot().state)
+		}
+		app.repaint()
+	}
+	if app.brokerClient {
+		app.requestBrokerRefresh()
 	}
 }
 
@@ -863,6 +917,7 @@ const (
 	portableWMDestroy        = 0x0002
 	portableWMNull           = 0x0000
 	portableWMSize           = 0x0005
+	portableWMShowWindow     = 0x0018
 	portableWMClose          = 0x0010
 	portableWMGetMinMaxInfo  = 0x0024
 	portableWMSetFont        = 0x0030
@@ -1253,6 +1308,8 @@ var (
 	procDefWindowProc       = portableUser32.NewProc("DefWindowProcW")
 	procDestroyWindow       = portableUser32.NewProc("DestroyWindow")
 	procShowWindow          = portableUser32.NewProc("ShowWindow")
+	procIsWindowVisible     = portableUser32.NewProc("IsWindowVisible")
+	procIsIconic            = portableUser32.NewProc("IsIconic")
 	procUpdateWindow        = portableUser32.NewProc("UpdateWindow")
 	procGetMessage          = portableUser32.NewProc("GetMessageW")
 	procTranslateMessage    = portableUser32.NewProc("TranslateMessage")
@@ -1672,16 +1729,19 @@ func composePortableConnectedTrayIcon(baseIcon, connectedIcon uintptr, size int3
 		compression: portableBIRGB,
 		sizeImage:   uint32(size * size * 4),
 	}
-	var pixels uintptr
+	var pixels *byte
 	colorBitmap, _, _ := procCreateDIBSection.Call(
 		memoryDC, uintptr(unsafe.Pointer(&header)), portableDIBRGBColors,
 		uintptr(unsafe.Pointer(&pixels)), 0, 0,
 	)
-	if colorBitmap == 0 || pixels == 0 {
+	if colorBitmap == 0 {
 		return 0, errors.New("compose connected tray icon: create color bitmap")
 	}
 	defer procDeleteObject.Call(colorBitmap)
-	clear(unsafe.Slice((*byte)(unsafe.Pointer(pixels)), int(size*size*4)))
+	if pixels == nil {
+		return 0, errors.New("compose connected tray icon: missing pixel buffer")
+	}
+	clear(unsafe.Slice(pixels, int(header.sizeImage)))
 	oldBitmap, _, _ := procSelectObject.Call(memoryDC, colorBitmap)
 	if oldBitmap == 0 {
 		return 0, errors.New("compose connected tray icon: select color bitmap")
@@ -1787,6 +1847,7 @@ func (app *portableGUI) renderControls() {
 		return
 	}
 	snapshot := app.snapshot()
+	app.modifyTrayIcon(snapshot)
 	previous := app.rendered
 	if previous != nil && (previous.selectedProfile != snapshot.selectedProfile || (previous.profileDraft == nil) != (snapshot.profileDraft == nil)) {
 		app.skin.scrollY = 0
@@ -1827,7 +1888,8 @@ func (app *portableGUI) renderControls() {
 		message = "当前连接：“" + snapshot.activeProfileName + "”；正在查看：“" + snapshot.profileName + "”。  " + message
 	}
 	setPortableControlText(app.controls.stateValue, stateText)
-	if previous == nil || previous.state != snapshot.state || !slices.Equal(previous.profiles, snapshot.profiles) {
+	if previous == nil || previous.state != snapshot.state || !slices.Equal(previous.profiles, snapshot.profiles) ||
+		profileDraftBusy(previous.profileDraft) != profileDraftBusy(snapshot.profileDraft) {
 		app.statusFrame = 0
 		app.updateStatusIcon(snapshot.state)
 	}
@@ -1889,9 +1951,6 @@ func (app *portableGUI) renderControls() {
 	if previous == nil {
 		app.updateBrandIcon(snapshot)
 	}
-	if titleChanged || previous.state != snapshot.state || previous.activeProfile != snapshot.activeProfile || !slices.Equal(previous.profiles, snapshot.profiles) {
-		app.modifyTrayIcon(snapshot)
-	}
 	app.renderMisaka(snapshot, previous)
 	app.rendered = &snapshot
 }
@@ -1912,12 +1971,15 @@ func (app *portableGUI) updateBrandIcon(_ portableGUISnapshot) {
 }
 
 func (app *portableGUI) addTrayIcon() error {
-	data := app.trayIconData(app.snapshot())
+	snapshot := app.snapshotFor(true)
+	data := app.trayIconData(snapshot)
 	result, _, callErr := procShellNotifyIcon.Call(portableNIMAdd, uintptr(unsafe.Pointer(&data)))
 	if result == 0 {
 		return fmt.Errorf("add Windows tray icon: %w", callErr)
 	}
 	app.trayAdded = true
+	app.trayTitle = app.windowTitle(snapshot)
+	app.trayConnected = windowsTitleSnapshot(snapshot).state == guiConnected
 	return nil
 }
 
@@ -1925,8 +1987,15 @@ func (app *portableGUI) modifyTrayIcon(snapshot portableGUISnapshot) {
 	if !app.trayAdded {
 		return
 	}
+	title := app.windowTitle(snapshot)
+	connected := windowsTitleSnapshot(snapshot).state == guiConnected
+	if app.trayTitle == title && app.trayConnected == connected {
+		return
+	}
 	data := app.trayIconData(snapshot)
-	procShellNotifyIcon.Call(portableNIMModify, uintptr(unsafe.Pointer(&data)))
+	if result, _, _ := procShellNotifyIcon.Call(portableNIMModify, uintptr(unsafe.Pointer(&data))); result != 0 {
+		app.trayTitle, app.trayConnected = title, connected
+	}
 }
 
 func (app *portableGUI) removeTrayIcon() {
@@ -2007,7 +2076,7 @@ func (app *portableGUI) showTrayMenu() {
 	}
 	defer procDestroyMenu.Call(menu)
 	appendPortableMenuText(menu, portableMFString, portableTrayMenuShow, "显示窗口")
-	_, _, button, enabled := app.presentation(app.snapshot())
+	_, _, button, enabled := app.presentation(app.snapshotFor(true))
 	primaryFlags := uintptr(portableMFString)
 	if !enabled {
 		primaryFlags |= portableMFGrayED
@@ -2311,21 +2380,35 @@ func portableWindowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) ui
 			} else if systemDPI, _, _ := procGetDPIForSystem.Call(); systemDPI != 0 {
 				dpi = int32(systemDPI)
 			}
-			info := (*portableMinMaxInfo)(unsafe.Pointer(lParam))
-			info.minTrackSize.x, info.minTrackSize.y = portableMinimumWindowSize(dpi)
-			return 0
+			var minimum portablePoint
+			minimum.x, minimum.y = portableMinimumWindowSize(dpi)
+			if writeWindowField(lParam, unsafe.Offsetof(portableMinMaxInfo{}.minTrackSize), &minimum) {
+				return 0
+			}
 		}
 	case portableWMSize:
 		if found {
+			if wParam == 1 { // SIZE_MINIMIZED
+				app.setWindowHidden(true)
+				return 0
+			}
+			visible, _, _ := procIsWindowVisible.Call(hwnd)
+			app.setWindowHidden(visible == 0)
 			app.layoutControls()
 			return 0
+		}
+	case portableWMShowWindow:
+		if found {
+			iconic, _, _ := procIsIconic.Call(hwnd)
+			app.setWindowHidden(wParam == 0 || iconic != 0)
 		}
 	case portableWMDPIChanged:
 		if found && lParam != 0 {
 			// Windows 提供的 RECT 仅在本次回调内有效；先复制，再调整窗口。
-			suggested := *(*portableRect)(unsafe.Pointer(lParam))
-			app.changeDPI(int32((wParam>>16)&0xffff), suggested)
-			return 0
+			if suggested, ok := readWindowMessage[portableRect](lParam); ok {
+				app.changeDPI(int32((wParam>>16)&0xffff), suggested)
+				return 0
+			}
 		}
 	case portableWMCommand:
 		if found {
@@ -2393,8 +2476,11 @@ func portableWindowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) ui
 		procSetBkMode.Call(wParam, portableTransparent)
 		brush, _, _ := procGetSysColorBrush.Call(portableColorWindow)
 		return brush
-	case 0x0113: // WM_TIMER：仅更新动画图标，状态轮询不触发全窗重绘。
+	case 0x0113: // WM_TIMER：更新动画与本地加入计时。
 		if found && wParam == portableStatusTimerID {
+			if app.windowHidden.Load() {
+				return 0
+			}
 			snapshot := app.snapshot()
 			if app.statusAnimating {
 				app.statusFrame++
@@ -2403,24 +2489,33 @@ func portableWindowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) ui
 				}
 				app.animateMisakaProfiles(snapshot)
 			}
+			if !app.brokerClient && app.rendered != nil &&
+				(snapshot.state == guiJoining && snapshot.detail != app.rendered.detail ||
+					snapshot.profileDraft != nil && snapshot.profileDraft.Busy && !equalProfileDraft(snapshot.profileDraft, app.rendered.profileDraft)) {
+				app.repaint()
+			}
 			return 0
 		}
 	case portableWMDrawItem:
 		if found {
-			item := (*portableDrawItem)(unsafe.Pointer(lParam))
-			if app.drawMisakaItem(item) {
+			if item, ok := readWindowMessage[portableDrawItem](lParam); ok && app.drawMisakaItem(&item) {
 				return 1
 			}
 		}
 	case portableWMMeasureItem:
 		if found && lParam != 0 {
-			item := (*portableMeasureItem)(unsafe.Pointer(lParam))
+			item, ok := readWindowMessage[portableMeasureItem](lParam)
+			if !ok {
+				break
+			}
 			if item.controlID == portableControlPaths {
 				item.itemHeight = uint32(app.scale(app.misakaPathHeightAt(int(item.itemID))))
-				return 1
-			}
-			if item.controlID == portableControlRoute {
+			} else if item.controlID == portableControlRoute {
 				item.itemHeight = uint32(app.scale(23))
+			} else {
+				break
+			}
+			if writeWindowField(lParam, unsafe.Offsetof(item.itemHeight), &item.itemHeight) {
 				return 1
 			}
 		}
@@ -2436,7 +2531,15 @@ func portableWindowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) ui
 		}
 	case portableWMAppRepaint:
 		if found {
-			app.renderControls()
+			app.repaintPending.Store(false)
+			app.mu.RLock()
+			trayOnly := app.brokerTrayOnly
+			app.mu.RUnlock()
+			if app.windowHidden.Load() || trayOnly {
+				app.modifyTrayIcon(app.snapshotFor(true))
+			} else {
+				app.renderControls()
+			}
 			return 0
 		}
 	case portableWMDropFiles:
@@ -2480,10 +2583,12 @@ func portableWindowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) ui
 	return result
 }
 
-func postPortableMessage(hwnd uintptr, message uint32, wParam, lParam uintptr) {
-	if hwnd != 0 {
-		procPostMessage.Call(hwnd, uintptr(message), wParam, lParam)
+func postPortableMessage(hwnd uintptr, message uint32, wParam, lParam uintptr) bool {
+	if hwnd == 0 {
+		return false
 	}
+	result, _, _ := procPostMessage.Call(hwnd, uintptr(message), wParam, lParam)
+	return result != 0
 }
 
 func dragAcceptFiles(hwnd uintptr, accept bool) {

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,32 +66,6 @@ func TestNativeNodeServiceMixedTCPAndUDP(t *testing.T) {
 				resource.Authentication, tls = control.NodeServiceTestTLS(t, dir)
 			}
 			p := control.NodeServiceProjectionFixture(t, resource, service)
-			gateway := nativeNodeConfig(t, p, resource.OwnerNodeID)
-			if kind == "wireguard" {
-				gateway["endpoints"].([]any)[0].(map[string]any)["listen_port"] = resource.DialPort
-			} else {
-				view, err := control.ProjectDeviceView(p, resource.OwnerNodeID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				permissions, err := control.ReceiverExecutionOptions(view, resource.ID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				users := []any{}
-				for _, credential := range view.TransportCredentials {
-					user, err := control.TransportCredentialUser(view.NetworkID, credential)
-					if err != nil {
-						t.Fatal(err)
-					}
-					users = append(users, map[string]any{"name": user, "password": credential.Credential})
-				}
-				gateway["inbounds"] = []any{map[string]any{"type": kind, "tag": control.ResourceInboundTag(resource.ID), "listen": resource.DialHost,
-					"listen_port": resource.DialPort, "execution": permissions, "users": users,
-					"tls": map[string]any{"enabled": true, "certificate_path": tls.CertificateFile, "key_path": tls.KeyFile}}}
-			}
-			target := nativeNodeConfig(t, p, service.NodeID)
-			source := nativeNodeConfig(t, p, "demo-access")
 			sourceView, err := control.ProjectDeviceView(p, "demo-access")
 			if err != nil || len(sourceView.NodeServiceRoutes) != 1 {
 				t.Fatalf("missing source node route: %v", err)
@@ -108,21 +83,54 @@ func TestNativeNodeServiceMixedTCPAndUDP(t *testing.T) {
 			mixedAddress := nativeNodeTestAddress(t)
 			_, listenPort, _ := net.SplitHostPort(mixedAddress)
 			mixedPort, _ := strconv.Atoi(listenPort)
-			source["inbounds"] = []any{map[string]any{"type": "mixed", "tag": "demo-mixed", "listen": "127.0.0.1", "listen_port": mixedPort},
-				map[string]any{"type": "direct", "tag": "demo-dns", "listen": "127.0.0.1", "listen_port": dnsPort}}
-			routing := source["route"].(map[string]any)
-			routing["rules"] = append([]any{map[string]any{"inbound": []string{"demo-dns"}, "action": "hijack-dns"}}, routing["rules"].([]any)...)
-			body, err := json.Marshal(source)
-			if err != nil {
-				t.Fatal(err)
+			render := func() []map[string]any {
+				gateway := nativeNodeConfig(t, p, resource.OwnerNodeID)
+				if kind == "wireguard" {
+					gateway["endpoints"].([]any)[0].(map[string]any)["listen_port"] = resource.DialPort
+				} else {
+					view, err := control.ProjectDeviceView(p, resource.OwnerNodeID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					permissions, err := control.ReceiverExecutionOptions(view, resource.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					users := []any{}
+					for _, credential := range view.TransportCredentials {
+						user, err := control.TransportCredentialUser(view.NetworkID, credential)
+						if err != nil {
+							t.Fatal(err)
+						}
+						users = append(users, map[string]any{"name": user, "password": credential.Credential})
+					}
+					gateway["inbounds"] = []any{map[string]any{"type": kind, "tag": control.ResourceInboundTag(resource.ID), "listen": resource.DialHost,
+						"listen_port": resource.DialPort, "execution": permissions, "users": users,
+						"tls": map[string]any{"enabled": true, "certificate_path": tls.CertificateFile, "key_path": tls.KeyFile}}}
+				}
+				target := nativeNodeConfig(t, p, service.NodeID)
+				source := nativeNodeConfig(t, p, "demo-access")
+				source["inbounds"] = []any{map[string]any{"type": "mixed", "tag": "demo-mixed", "listen": "127.0.0.1", "listen_port": mixedPort},
+					map[string]any{"type": "direct", "tag": "demo-dns", "listen": "127.0.0.1", "listen_port": dnsPort}}
+				routing := source["route"].(map[string]any)
+				routing["rules"] = append([]any{map[string]any{"inbound": []string{"demo-dns"}, "action": "hijack-dns"}}, routing["rules"].([]any)...)
+				body, err := json.Marshal(source)
+				if err != nil {
+					t.Fatal(err)
+				}
+				withDNS, err := clientadapter.WithOverlayDNS(string(body), sourceView.NodeServiceDNS(sourceView.PolicyIDs), true)
+				if err != nil || json.Unmarshal([]byte(withDNS), &source) != nil {
+					t.Fatalf("could not apply node DNS runtime: %v", err)
+				}
+				return []map[string]any{target, gateway, source}
 			}
-			withDNS, err := clientadapter.WithOverlayDNS(string(body), sourceView.NodeServiceDNS(sourceView.PolicyIDs), true)
-			if err != nil || json.Unmarshal([]byte(withDNS), &source) != nil {
-				t.Fatalf("could not apply node DNS runtime: %v", err)
+			initial := render()
+			ids := []string{service.NodeID, resource.OwnerNodeID, "demo-access"}
+			var nodes []*nativeNodeProcess
+			for i, cfg := range initial {
+				nodes = append(nodes, startNativeNode(t, ctx, executable, dir, ids[i], cfg))
 			}
-			gatewayAPI, _ := startNativeNode(t, ctx, executable, dir, "demo-gateway", gateway)
-			_, stopTarget := startNativeNode(t, ctx, executable, dir, service.NodeID, target)
-			selector, _ := startNativeNode(t, ctx, executable, dir, "demo-access", source)
+			gatewayAPI, selector := nodes[1].api, nodes[2].api
 			choice := protocol.RouteChoice{EntryNodeID: resource.OwnerNodeID, FirstResourceID: resource.ID, FinalExit: resource.OwnerNodeID}
 			selectNativeNodeService(t, ctx, selector, choice, true)
 			name := service.NodeID + ".loom"
@@ -144,6 +152,10 @@ func TestNativeNodeServiceMixedTCPAndUDP(t *testing.T) {
 			if err := testNodeServiceTCP(mixedAddress, net.JoinHostPort(name, strconv.Itoa(1+int(port)%65535))); err == nil {
 				t.Fatal("unlisted port reached a node service")
 			}
+			testNodePortUpdate(t, ctx, mixedAddress, name, port, nodes, func(ports []uint16) []map[string]any {
+				p.NetworkIntent.Services[0].NodeService.TCPPorts = ports
+				return render()
+			})
 			selectNativeNodeService(t, ctx, selector, choice, false)
 			if err := testNodeServiceTCP(mixedAddress, endpoint); err == nil {
 				t.Fatal("disabled Service still opened a peer connection")
@@ -152,7 +164,7 @@ func TestNativeNodeServiceMixedTCPAndUDP(t *testing.T) {
 				t.Fatal("disabling one source closed the target's authenticated channel", err)
 			}
 			selectNativeNodeService(t, ctx, selector, choice, true)
-			stopTarget()
+			nodes[0].stop()
 			nativeNodeRetry(t, ctx, func() error {
 				if err := nativeNodeAPI(ctx, http.MethodGet, gatewayAPI+"/loom/node-services", nil, &channels); err != nil {
 					return err
@@ -165,9 +177,88 @@ func TestNativeNodeServiceMixedTCPAndUDP(t *testing.T) {
 			if err := testNodeServiceTCP(mixedAddress, endpoint); err == nil {
 				t.Fatal("offline target still opened a new flow")
 			}
-			startNativeNode(t, ctx, executable, dir, "demo-reconnected-target", target)
+			startNativeNode(t, ctx, executable, dir, "demo-reconnected-target", initial[0])
 			nativeNodeRetry(t, ctx, func() error { return testNodeServiceTCP(mixedAddress, endpoint) })
 		})
+	}
+}
+
+func testNodePortUpdate(t *testing.T, ctx context.Context, mixed, name string, port uint16, nodes []*nativeNodeProcess, render func([]uint16) []map[string]any) {
+	t.Helper()
+	other, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	go echoNodeServiceTCP(other)
+	added := uint16(other.Addr().(*net.TCPAddr).Port)
+	endpoint := func(port uint16) string { return net.JoinHostPort(name, strconv.Itoa(int(port))) }
+	dialer, err := proxy.SOCKS5("tcp", mixed, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func(port uint16) net.Conn {
+		conn, err := dialer.(proxy.ContextDialer).DialContext(ctx, "tcp", endpoint(port))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	echo := func(conn net.Conn) {
+		t.Helper()
+		conn.SetDeadline(time.Now().Add(2 * time.Second))
+		if _, err := conn.Write([]byte{42}); err != nil {
+			t.Fatal(err)
+		}
+		var answer [1]byte
+		if _, err := io.ReadFull(conn, answer[:]); err != nil || answer[0] != 42 {
+			t.Fatalf("lost an authorized stream: %v", err)
+		}
+	}
+	apply := func(ports []uint16) {
+		for i, cfg := range render(ports) {
+			nodes[i].update(t, ctx, cfg)
+		}
+	}
+	old := open(port)
+	defer old.Close()
+	echo(old)
+	both := []uint16{port, added}
+	slices.Sort(both)
+	start := time.Now()
+	apply(both)
+	kept := open(added)
+	defer kept.Close()
+	echo(kept)
+	t.Logf("add and first payload switch_ms=%d", time.Since(start).Milliseconds())
+	echo(old)
+	// An update can reach any one participant first. Its denial must
+	// stand on its own even though the other two still allow the flow.
+	for i, node := range nodes {
+		if i > 0 {
+			old = open(port)
+			echo(old)
+		}
+		start = time.Now()
+		node.update(t, ctx, render([]uint16{added})[i])
+		echo(kept)
+		old.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if n, err := old.Read(make([]byte, 1)); n != 0 || err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("participant %d did not terminate revoked stream: %v", i, err)
+		}
+		old.Close()
+		t.Logf("participant=%d remove and close switch_ms=%d", i, time.Since(start).Milliseconds())
+		if err := testNodeServiceTCP(mixed, endpoint(port)); err == nil {
+			t.Fatalf("participant %d still admitted revoked TCP", i)
+		}
+		if err := testNodeServiceUDP(mixed, name, port); err != nil {
+			t.Fatalf("participant %d disrupted same-number UDP: %v", i, err)
+		}
+		node.update(t, ctx, render(both)[i])
+	}
+	apply([]uint16{port})
+	if err := testNodeServiceTCP(mixed, endpoint(port)); err != nil {
+		t.Fatalf("restored TCP port: %v", err)
 	}
 }
 
@@ -213,9 +304,8 @@ func echoNodeServiceTCP(listener net.Listener) {
 		go func() {
 			defer conn.Close()
 			conn.SetDeadline(time.Now().Add(5 * time.Second))
-			if data, err := io.ReadAll(io.LimitReader(conn, 256)); err == nil {
-				conn.Write(data)
-			}
+			// A streaming echo also acknowledges data before the port change.
+			io.Copy(conn, io.LimitReader(conn, 256))
 		}()
 	}
 }
@@ -258,7 +348,34 @@ func nativeNodeTestAddress(t *testing.T) string {
 	return listener.Addr().String()
 }
 
-func startNativeNode(t *testing.T, ctx context.Context, executable, dir, id string, config map[string]any) (string, func()) {
+type nativeNodeProcess struct {
+	api, running string
+	selector     *clientadapter.HTTPSelector
+	stop         func()
+}
+
+func (n *nativeNodeProcess) update(t *testing.T, ctx context.Context, config map[string]any) {
+	t.Helper()
+	config["experimental"] = map[string]any{"clash_api": map[string]any{"external_controller": strings.TrimPrefix(n.api, "http://"), "secret": "demo-api"}}
+	config["log"] = map[string]any{"level": "debug"}
+	body, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := n.selector.ApplyRuntimeAuthorization(ctx, n.running, string(body), n.running)
+	if err != nil || !result.Supported || !result.PermissionCurrent {
+		t.Fatalf("node port change required a restart or failed: %v", err)
+	}
+	if ready, err := n.selector.ReconcileRuntimeResources(ctx, result.Config); err != nil || !ready {
+		t.Fatalf("resources after port update: %v", err)
+	}
+	if err := n.selector.ConfirmRuntimePermissions(ctx, string(body)); err != nil {
+		t.Fatal(err)
+	}
+	n.running = result.Config
+}
+
+func startNativeNode(t *testing.T, ctx context.Context, executable, dir, id string, config map[string]any) *nativeNodeProcess {
 	t.Helper()
 	address := nativeNodeTestAddress(t)
 	apiOptions := map[string]any{"external_controller": "127.0.0.1:61800", "secret": "demo-api"}
@@ -330,7 +447,7 @@ func startNativeNode(t *testing.T, ctx context.Context, executable, dir, id stri
 	if ok, err := selector.ReconcileRuntimeResources(ready, string(body)); err != nil || !ok {
 		t.Fatalf("runtime sender descriptions were not ready: %v", err)
 	}
-	return api, stopProcess
+	return &nativeNodeProcess{api, string(body), selector, stopProcess}
 }
 
 func nativeNodeRetry(t *testing.T, ctx context.Context, check func() error) {
@@ -492,4 +609,55 @@ func testNodeServiceUDP(mixed, name string, port uint16) error {
 		}
 	}
 	return nil
+}
+
+// Exercise the accepted-view projection even on builders without the native binary.
+func TestNodeServicePortProjectionAcrossRoles(t *testing.T) {
+	resource := control.TransportResource{ID: "demo-resource", Kind: "wireguard", OwnerNodeID: "demo-gateway", ListenerID: "demo-resource", DialHost: "192.0.2.10", DialPort: 4567, AccessEnabled: true}
+	svc := control.NodeService{NodeID: "demo-target", Loopback: "127.0.0.1", TCPPorts: []uint16{4321}}
+	p := control.NodeServiceProjectionFixture(t, resource, svc)
+	for _, id := range []string{resource.OwnerNodeID, svc.NodeID, "demo-access"} {
+		render := func(port uint16) string {
+			p.NetworkIntent.Services[0].NodeService.TCPPorts = []uint16{port}
+			view, err := control.ProjectDeviceView(p, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := clientadapter.RuntimeSource(view, "demo-secret", id == "demo-access")
+			if err != nil {
+				t.Fatalf("%s: %v", id, err)
+			}
+			if id == resource.OwnerNodeID {
+				// The receiver's local listener comes from deployment inputs.
+				var prepared map[string]any
+				if err := json.Unmarshal([]byte(cfg), &prepared); err != nil {
+					t.Fatal(err)
+				}
+				prepared["endpoints"].([]any)[0].(map[string]any)["listen_port"] = 4568
+				body, err := json.Marshal(prepared)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg = string(body)
+			}
+			return cfg
+		}
+		before, after := render(4321), render(4322)
+		changes, hot, err := clientadapter.RuntimePermissionChanges(before, after)
+		if err != nil || !hot || len(changes) == 0 {
+			t.Fatalf("%s cannot apply a TCP port change: %v", id, err)
+		}
+		updated, err := clientadapter.WithRuntimePermissions(before, changes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updated, err = clientadapter.WithRuntimeResourceDescriptions(updated, after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changes, hot, err = clientadapter.RuntimePermissionChanges(updated, after)
+		if err != nil || !hot || len(changes) != 0 {
+			t.Fatalf("%s permission update did not converge: %v", id, err)
+		}
+	}
 }

@@ -115,7 +115,7 @@ func TestWindowsComponentReadbacksMeasureRunningFilesWithoutExpectations(t *test
 		}
 	}
 }
-func TestWindowsReportBindsActualServiceTargetAndLeavesOtherScopesUnknown(t *testing.T) {
+func TestWindowsReportBindsCurrentSelectionWithoutLocalSamples(t *testing.T) {
 	invite, envelope := windowsFixture(t)
 	public := invite.ControlProof.Genesis.Payload.(control.Genesis).ControlConfig.Members[0].PublicKey
 	lkg := envelope(public, 7, func(view *control.DeviceView) {
@@ -129,7 +129,7 @@ func TestWindowsReportBindsActualServiceTargetAndLeavesOtherScopesUnknown(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Runtime.State != "running" || report.Runtime.AppliedViewDigest != lkg.ViewDigest || len(report.Selections) != 1 || report.Selections[0].ServiceID != route.ServiceID || len(report.Observations) != 1 || report.Observations[0].Target != "https://demo.example/" || report.Observations[0].SpecDigest != route.SpecDigest || report.Observations[0].Validate() != nil {
+	if report.Runtime.State != "running" || report.Runtime.AppliedViewDigest != lkg.ViewDigest || len(report.Selections) != 1 || report.Selections[0].ServiceID != route.ServiceID || len(report.Observations) != 0 {
 		t.Fatal("report lost authenticated coordinates or coupled runtime to business failure")
 	}
 	first := windowsRuntimeFactsDigest(activation, nil)
@@ -144,14 +144,14 @@ func TestWindowsReportBindsActualServiceTargetAndLeavesOtherScopesUnknown(t *tes
 	activation.State.Preference = clientmodel.Preference{Schema: 3, PolicyID: route.PolicyID}
 	first = windowsRuntimeFactsDigest(activation, nil)
 	activation.State.Observations[0].Result = "available"
-	if first == windowsRuntimeFactsDigest(activation, nil) {
-		t.Fatal("actual result change lost")
+	if first != windowsRuntimeFactsDigest(activation, nil) {
+		t.Fatal("local observation invalidated unchanged access state")
 	}
 	lkg = envelope(public, 8, func(view *control.DeviceView) {
 		view.Services[0].ProbeURLs = []string{"https://demo.example/", "https://demo.example/other"}
 	})
 	report, err = windowsDeviceReport(&lkg, activation, nil, now)
-	if err != nil || len(report.Observations) != 1 || report.Observations[0].Target != "https://demo.example/" {
-		t.Fatal("another target erased or reinterpreted the original sample")
+	if err != nil || len(report.Observations) != 0 {
+		t.Fatal("diagnostic target changed the access report")
 	}
 }

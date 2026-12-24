@@ -18,23 +18,25 @@ type internetRangeFileStore interface {
 
 var ErrInternetRangeContentUnavailable = errors.New("authenticated Internet range content is unavailable")
 
-// FetchInternetRangeContent stages exact content before a caller commits the
-// signed View. On failure the old identity and all of its reusable bytes stay
-// intact. A failure here does not undo an authenticated withdrawal.
-func FetchInternetRangeContent(ctx context.Context, store IdentityStore, previous *control.DeviceViewEnvelope, envelope control.DeviceViewEnvelope) error {
+// stageInternetRangeContent stages exact content for an already authenticated
+// envelope before the caller commits it. A failure here does not undo an
+// authenticated withdrawal.
+func stageInternetRangeContent(ctx context.Context, store IdentityStore, previous *control.DeviceViewEnvelope, envelope control.DeviceViewEnvelope) error {
 	if envelope.View.InternetRanges == nil || len(*envelope.View.InternetRanges) == 0 {
 		return nil
-	}
-	if err := control.VerifyDeviceViewEnvelope(envelope, store.Invite()); err != nil {
-		return err
 	}
 	storage, ok := store.(internetRangeFileStore)
 	if !ok {
 		return errors.New("device store cannot persist authenticated Internet range content")
 	}
 	files := storage.InternetRangeFiles()
+	content := make(map[string]control.VerifiedInternetRange, len(*envelope.View.InternetRanges))
 	for _, ref := range *envelope.View.InternetRanges {
-		if _, err := files.LoadInternetRange(ref.Digest); err == nil {
+		if _, found := content[ref.Digest]; found {
+			continue
+		}
+		if verified, err := files.loadVerifiedRange(ref.Digest); err == nil {
+			content[ref.Digest] = verified
 			continue
 		}
 		request := control.DeviceInternetRangeRequest{Schema: 3, ServiceID: ref.ServiceID, Digest: ref.Digest}
@@ -59,9 +61,16 @@ func FetchInternetRangeContent(ctx context.Context, store IdentityStore, previou
 		if err := files.SaveInternetRange(ref.Digest, manifest); err != nil {
 			return err
 		}
+		stored, err := files.loadVerifiedRange(ref.Digest)
+		if err != nil {
+			return errors.Join(ErrInternetRangeContentUnavailable, err)
+		}
+		content[ref.Digest] = stored
 	}
-	_, err := files.Content(envelope.View)
-	return err
+	if err := control.CheckInternetRangePolicies(envelope.View, content); err != nil {
+		return errors.Join(ErrInternetRangeContentUnavailable, err)
+	}
+	return nil
 }
 
 func downloadInternetRange(ctx context.Context, connection net.Conn, request []byte, base protocol.InternetRangeManifest, digest string) (protocol.InternetRangeManifest, error) {

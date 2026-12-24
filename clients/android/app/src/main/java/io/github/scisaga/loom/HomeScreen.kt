@@ -44,7 +44,8 @@ internal data class HomeUiState(
     val selectedTab: HomeTab,
     val evidenceTime: Instant,
     val diagnostics: DiagnosticsUiState = DiagnosticsUiState(),
-    val pathTraffic: PathTrafficSnapshot? = null,
+    // Only the visible path rows need to recompose on each local readback.
+    val pathTraffic: () -> PathTrafficSnapshot? = { null },
     val scanning: Boolean = false,
     val activePermissionRestorationWarning: Boolean = false,
     val wideWindow: Boolean = false,

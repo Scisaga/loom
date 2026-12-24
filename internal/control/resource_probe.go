@@ -42,9 +42,16 @@ func (probe ResourceProbe) Target() string {
 // Stable candidate order makes the choice identical on client and receiver.
 // Local hybrid Link execution is deliberately excluded from this projection.
 func FirstHopProbes(view DeviceExecution) ([]ResourceProbe, error) {
+	probes, _, err := ProjectFirstHopProbes(view)
+	return probes, err
+}
+
+// ProjectFirstHopProbes derives the scheduled probes and their candidate
+// bindings together for callers that need both within one measurement round.
+func ProjectFirstHopProbes(view DeviceExecution) ([]ResourceProbe, map[string]ResourceProbe, error) {
 	byCandidate, err := CandidateFirstHopProbes(view)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	seen := map[string]bool{}
 	result := []ResourceProbe{}
@@ -59,7 +66,7 @@ func FirstHopProbes(view DeviceExecution) ([]ResourceProbe, error) {
 	sort.Slice(result, func(i, j int) bool {
 		return result[i].Resource.ID < result[j].Resource.ID || result[i].Resource.ID == result[j].Resource.ID && result[i].SpecDigest < result[j].SpecDigest
 	})
-	return result, nil
+	return result, byCandidate, nil
 }
 
 // CandidateFirstHopProbes binds paths using the currently sampled first login.

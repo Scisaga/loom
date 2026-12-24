@@ -134,13 +134,7 @@ func (r *segmentedRuntime) nodeDelivery(service Service) (map[string]any, error)
 		}
 	}
 	value := map[string]any{"service_id": service.ID, "node_id": route.NodeID, "gateway_id": route.GatewayNodeID,
-		"name": route.Name, "address": address.String(), "loopback": target.Loopback, "origins": origins}
-	if len(target.TCPPorts) != 0 {
-		value["tcp_ports"] = target.TCPPorts
-	}
-	if len(target.UDPPorts) != 0 {
-		value["udp_ports"] = target.UDPPorts
-	}
+		"name": route.Name, "address": address.String(), "origins": origins}
 	return value, nil
 }
 
@@ -188,23 +182,12 @@ func (r *segmentedRuntime) nodeCaptureRules(service Service) ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	rules := []any{}
-	for _, mapping := range []struct {
-		network string
-		ports   []uint16
-	}{{"tcp", service.NodeService.TCPPorts}, {"udp", service.NodeService.UDPPorts}} {
-		if len(mapping.ports) == 0 {
-			continue
-		}
-		rules = append(rules, map[string]any{"type": "logical", "mode": "and",
-			"rules": []any{map[string]any{"network": []string{mapping.network}, "port": mapping.ports},
-				map[string]any{"type": "logical", "mode": "or", "rules": []any{
-					map[string]any{"domain": []string{route.Name}},
-					map[string]any{"ip_cidr": []string{netip.PrefixFrom(address, 128).String()}},
-				}}},
-			"outbound": service.Scope()})
-	}
-	return rules, nil
+	// The address identifies a node. The current protocol/port assignment
+	// disambiguates its services in the native permission projection.
+	return []any{map[string]any{"type": "logical", "mode": "or", "rules": []any{
+		map[string]any{"domain": []string{route.Name}},
+		map[string]any{"ip_cidr": []string{netip.PrefixFrom(address, 128).String()}},
+	}, "outbound": service.Scope()}}, nil
 }
 
 type NodeServiceRoute struct {

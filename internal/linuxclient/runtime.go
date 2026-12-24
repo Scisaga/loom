@@ -428,46 +428,51 @@ func selectionReport(ctx context.Context, lkg control.DeviceViewEnvelope, activa
 			return control.DeviceReport{}, err
 		}
 	}
-	observations := append([]control.Observation{}, links...)
-	observations = append(observations, activation.State.ResourceObservations...)
-	if !readback.HasCurrentPermissions(lkg.ViewDigest) {
-		observations = []control.Observation{}
-	}
-	// Only an actual authenticated target sample becomes a wire observation.
-	// Targetless old caches and custom diagnostics grant no business health.
-	execution, err := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(activation.State.Preference, lkg.View))
-	if err != nil {
-		return control.DeviceReport{}, err
-	}
-	for _, group := range execution.BusinessProbeTargets {
-		if !complete {
-			break
+	observations := []control.Observation{}
+	if len(lkg.View.Responsibilities) == 1 && lkg.View.Responsibilities[0] == "access" {
+		counters = nil
+	} else {
+		observations = append([]control.Observation{}, links...)
+		observations = append(observations, activation.State.ResourceObservations...)
+		if !readback.HasCurrentPermissions(lkg.ViewDigest) {
+			observations = []control.Observation{}
 		}
-		for _, value := range activation.State.Observations {
-			if !slices.Contains(group.Targets, value.Target) || value.NetworkGeneration != activation.State.NetworkGeneration {
-				continue
+		// Only an actual authenticated target sample becomes a wire observation.
+		// Targetless old caches and custom diagnostics grant no business health.
+		execution, err := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(activation.State.Preference, lkg.View))
+		if err != nil {
+			return control.DeviceReport{}, err
+		}
+		for _, group := range execution.BusinessProbeTargets {
+			if !complete {
+				break
 			}
-			for _, route := range execution.Routes {
-				if route.ID != value.CandidateID || route.ServiceID != group.ServiceID || value.Scope != control.AccessSelectorScope || value.Action != "https_request" {
+			for _, value := range activation.State.Observations {
+				if !slices.Contains(group.Targets, value.Target) || value.NetworkGeneration != activation.State.NetworkGeneration {
 					continue
 				}
-				observed, e1 := time.Parse(time.RFC3339, value.ObservedAt)
-				until, e2 := time.Parse(time.RFC3339, value.ValidUntil)
-				if e1 != nil || e2 != nil {
-					continue
+				for _, route := range execution.Routes {
+					if route.ID != value.CandidateID || route.ServiceID != group.ServiceID || value.Scope != control.AccessSelectorScope || value.Action != "https_request" {
+						continue
+					}
+					observed, e1 := time.Parse(time.RFC3339, value.ObservedAt)
+					until, e2 := time.Parse(time.RFC3339, value.ValidUntil)
+					if e1 != nil || e2 != nil {
+						continue
+					}
+					duration := value.MetricMillis
+					observations = append(observations, control.Observation{Level: "service", ServiceID: route.ServiceID, CandidateID: route.ID, Target: value.Target, Action: "https_request", SpecDigest: route.SpecDigest, NetworkGeneration: activation.State.NetworkGeneration, Result: value.Result, ObservedAt: observed.UnixMilli(), ValidUntil: until.UnixMilli(), DurationMS: &duration})
 				}
-				duration := value.MetricMillis
-				observations = append(observations, control.Observation{Level: "service", ServiceID: route.ServiceID, CandidateID: route.ID, Target: value.Target, Action: "https_request", SpecDigest: route.SpecDigest, NetworkGeneration: activation.State.NetworkGeneration, Result: value.Result, ObservedAt: observed.UnixMilli(), ValidUntil: until.UnixMilli(), DurationMS: &duration})
 			}
 		}
-	}
-	order := func(value control.Observation) string {
-		return strings.Join([]string{value.Level, value.ServiceID, value.CandidateID, value.ResourceID, value.LinkID, value.Target, value.Action, value.SpecDigest}, "\x00")
-	}
-	sort.Slice(observations, func(i, j int) bool { return order(observations[i]) < order(observations[j]) })
-	observations, err = clientadapter.CurrentReportObservations(observations, activation.State.NetworkGeneration, at.UnixMilli())
-	if err != nil {
-		return control.DeviceReport{}, err
+		order := func(value control.Observation) string {
+			return strings.Join([]string{value.Level, value.ServiceID, value.CandidateID, value.ResourceID, value.LinkID, value.Target, value.Action, value.SpecDigest}, "\x00")
+		}
+		sort.Slice(observations, func(i, j int) bool { return order(observations[i]) < order(observations[j]) })
+		observations, err = clientadapter.CurrentReportObservations(observations, activation.State.NetworkGeneration, at.UnixMilli())
+		if err != nil {
+			return control.DeviceReport{}, err
+		}
 	}
 	report.LocalNetworks, _ = collectLocalNetworks(ctx, lkg.View)
 	report.ReportedAt, report.ViewDigest, report.NetworkGeneration = at.UnixMilli(), lkg.ViewDigest, activation.State.NetworkGeneration
@@ -724,13 +729,13 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 			server.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 			serverLog := probeNativeOutput(options)
 			server.Stdout, server.Stderr = serverLog, serverLog
-			if err := server.Start(); err != nil {
+			process, err := startRuntimeProcess(ctx, server, cancelGeneration)
+			if err != nil {
 				return err
 			}
 			resourcePID = server.Process.Pid
-			serverDone = make(chan error, 1)
-			go func() { serverDone <- server.Wait(); close(serverDone) }()
-			defer func() { retErr = errors.Join(retErr, stopProcess(server, serverDone)) }()
+			serverDone = process.done
+			defer func() { retErr = process.finish("resource_process", retErr) }()
 			if err := waitTransportResources(ctx, lkg.View, executions, resourcePID, options.Now, serverDone); err != nil {
 				return err
 			}
@@ -752,13 +757,17 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 		}
 		commandLog := probeNativeOutput(options)
 		command.Stdout, command.Stderr = commandLog, commandLog
-		if err := command.Start(); err != nil {
+		process, err := startRuntimeProcess(ctx, command, cancelGeneration)
+		if err != nil {
 			return err
 		}
 		pid = command.Process.Pid
-		done = make(chan error, 1)
-		go func() { done <- command.Wait(); close(done) }()
-		defer func() { retErr = errors.Join(retErr, stopProcess(command, done)) }()
+		done = process.done
+		operation := "access_process"
+		if !hasAccess {
+			operation = "resource_process"
+		}
+		defer func() { retErr = process.finish(operation, retErr) }()
 		if options.Capture == "tun" {
 			options.captureNamespace, err = captureNamespace(ctx, command, options.SingBox, command.ExtraFiles[2], done)
 			if err != nil {
@@ -824,7 +833,8 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 	}
 	var forwardSelector *clientadapter.HTTPSelector
 	var forwardMemory map[string]clientmodel.SelectionMemory
-	needsSharedMeasurements := hasAccess || slices.Contains(lkg.View.Responsibilities, "forward")
+	accessOnly := hasAccess && len(lkg.View.Responsibilities) == 1
+	needsSharedMeasurements := slices.Contains(lkg.View.Responsibilities, "forward")
 	if hasRuntime && slices.Contains(lkg.View.Responsibilities, "forward") {
 		forwardConfig := config
 		if serverConfig != "" {
@@ -862,11 +872,14 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 		}
 	}
 	var privateWorkers sync.WaitGroup
-	privateWorkers.Add(3)
-	go func() {
-		defer privateWorkers.Done()
-		refreshPrivateLinkObservations(ctx, store, linkRequests, linkResults, routingDiagnostic)
-	}()
+	privateWorkers.Add(2)
+	if needsSharedMeasurements {
+		privateWorkers.Add(1)
+		go func() {
+			defer privateWorkers.Done()
+			refreshPrivateLinkObservations(ctx, store, linkRequests, linkResults, routingDiagnostic)
+		}()
+	}
 	go func() {
 		defer privateWorkers.Done()
 		refreshPrivateConfiguration(ctx, store, refreshRequests, refreshNotices, privateFailures, cancelGeneration, interruptWork)
@@ -1113,7 +1126,8 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 			sort.Strings(result)
 			return result
 		}
-		if !reflect.DeepEqual(coordinates(lkg.View), coordinates(current.View)) {
+		if accessOnly != (len(current.View.Responsibilities) == 1 && current.View.Responsibilities[0] == "access") ||
+			!reflect.DeepEqual(coordinates(lkg.View), coordinates(current.View)) {
 			return false, errCertifiedViewChanged
 		}
 		authorizationChanged := !sameExecution(current)
@@ -1273,6 +1287,12 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 			return err
 		}
 		local.Preference = store.Preference()
+		if accessOnly {
+			// Previously saved measurements are disposable. Never import them
+			// into a new selection or a signed access report.
+			local.ResourceObservations = nil
+			local.Observations = []clientmodel.Observation{}
+		}
 		local.SelectionMemory = selectionMemory
 		local.NativeObservations = nativeObservations
 		var onlyScopes []string
@@ -1301,11 +1321,6 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 				linkObservations = append(linkObservations, sample)
 			}
 		}
-		currentIDs := []string{}
-		execution, err := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(local.Preference, lkg.View))
-		if err != nil {
-			return err
-		}
 		if hasAccess {
 			routes, err = clientadapter.AccessCandidates(lkg.View, clientmodel.MeasurementPolicies(local.Preference, lkg.View))
 			if err != nil {
@@ -1324,7 +1339,6 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 			local = activation.State
 			selectionMemory = activation.State.SelectionMemory
 			nativeActivation, nativeObservations = activation, activation.State.NativeObservations
-			currentIDs = clientadapter.MeasurementCandidates(activation.Selections, selectionMemory, generation)
 			readback := control.RuntimeReadback{State: "running", AppliedViewDigest: lkg.ViewDigest}
 			if !wgListenerConfirmed {
 				readback = control.RuntimeReadback{State: "unknown", ErrorCode: "resource_ownership"}
@@ -1336,111 +1350,47 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 				return err
 			}
 		}
-		firstHops := map[clientmodel.ResourceSampleRef]bool{}
-		for _, route := range routes {
-			if route.FirstHop != nil {
-				firstHops[*route.FirstHop] = true
-			}
-		}
-		previousSamples := []control.Observation{}
-		for _, value := range append(append([]control.Observation{}, nodeMeasurements...), local.ResourceObservations...) {
-			ref := clientmodel.ResourceSampleRef{ResourceID: value.ResourceID, Target: value.Target, Action: value.Action, SpecDigest: value.SpecDigest}
-			if value.NetworkGeneration == generation && (value.Level != "resource" || firstHops[ref]) {
-				previousSamples = append(previousSamples, value)
-			}
-		}
-		progress := func(batch []control.Observation) error {
-			changedResource, changedLink := false, false
-			for _, value := range batch {
-				changedResource = changedResource || value.Level == "resource"
-				changedLink = changedLink || value.Level == "link"
-			}
-			// Egress URL results are reported together at round completion.
-			// They do not rerender the local access/forward graph per URL.
-			if !changedResource && !changedLink {
-				return nil
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			// UI/CLI changes can arrive while probes run. Reuse the store's
-			// authenticated-byte cache, but never apply an old preference.
-			if _, err := store.Reload(); err != nil {
-				return errors.Join(errCertifiedPersistence, err)
-			}
-			currentGeneration, err := options.Generation()
+		reportMeasurements := []control.Observation{}
+		if !accessOnly {
+			currentIDs := []string{}
+			execution, err := control.ProjectDeviceCandidates(lkg.View, clientmodel.MeasurementPolicies(local.Preference, lkg.View))
 			if err != nil {
 				return err
 			}
-			current := store.LKG()
-			if current == nil || current.ViewDigest != lkg.ViewDigest || currentGeneration != generation || !store.Preference().Equal(local.Preference) {
-				return clientadapter.ErrSelectionSuperseded
+			if hasAccess {
+				currentIDs = clientadapter.MeasurementCandidates(activation.Selections, selectionMemory, generation)
 			}
-			nodeMeasurements = clientadapter.MergeNodeMeasurements(previousSamples, batch)
-			previousSamples = nodeMeasurements
-			resources, links := []control.Observation{}, []control.Observation{}
-			for _, value := range nodeMeasurements {
-				if value.Level == "resource" {
-					resources = append(resources, value)
-				} else if value.Level == "link" || value.Level == "egress" {
-					links = append(links, value)
+			firstHops := map[clientmodel.ResourceSampleRef]bool{}
+			for _, route := range routes {
+				if route.FirstHop != nil {
+					firstHops[*route.FirstHop] = true
 				}
 			}
-			if changedLink && forwardSelector != nil {
-				nextMemory, forwardErr := forwardSelector.OptimizeForwarding(diagnosticContext, lkg.View, nodeMeasurements, remoteLinks, generation, options.Now(), forwardMemory)
-				if errors.Is(forwardErr, clientadapter.ErrResourcesNotReady) {
-					resourcesReady = false
-				} else if forwardErr != nil {
-					return forwardErr
-				} else {
-					forwardMemory = nextMemory
+			previousSamples := []control.Observation{}
+			for _, value := range append(append([]control.Observation{}, nodeMeasurements...), local.ResourceObservations...) {
+				ref := clientmodel.ResourceSampleRef{ResourceID: value.ResourceID, Target: value.Target, Action: value.Action, SpecDigest: value.SpecDigest}
+				if value.NetworkGeneration == generation && (value.Level != "resource" || firstHops[ref]) {
+					previousSamples = append(previousSamples, value)
 				}
 			}
-			if !hasAccess || !changedResource && !changedLink {
-				return nil
-			}
-			local.ResourceObservations = resources
-			// The initial activation already built the graph for this View.
-			activation, err = activateWithLinkSamples(diagnosticContext, selector, routes, local, links, remoteLinks, selectedProbeURLs(lkg.View, local.Preference), options.Now, clientmodel.SelectorScopes(lkg.View)...)
-			if errors.Is(err, clientadapter.ErrResourcesNotReady) {
-				resourcesReady = false
-				return nil
-			}
-			if err != nil && !errors.Is(err, clientmodel.ErrNoUsableCandidate) {
-				return err
-			}
-			local = activation.State
-			selectionMemory = local.SelectionMemory
-			nativeActivation, nativeObservations = activation, local.NativeObservations
-			if !resourcesReady {
-				resourcesReady, err = reconcileResources(ctx)
-				if err != nil {
-					return err
+			progress := func(batch []control.Observation) error {
+				changedResource, changedLink := false, false
+				for _, value := range batch {
+					changedResource = changedResource || value.Level == "resource"
+					changedLink = changedLink || value.Level == "link"
 				}
-			}
-			readback := control.RuntimeReadback{State: "running", AppliedViewDigest: lkg.ViewDigest}
-			if !wgListenerConfirmed {
-				readback = control.RuntimeReadback{State: "unknown", ErrorCode: "resource_ownership"}
-			} else if !resourcesReady {
-				readback = control.RuntimeReadback{State: "unknown", ErrorCode: "resources_pending"}
-			}
-			readback = permissionReadback(lkg, readback)
-			return WriteStatus(options.Status, runtimeStatus(lkg, activation, false, readback))
-		}
-		forwardPriorities, err := clientadapter.ForwardMeasurementLinks(execution, forwardMemory, generation)
-		if err != nil {
-			return err
-		}
-		currentIDs = append(currentIDs, forwardPriorities...)
-		var recovery *clientadapter.TCPRecoveryInput
-		if nativeSelector, ok := selector.(*clientadapter.HTTPSelector); ok && hasAccess {
-			recovery = &clientadapter.TCPRecoveryInput{Selector: nativeSelector, Routes: routes, State: adapterState(local, linkObservations, remoteLinks)}
-			recovery.Progress = func(batch []clientmodel.Observation) error {
+				// Egress URL results are reported together at round completion.
+				// They do not rerender the local access/forward graph per URL.
+				if !changedResource && !changedLink {
+					return nil
+				}
 				if err := ctx.Err(); err != nil {
 					return err
 				}
+				// UI/CLI changes can arrive while probes run. Reuse the store's
+				// authenticated-byte cache, but never apply an old preference.
 				if _, err := store.Reload(); err != nil {
-					return err
+					return errors.Join(errCertifiedPersistence, err)
 				}
 				currentGeneration, err := options.Generation()
 				if err != nil {
@@ -1450,11 +1400,32 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 				if current == nil || current.ViewDigest != lkg.ViewDigest || currentGeneration != generation || !store.Preference().Equal(local.Preference) {
 					return clientadapter.ErrSelectionSuperseded
 				}
-				local.NativeObservations, err = clientadapter.AcceptTCPRecovery(diagnosticContext, selector, recovery.State, adapterState(local, linkObservations, remoteLinks), routes, batch, options.Now)
-				if err != nil {
-					return err
+				nodeMeasurements = clientadapter.MergeNodeMeasurements(previousSamples, batch)
+				previousSamples = nodeMeasurements
+				resources, links := []control.Observation{}, []control.Observation{}
+				for _, value := range nodeMeasurements {
+					if value.Level == "resource" {
+						resources = append(resources, value)
+					} else if value.Level == "link" || value.Level == "egress" {
+						links = append(links, value)
+					}
 				}
-				activation, err = activateWithLinkSamples(diagnosticContext, selector, routes, local, linkObservations, remoteLinks, selectedProbeURLs(lkg.View, local.Preference), options.Now, clientmodel.SelectorScopes(lkg.View)...)
+				if changedLink && forwardSelector != nil {
+					nextMemory, forwardErr := forwardSelector.OptimizeForwarding(diagnosticContext, lkg.View, nodeMeasurements, remoteLinks, generation, options.Now(), forwardMemory)
+					if errors.Is(forwardErr, clientadapter.ErrResourcesNotReady) {
+						resourcesReady = false
+					} else if forwardErr != nil {
+						return forwardErr
+					} else {
+						forwardMemory = nextMemory
+					}
+				}
+				if !hasAccess || !changedResource && !changedLink {
+					return nil
+				}
+				local.ResourceObservations = resources
+				// The initial activation already built the graph for this View.
+				activation, err = activateWithLinkSamples(diagnosticContext, selector, routes, local, links, remoteLinks, selectedProbeURLs(lkg.View, local.Preference), options.Now, clientmodel.SelectorScopes(lkg.View)...)
 				if errors.Is(err, clientadapter.ErrResourcesNotReady) {
 					resourcesReady = false
 					return nil
@@ -1463,43 +1434,101 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 					return err
 				}
 				local = activation.State
-				selectionMemory, nativeObservations, nativeActivation = local.SelectionMemory, local.NativeObservations, activation
+				selectionMemory = local.SelectionMemory
+				nativeActivation, nativeObservations = activation, local.NativeObservations
+				if !resourcesReady {
+					resourcesReady, err = reconcileResources(ctx)
+					if err != nil {
+						return err
+					}
+				}
+				readback := control.RuntimeReadback{State: "running", AppliedViewDigest: lkg.ViewDigest}
+				if !wgListenerConfirmed {
+					readback = control.RuntimeReadback{State: "unknown", ErrorCode: "resource_ownership"}
+				} else if !resourcesReady {
+					readback = control.RuntimeReadback{State: "unknown", ErrorCode: "resources_pending"}
+				}
+				readback = permissionReadback(lkg, readback)
+				return WriteStatus(options.Status, runtimeStatus(lkg, activation, false, readback))
+			}
+			forwardPriorities, err := clientadapter.ForwardMeasurementLinks(execution, forwardMemory, generation)
+			if err != nil {
+				return err
+			}
+			currentIDs = append(currentIDs, forwardPriorities...)
+			var recovery *clientadapter.TCPRecoveryInput
+			if nativeSelector, ok := selector.(*clientadapter.HTTPSelector); ok && hasAccess {
+				recovery = &clientadapter.TCPRecoveryInput{Selector: nativeSelector, Routes: routes, State: adapterState(local, linkObservations, remoteLinks)}
+				recovery.Progress = func(batch []clientmodel.Observation) error {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					if _, err := store.Reload(); err != nil {
+						return err
+					}
+					currentGeneration, err := options.Generation()
+					if err != nil {
+						return err
+					}
+					current := store.LKG()
+					if current == nil || current.ViewDigest != lkg.ViewDigest || currentGeneration != generation || !store.Preference().Equal(local.Preference) {
+						return clientadapter.ErrSelectionSuperseded
+					}
+					local.NativeObservations, err = clientadapter.AcceptTCPRecovery(diagnosticContext, selector, recovery.State, adapterState(local, linkObservations, remoteLinks), routes, batch, options.Now)
+					if err != nil {
+						return err
+					}
+					activation, err = activateWithLinkSamples(diagnosticContext, selector, routes, local, linkObservations, remoteLinks, selectedProbeURLs(lkg.View, local.Preference), options.Now, clientmodel.SelectorScopes(lkg.View)...)
+					if errors.Is(err, clientadapter.ErrResourcesNotReady) {
+						resourcesReady = false
+						return nil
+					}
+					if err != nil && !errors.Is(err, clientmodel.ErrNoUsableCandidate) {
+						return err
+					}
+					local = activation.State
+					selectionMemory, nativeObservations, nativeActivation = local.SelectionMemory, local.NativeObservations, activation
+					return nil
+				}
+			}
+			timing := clientadapter.DefaultMeasurementTiming
+			if hasAccess && resourcesReady {
+				active := clientadapter.Activation{State: adapterState(local, linkObservations, remoteLinks), Selections: activation.Selections, BlockedScopes: activation.BlockedScopes}
+				timing = clientadapter.DesktopMeasurementTiming(diagnosticContext, execution, active, currentIDs, previousSamples, remoteLinks, generation, options.Now())
+			}
+			samples, err := clientadapter.ObserveNodeMeasurements(diagnosticContext, execution, currentIDs, previousSamples, generation, options.Now, timing, progress, recovery)
+			if errors.Is(err, clientadapter.ErrSelectionSuperseded) {
 				return nil
 			}
-		}
-		samples, err := clientadapter.ObserveNodeMeasurements(diagnosticContext, execution, currentIDs, previousSamples, generation, options.Now, clientadapter.DefaultMeasurementTiming, progress, recovery)
-		if errors.Is(err, clientadapter.ErrSelectionSuperseded) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		nodeMeasurements = samples
-		if forwardSelector != nil {
-			nextMemory, forwardErr := forwardSelector.OptimizeForwarding(diagnosticContext, lkg.View, samples, remoteLinks, generation, options.Now(), forwardMemory)
-			if errors.Is(forwardErr, clientadapter.ErrResourcesNotReady) {
-				resourcesReady = false
-			} else if forwardErr != nil {
-				return forwardErr
-			} else {
-				forwardMemory = nextMemory
+			if err != nil {
+				return err
 			}
-		}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			nodeMeasurements = samples
+			if forwardSelector != nil {
+				nextMemory, forwardErr := forwardSelector.OptimizeForwarding(diagnosticContext, lkg.View, samples, remoteLinks, generation, options.Now(), forwardMemory)
+				if errors.Is(forwardErr, clientadapter.ErrResourcesNotReady) {
+					resourcesReady = false
+				} else if forwardErr != nil {
+					return forwardErr
+				} else {
+					forwardMemory = nextMemory
+				}
+			}
 
-		linkObservations = []control.Observation{}
-		reportMeasurements := []control.Observation{}
-		local.ResourceObservations = nil
-		for _, sample := range samples {
-			if sample.Level == "resource" {
-				local.ResourceObservations = append(local.ResourceObservations, sample)
-			} else {
-				reportMeasurements = append(reportMeasurements, sample)
-			}
-			if sample.Level == "link" || sample.Level == "egress" {
-				linkObservations = append(linkObservations, sample)
+			linkObservations = []control.Observation{}
+			local.ResourceObservations = nil
+			for _, sample := range samples {
+				if sample.Level == "resource" {
+					local.ResourceObservations = append(local.ResourceObservations, sample)
+				} else {
+					reportMeasurements = append(reportMeasurements, sample)
+				}
+				if sample.Level == "link" || sample.Level == "egress" {
+					linkObservations = append(linkObservations, sample)
+				}
 			}
 		}
 		if err := (*transaction).readbackNative(); err != nil {
@@ -1510,7 +1539,9 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 			readback = control.RuntimeReadback{State: "running", AppliedViewDigest: lkg.ViewDigest}
 		}
 		if pid != 0 {
-			if hasAccess {
+			// Only a node measurement round can change the routing inputs
+			// between initial activation and publishing this readback.
+			if hasAccess && !accessOnly {
 				activation, err = activateServicesWithLinkSamples(diagnosticContext, options, lkg.View, selector, routes, local, linkObservations, remoteLinks, false, onlyScopes...)
 				if errors.Is(err, clientadapter.ErrSelectionSuperseded) {
 					return nil
@@ -1588,7 +1619,7 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 		nativeObservations = activation.State.NativeObservations
 		nativeActivation = activation
 		var counters *control.WireGuardCounters
-		if readback.State == "running" {
+		if readback.State == "running" && !accessOnly {
 			counters, _ = clientadapter.ObserveWireGuardCounters(diagnosticContext, lkg.View, options.Now)
 		}
 		report, err := selectionReport(ctx, *lkg, activation, options.Now(), components, readback, reportMeasurements, counters)
@@ -1600,6 +1631,9 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 			multipath, _ := clientadapter.ObserveMultipath(diagnosticContext)
 			clientadapter.SetMultipathReport(&report, lkg.View, multipath)
 			status.Multipath = report.Multipath
+			if accessOnly {
+				report.Multipath = nil
+			}
 		}
 		status.PossiblePermissionRestoration = store.PossiblePermissionRestoration()
 		if err := WriteStatus(options.Status, status); err != nil {
@@ -1636,10 +1670,10 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 		select {
 		case <-ctx.Done():
 			return nil
-		case err := <-done:
-			return processFailure("access_process", err)
-		case err := <-serverDone:
-			return processFailure("resource_process", err)
+		case <-done:
+			return nil
+		case <-serverDone:
+			return nil
 		case notice := <-refreshNotices:
 			fmt.Fprint(options.Log, notice)
 			refreshAgain = false
@@ -1650,6 +1684,9 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 			if ctx.Err() == nil {
 				if err := writeReportConfirmation(options.Status, pendingReport, result); err != nil {
 					return err
+				}
+				if result.err != nil && result.attempt == pendingReport {
+					pendingReport = nil
 				}
 			}
 			continue
@@ -1718,6 +1755,7 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 				return statusErr
 			}
 			if status.ViewDigest == lkg.ViewDigest && status.NetworkGeneration == generation && status.Preference.Equal(next.State.Preference) && status.Runtime == "running" {
+				pendingReport = nil
 				status.Selections = next.Selections
 				status.Reported = false
 				if err := WriteStatus(options.Status, status); err != nil {
@@ -1726,6 +1764,8 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 			}
 			continue
 		case <-options.Reload:
+			// Explicit reload includes local transport input changes.
+			pendingReport = nil
 		}
 		if _, err := store.Reload(); err != nil {
 			return errors.Join(errCertifiedPersistence, err)
@@ -1760,17 +1800,29 @@ func runGeneration(ctx context.Context, options Options, store *deviceclient.Sto
 		if needsSharedMeasurements {
 			offerLatest(linkRequests, struct{}{})
 		}
-		if !wgListenerConfirmed {
-			if err := update(true); err != nil {
+		if accessOnly && resourcesReady && permissionCurrent && wgListenerConfirmed && pendingReport != nil &&
+			!runtimeHasLocalNetwork(lkg.View) && len(lkg.View.NodeServiceRoutes) == 0 && len(executions) == 0 {
+			generation, err := options.Generation()
+			if err != nil {
 				return err
 			}
-			continue
+			if pendingReport.status.PossiblePermissionRestoration == store.PossiblePermissionRestoration() &&
+				unchangedAccessInput(pendingReport.status, lkg, generation, store.Preference()) {
+				continue
+			}
 		}
-
 		if err := update(true); err != nil {
 			return err
 		}
 	}
+}
+
+// This predicate is used only after checking current permissions and local
+// listener inputs. An unconfirmed or invalidated report is retried separately.
+func unchangedAccessInput(last Status, current *control.DeviceViewEnvelope, generation string, preference clientmodel.Preference) bool {
+	return current != nil && last.Runtime == "running" && last.ViewDigest == current.ViewDigest &&
+		last.NetworkGeneration == generation && last.Preference.Equal(preference) &&
+		reflect.DeepEqual(last.FactFrontier, current.FactFrontier)
 }
 
 func writeInactiveStatus(store *deviceclient.Store, options Options, state string) (Status, error) {
@@ -1820,7 +1872,14 @@ func reportStoppedRuntime(ctx context.Context, store *deviceclient.Store, option
 	return writeReportConfirmation(options.Status, attempt, runtimeReportResult{attempt: attempt, err: err})
 }
 
-func waitForRepair(ctx context.Context, store *deviceclient.Store, options Options, failure error) error {
+func waitForRepair(ctx context.Context, store *deviceclient.Store, options Options, failure error, retryDelay time.Duration) error {
+	if retryDelay > 0 {
+		// Report the outage promptly, but bound private I/O by the deadline
+		// for rebuilding local execution.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, retryDelay)
+		defer cancel()
+	}
 	components, _ := linuxComponentReadbacks(ctx, 0)
 	for {
 		status, err := writeInactiveStatus(store, options, "error")
@@ -1896,7 +1955,9 @@ func Run(ctx context.Context, options Options) (retErr error) {
 	}
 	var transaction *wireGuardTransaction
 	var previous *control.DeviceViewEnvelope
+	var retryDelay time.Duration
 	for {
+		started := time.Now()
 		before := store.LKG()
 		err := runGeneration(ctx, options, store, previous, &transaction)
 		if errors.Is(err, errCertifiedViewChanged) && !errors.Is(err, errRuntimeCleanup) && ctx.Err() == nil {
@@ -1936,11 +1997,24 @@ func Run(ctx context.Context, options Options) (retErr error) {
 		if err == nil {
 			return nil
 		}
-		if err := waitForRepair(ctx, store, options, err); err != nil {
+		if safeRuntimeFailure(err).class == "process_exit" {
+			if time.Since(started) >= time.Minute {
+				retryDelay = 0
+			}
+			retryDelay = min(30*time.Second, max(time.Second, 2*retryDelay))
+		} else {
+			retryDelay = 0
+		}
+		if err := waitForRepair(ctx, store, options, err, retryDelay); err != nil {
 			return err
 		}
 		if ctx.Err() != nil {
 			return reportStoppedRuntime(ctx, store, options)
+		}
+		if retryDelay > 0 {
+			if _, err := store.Reload(); err != nil {
+				return errors.Join(errCertifiedPersistence, err)
+			}
 		}
 	}
 }
@@ -2080,30 +2154,41 @@ func writeNativeResourceConfig(path, source string) error {
 }
 
 func stopProcess(command *exec.Cmd, done <-chan error) error {
+	_, err := terminateRuntimeProcess(command, done)
+	return err
+}
+
+func terminateRuntimeProcess(command *exec.Cmd, done <-chan error) (os.Signal, error) {
 	// Wait completion, including a nonzero process exit, proves termination.
 	// Signal delivery alone does not.
 	select {
 	case <-done:
-		return nil
+		return nil, nil
 	default:
 	}
 	if command.Process == nil {
-		return errors.Join(errRuntimeCleanup, errors.New("runtime process handle is absent"))
+		return nil, errors.Join(errRuntimeCleanup, errors.New("runtime process handle is absent"))
 	}
-	_ = command.Process.Signal(os.Interrupt)
+	var sent os.Signal
+	if err := command.Process.Signal(os.Interrupt); err == nil {
+		sent = os.Interrupt
+	}
 	timer := time.NewTimer(10 * time.Second)
 	defer timer.Stop()
 	select {
 	case <-done:
-		return nil
+		return sent, nil
 	case <-timer.C:
 	}
 	killErr := command.Process.Kill()
+	if killErr == nil {
+		sent = os.Kill
+	}
 	timer.Reset(3 * time.Second)
 	select {
 	case <-done:
-		return nil
+		return sent, nil
 	case <-timer.C:
-		return errors.Join(errRuntimeCleanup, errors.New("runtime termination could not be verified"), killErr)
+		return sent, errors.Join(errRuntimeCleanup, errors.New("runtime termination could not be verified"), killErr)
 	}
 }

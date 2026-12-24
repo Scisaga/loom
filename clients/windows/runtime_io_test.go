@@ -205,3 +205,15 @@ func TestWindowsResourceCompletionInvalidatesPendingReportAndItsACK(t *testing.T
 		t.Fatal("an unconfirmed permission acquired a report proof")
 	}
 }
+
+func TestWindowsReportsOnlyRuntimeTransitions(t *testing.T) {
+	const a, b, view = "demo-a", "demo-b", "demo-view"
+	inFlight := &windowsReportAttempt{report: control.DeviceReport{ViewDigest: view}, facts: b}
+	if !windowsReportAlreadyQueued(nil, view, a, view, a) || !windowsReportAlreadyQueued(inFlight, view, a, view, b) {
+		t.Fatal("repeated a stable acknowledgement or pending delivery")
+	}
+	if windowsReportAlreadyQueued(inFlight, view, a, view, a) || windowsReportAlreadyQueued(nil, view, a, view, b) ||
+		windowsReportAlreadyQueued(nil, view, a, "demo-next", a) || windowsReportAlreadyQueued(nil, "", "", view, a) {
+		t.Fatal("lost a state reversal, view change or retry")
+	}
+}

@@ -10,6 +10,7 @@ import (
 
 	"loom/internal/clientadapter"
 	"loom/internal/control"
+	"loom/internal/deviceclient"
 )
 
 func androidConnectedUnderlayPrefixes(body []byte) (*[]string, error) {
@@ -29,15 +30,48 @@ type AndroidSocketProtector interface {
 var androidUnderlay struct {
 	sync.RWMutex
 	protector AndroidSocketProtector
+	dns       *deviceclient.EndpointDNSCache
+	follow    *deviceclient.ConfigurationFollow
 }
 
 func SetAndroidSocketProtector(protector AndroidSocketProtector) {
 	androidUnderlay.Lock()
 	defer androidUnderlay.Unlock()
 	androidUnderlay.protector = protector
+	clearAndroidEndpointBinding()
+}
+
+func clearAndroidEndpointBinding() {
+	if androidUnderlay.follow != nil {
+		androidUnderlay.follow.Close()
+		androidUnderlay.follow = nil
+	}
+	if androidUnderlay.dns != nil {
+		androidUnderlay.dns.Close()
+	}
+	androidUnderlay.dns = nil
+}
+
+// ResetAndroidEndpointDNS is called when the VPN changes its actual underlay
+// binding. Cancel old configuration waits and discard their connection and DNS.
+func ResetAndroidEndpointDNS(bound bool) {
+	androidUnderlay.Lock()
+	defer androidUnderlay.Unlock()
+	clearAndroidEndpointBinding()
+	if bound && androidUnderlay.protector != nil {
+		androidUnderlay.dns = new(deviceclient.EndpointDNSCache)
+		androidUnderlay.follow = deviceclient.NewConfigurationFollow()
+	}
 }
 
 func androidNetworkContext() context.Context {
+	return androidUnderlayContext(false)
+}
+
+func androidUnderlayContext(configurationWait bool) context.Context {
+	androidUnderlay.RLock()
+	dns, follow := androidUnderlay.dns, androidUnderlay.follow
+	androidUnderlay.RUnlock()
 	dialer := &net.Dialer{Control: func(_, _ string, connection syscall.RawConn) error {
 		var protectErr error
 		err := connection.Control(func(fd uintptr) {
@@ -49,7 +83,13 @@ func androidNetworkContext() context.Context {
 		})
 		return errors.Join(err, protectErr)
 	}}
-	return control.WithEndpointDialer(context.Background(), func(ctx context.Context, network, address string) (net.Conn, error) {
+	// A bounded long poll already has a deadline and an authenticated reply.
+	// Do not arm an independent TCP keepalive on the waiting socket. Leave
+	// ordinary dials, inbound paths and other transport keepalives alone.
+	if configurationWait {
+		dialer.KeepAlive = -1
+	}
+	ctx := control.WithEndpointDialer(context.Background(), func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {
 			return nil, err
@@ -59,4 +99,9 @@ func androidNetworkContext() context.Context {
 		}
 		return dialer.DialContext(ctx, network, net.JoinHostPort(host, port))
 	})
+	if dns != nil {
+		ctx = deviceclient.WithEndpointDNSCache(ctx, dns)
+		ctx = deviceclient.WithConfigurationFollow(ctx, follow)
+	}
+	return ctx
 }

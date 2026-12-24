@@ -70,7 +70,8 @@ func (codec *contractCodec) encodeCapacity(value any, capacity int) ([]byte, err
 // other fields must occur, even when their value is false, zero, or an empty set.
 func DecodeCanonical(body []byte, out any, limits ContractDecodeLimits) error {
 	if manifest, ok := out.(*protocol.InternetRangeManifest); ok {
-		return decodeInternetRangeManifest(body, manifest, limits)
+		_, err := decodeInternetRangeManifest(body, manifest, limits)
+		return err
 	}
 	return newContractCodec().decode(body, out, limits)
 }

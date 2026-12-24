@@ -290,8 +290,8 @@ func RetainResourceObservations(probes []control.ResourceProbe, previous []contr
 	result := []control.Observation{}
 	for _, probe := range probes {
 		for _, value := range previous {
-			if value.Validate() == nil && value.Level == "resource" && value.NetworkGeneration == generation &&
-				value.ResourceID == probe.Resource.ID && value.SpecDigest == probe.SpecDigest && value.Target == probe.Target() && value.Action == probe.Action() {
+			if value.Level == "resource" && value.NetworkGeneration == generation && value.ResourceID == probe.Resource.ID &&
+				value.SpecDigest == probe.SpecDigest && value.Target == probe.Target() && value.Action == probe.Action() && value.Validate() == nil {
 				result = append(result, value)
 				break
 			}
@@ -304,7 +304,13 @@ func RetainResourceObservations(probes []control.ResourceProbe, previous []contr
 // scheduler. Repeat periods and validity are independent; no second scheduler
 // owns first-hop refreshes.
 func ObserveFirstHops(ctx context.Context, view control.DeviceExecution, selected []string, previous []control.Observation, generation string, now func() time.Time, progress func([]control.Observation) error, recovery ...*TCPRecoveryInput) ([]control.Observation, error) {
-	values, err := ObserveNodeMeasurements(ctx, view, selected, previous, generation, now, DefaultMeasurementTiming, func(batch []control.Observation) error {
+	return ObserveFirstHopsWithTiming(ctx, view, nil, selected, previous, generation, now, DefaultMeasurementTiming, progress, recovery...)
+}
+
+// A caller can reuse first-hop probes derived from this same execution for
+// cache matching and scheduling in the current round.
+func ObserveFirstHopsWithTiming(ctx context.Context, view control.DeviceExecution, first []control.ResourceProbe, selected []string, previous []control.Observation, generation string, now func() time.Time, timing MeasurementTiming, progress func([]control.Observation) error, recovery ...*TCPRecoveryInput) ([]control.Observation, error) {
+	values, err := observeNodeMeasurements(ctx, view, first, selected, previous, generation, now, timing, func(batch []control.Observation) error {
 		resources := []control.Observation{}
 		for _, value := range batch {
 			if value.Level == "resource" {

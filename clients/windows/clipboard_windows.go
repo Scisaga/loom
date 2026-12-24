@@ -162,7 +162,7 @@ func readWindowsClipboardText() (control.InvitationReference, error) {
 		return control.InvitationReference{}, fmt.Errorf("读取剪贴板文本失败: %w", callErr)
 	}
 	size, _, sizeErr := procGlobalSize.Call(handle)
-	if size < 2 || size > windowsMaxClipboardText {
+	if size == 0 {
 		return control.InvitationReference{}, fmt.Errorf("剪贴板加入内容大小无效: %w", sizeErr)
 	}
 	address, _, lockErr := procGlobalLock.Call(handle)
@@ -170,15 +170,30 @@ func readWindowsClipboardText() (control.InvitationReference, error) {
 		return control.InvitationReference{}, fmt.Errorf("锁定剪贴板文本失败: %w", lockErr)
 	}
 	defer procGlobalUnlock.Call(handle)
-	units := unsafe.Slice((*uint16)(unsafe.Pointer(address)), int(size/2))
+	text, err := copyClipboardText(address, size)
+	if err != nil {
+		return control.InvitationReference{}, err
+	}
+	return clientjoin.Read(text, nil)
+}
+
+// GlobalLock returns a native address valid only until GlobalUnlock. Bound
+// the copy by GlobalSize and require a terminator within the allocation.
+func copyClipboardText(address, size uintptr) (string, error) {
+	if size < 2 || size > windowsMaxClipboardText || size%2 != 0 {
+		return "", errors.New("剪贴板加入内容大小无效")
+	}
+	units := make([]uint16, size/2)
+	var copied uintptr
+	if err := windows.ReadProcessMemory(windows.CurrentProcess(), address, (*byte)(unsafe.Pointer(&units[0])), size, &copied); err != nil || copied != size {
+		return "", errors.New("读取剪贴板文本失败")
+	}
 	end := 0
 	for end < len(units) && units[end] != 0 {
 		end++
 	}
 	if end == 0 || end == len(units) {
-		return control.InvitationReference{}, errors.New("剪贴板中的加入内容无效")
+		return "", errors.New("剪贴板中的加入内容无效")
 	}
-	text := windows.UTF16ToString(units[:end])
-	runtime.KeepAlive(units)
-	return clientjoin.Read(text, nil)
+	return windows.UTF16ToString(units[:end]), nil
 }

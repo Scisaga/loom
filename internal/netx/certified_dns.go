@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,14 +30,27 @@ func ResolveCertifiedIPs(ctx context.Context, host string, servers []string, dia
 }
 
 func resolveCertifiedIPs(ctx context.Context, host string, servers []string, dial func(context.Context, string, string) (net.Conn, error), tlsConfig *tls.Config) ([]netip.Addr, error) {
+	answer, err := resolveCertifiedAnswer(ctx, host, servers, dial, tlsConfig)
+	return answer.addresses, err
+}
+
+// ResolveCertifiedIPLifetime includes the shortest usable lifetime of the
+// returned addresses. A literal address or a zero DNS lifetime is not cached.
+func ResolveCertifiedIPLifetime(ctx context.Context, host string, servers []string, dial func(context.Context, string, string) (net.Conn, error)) ([]netip.Addr, time.Duration, error) {
+	answer, err := resolveCertifiedAnswer(ctx, host, servers, dial, nil)
+	return answer.addresses, time.Duration(answer.ttl) * time.Second, err
+}
+
+func resolveCertifiedAnswer(ctx context.Context, host string, servers []string, dial func(context.Context, string, string) (net.Conn, error), tlsConfig *tls.Config) (certifiedDNSAnswer, error) {
+	empty := certifiedDNSAnswer{}
 	if ip, err := netip.ParseAddr(host); err == nil && ip.Zone() == "" {
-		return []netip.Addr{ip.Unmap()}, nil
+		return certifiedDNSAnswer{addresses: []netip.Addr{ip.Unmap()}}, nil
 	}
 	if len(servers) == 0 {
-		return nil, errors.New("hostname requires authenticated DNS resolvers")
+		return empty, errors.New("hostname requires authenticated DNS resolvers")
 	}
 	if err := ValidateDNSResolvers(servers); err != nil {
-		return nil, err
+		return empty, err
 	}
 	if dial == nil {
 		dial = (&net.Dialer{}).DialContext
@@ -49,7 +63,7 @@ func resolveCertifiedIPs(ctx context.Context, host string, servers []string, dia
 	for i, kind := range []uint16{1, 28} {
 		query, err := certifiedDNSQuery(host, kind)
 		if err != nil {
-			return nil, err
+			return empty, err
 		}
 		queries[i] = query
 	}
@@ -58,7 +72,7 @@ func resolveCertifiedIPs(ctx context.Context, host string, servers []string, dia
 	// Allocate the one DNS budget across all two-resolver waves. Recomputing
 	// half the remaining parent budget per wave would consume the dial budget.
 	resolverBudget := budget / time.Duration((len(servers)+1)/2)
-	results := make(chan []netip.Addr, 2)
+	results := make(chan certifiedDNSAnswer, 2)
 	active, next := 0, 0
 	start := func() {
 		server := servers[next]
@@ -72,22 +86,22 @@ func resolveCertifiedIPs(ctx context.Context, host string, servers []string, dia
 	for active > 0 {
 		result := <-results
 		active--
-		if len(result) > 0 || attempts.Err() != nil {
+		if len(result.addresses) > 0 || attempts.Err() != nil {
 			cancel()
 			// Every attempt closes its sockets and joins both address families
 			// before publishing a result, including attempts cancelled here.
 			for active > 0 {
 				other := <-results
 				active--
-				if len(result) == 0 {
+				if len(result.addresses) == 0 {
 					result = other
 				}
 			}
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return empty, err
 			}
-			if len(result) == 0 {
-				return nil, errors.New("authenticated DNS returned no usable address")
+			if len(result.addresses) == 0 {
+				return empty, errors.New("authenticated DNS returned no usable address")
 			}
 			return result, nil
 		}
@@ -96,9 +110,9 @@ func resolveCertifiedIPs(ctx context.Context, host string, servers []string, dia
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return empty, err
 	}
-	return nil, errors.New("authenticated DNS returned no usable address")
+	return empty, errors.New("authenticated DNS returned no usable address")
 }
 
 func certifiedDNSQuery(host string, kind uint16) ([]byte, error) {
@@ -121,12 +135,12 @@ func certifiedDNSQuery(host string, kind uint16) ([]byte, error) {
 	return append(query, 0, byte(kind>>8), byte(kind), 0, 1), nil
 }
 
-func resolveCertifiedServer(ctx context.Context, server string, queries [][]byte, budget time.Duration, dial func(context.Context, string, string) (net.Conn, error), tlsConfig *tls.Config) []netip.Addr {
+func resolveCertifiedServer(ctx context.Context, server string, queries [][]byte, budget time.Duration, dial func(context.Context, string, string) (net.Conn, error), tlsConfig *tls.Config) certifiedDNSAnswer {
 	attempt, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	resolver, err := ParseDNSResolver(server)
 	if err != nil {
-		return nil
+		return certifiedDNSAnswer{}
 	}
 	var client *http.Client
 	if resolver.HTTPS != "" {
@@ -181,56 +195,92 @@ func resolveCertifiedServer(ctx context.Context, server string, queries [][]byte
 		}()
 		client = &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("DoH redirect is forbidden") }}
 	}
-	answers := make(chan []netip.Addr, len(queries))
+	answers := make(chan certifiedDNSAnswer, len(queries))
 	for _, query := range queries {
 		go func() {
 			var response []byte
 			var err error
+			var header http.Header
 			if client != nil {
-				response, err = exchangeDoH(attempt, client, resolver.HTTPS, query)
+				response, header, err = exchangeDoH(attempt, client, resolver.HTTPS, query)
 			} else {
 				response, err = exchangeDNS(attempt, dial, "udp", resolver.Address, query)
 				if err == nil && len(response) >= 4 && binary.BigEndian.Uint16(response[2:4])&0x0200 != 0 {
 					response, err = exchangeDNS(attempt, dial, "tcp", resolver.Address, query)
 				}
 			}
-			var addresses []netip.Addr
+			var answer certifiedDNSAnswer
 			if err == nil {
-				addresses, _ = DNSAnswers(query, response, binary.BigEndian.Uint16(query[len(query)-4:]))
+				answer, _ = dnsAnswersWithTTL(query, response, binary.BigEndian.Uint16(query[len(query)-4:]))
+				if header != nil {
+					answer.ttl = remainingDoHLifetime(header, answer.ttl)
+				}
 			}
-			answers <- addresses
+			answers <- answer
 		}()
 	}
-	var result []netip.Addr
+	result := certifiedDNSAnswer{ttl: 1<<31 - 1}
 	for range queries {
-		result = append(result, <-answers...)
+		answer := <-answers
+		if len(answer.addresses) != 0 {
+			result.addresses = append(result.addresses, answer.addresses...)
+			result.ttl = min(result.ttl, answer.ttl)
+		}
 	}
-	slices.SortFunc(result, func(a, b netip.Addr) int { return a.Compare(b) })
-	return slices.Compact(result)
+	slices.SortFunc(result.addresses, func(a, b netip.Addr) int { return a.Compare(b) })
+	result.addresses = slices.Compact(result.addresses)
+	return result
 }
 
-func exchangeDoH(ctx context.Context, client *http.Client, endpoint string, query []byte) ([]byte, error) {
+func remainingDoHLifetime(header http.Header, ttl uint32) uint32 {
+	for _, field := range header.Values("Cache-Control") {
+		for _, directive := range strings.Split(field, ",") {
+			name, value, _ := strings.Cut(strings.TrimSpace(directive), "=")
+			switch strings.ToLower(strings.TrimSpace(name)) {
+			case "no-store", "no-cache":
+				return 0
+			case "max-age":
+				bound, err := strconv.ParseUint(strings.TrimSpace(value), 10, 32)
+				if err != nil {
+					return 0
+				}
+				ttl = min(ttl, uint32(bound))
+			}
+		}
+	}
+	ages := header.Values("Age")
+	if len(ages) == 0 {
+		return ttl
+	}
+	age, err := strconv.ParseUint(strings.TrimSpace(ages[0]), 10, 32)
+	if len(ages) != 1 || err != nil || age >= uint64(ttl) {
+		return 0
+	}
+	return ttl - uint32(age)
+}
+
+func exchangeDoH(ctx context.Context, client *http.Client, endpoint string, query []byte) ([]byte, http.Header, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(query))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	request.Header.Set("Content-Type", "application/dns-message")
 	request.Header.Set("Accept", "application/dns-message")
 	request.Header.Set("Accept-Encoding", "identity")
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer response.Body.Close()
 	mediaType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if err != nil || response.StatusCode != http.StatusOK || mediaType != "application/dns-message" || response.Header.Get("Content-Encoding") != "" || response.ContentLength > 65535 {
-		return nil, errors.New("DoH response status, type or length is invalid")
+		return nil, nil, errors.New("DoH response status, type or length is invalid")
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, 65536))
 	if err != nil || len(body) < 12 || len(body) > 65535 || binary.BigEndian.Uint16(body[2:4])&0x0200 != 0 {
-		return nil, errors.New("DoH response is incomplete or truncated")
+		return nil, nil, errors.New("DoH response is incomplete or truncated")
 	}
-	return body, nil
+	return body, response.Header, nil
 }
 
 func exchangeDNS(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), network, address string, query []byte) ([]byte, error) {

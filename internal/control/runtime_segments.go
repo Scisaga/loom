@@ -440,6 +440,15 @@ func (r *segmentedRuntime) finish(incomingDNS []any) (map[string]any, error) {
 			}
 		}
 	}
+	ports := map[string]NodeService{}
+	for _, svc := range r.view.Services {
+		if svc.NodeService != nil {
+			ports[svc.ID] = *svc.NodeService
+		}
+	}
+	if len(ports) > 0 {
+		document["loom_node_ports"] = ports
+	}
 	document["outbounds"], document["endpoints"], document["dns"] = r.outbounds, endpoints, dns
 	return document, nil
 }

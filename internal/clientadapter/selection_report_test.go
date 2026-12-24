@@ -27,6 +27,9 @@ func TestTargetSelectionReportPreservesActualPathsAndRejectsAnotherPolicy(t *tes
 	serviceID := execution.Routes[0].ServiceID
 	pref := clientmodel.Preference{Schema: 3, PolicyID: view.PolicyIDs[0]}
 	actual := []SelectionStatus{{Scope: "access", CandidateID: base, Targets: map[string]string{"tcp://demo-b.example:8443": alternative, "udp://192.0.2.10:443": base}}}
+	if _, err := ReportSelectionsFromExecution(foreign, pref, nil); err == nil {
+		t.Fatal("a different policy projection was used for the current report")
+	}
 	selections, err := ReportSelections(view, pref, actual)
 	want := []control.ReportSelection{{ServiceID: serviceID, PolicyID: pref.PolicyID, CandidateID: base},
 		{ServiceID: serviceID, PolicyID: pref.PolicyID, CandidateID: alternative, Target: "tcp://demo-b.example:8443"},

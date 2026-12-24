@@ -4,10 +4,12 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"testing/iotest"
 
 	"loom/protocol"
 )
@@ -101,6 +103,13 @@ func TestInternetRangeManifestContract(t *testing.T) {
 	if err != nil || digest != fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("loom-internet-range-v3\x00"+canonical))) {
 		t.Fatalf("manifest digest did not bind canonical bytes: %v", err)
 	}
+	decoded, err := DecodeInternetRangeContent([]byte(canonical), digest)
+	if err != nil || !reflect.DeepEqual(decoded, manifest) {
+		t.Fatalf("authenticated range does not round-trip: %v", err)
+	}
+	if _, err := DecodeInternetRangeContent([]byte(canonical), endpointByteDigest([]byte("different rule content"))); err == nil {
+		t.Fatal("range content was accepted under a different digest")
+	}
 	for _, invalid := range []string{
 		`{"schema":3}`,
 		`{"rules":null,"schema":3}`,
@@ -114,6 +123,36 @@ func TestInternetRangeManifestContract(t *testing.T) {
 		if err := DecodeCanonical([]byte(invalid), &manifest, limits); err == nil {
 			t.Errorf("accepted invalid manifest: %s", invalid)
 		}
+		if _, err := DecodeInternetRangeContent([]byte(invalid), internetRangeContentDigest([]byte(invalid))); err == nil {
+			t.Errorf("accepted noncanonical range with a matching byte digest: %s", invalid)
+		}
+	}
+}
+
+func TestVerifiedInternetRangeChecksExactOwnedBytes(t *testing.T) {
+	const canonical = `{"rules":["one.example:443"],"schema":3}`
+	input := []byte(canonical)
+	verified, err := VerifyInternetRangeContent(input, internetRangeContentDigest(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(input)
+	if err := verified.CheckBytes(iotest.OneByteReader(strings.NewReader(canonical))); err != nil {
+		t.Fatal("exact bytes exposed in small reads were rejected", err)
+	}
+	for _, content := range []string{
+		strings.Replace(canonical, "one.example", "two.example", 1),
+		canonical[:len(canonical)-1],
+		canonical + "\n",
+	} {
+		if err := verified.CheckBytes(strings.NewReader(content)); !errors.Is(err, errInternetRangeContentMismatch) {
+			t.Fatal("changed or incomplete file was not rejected", err)
+		}
+	}
+	readFailure := errors.New("demo read failure")
+	reader := io.MultiReader(strings.NewReader(canonical), iotest.ErrReader(readFailure))
+	if err := verified.CheckBytes(reader); !errors.Is(err, readFailure) {
+		t.Fatal("failure at the file boundary was not propagated", err)
 	}
 }
 

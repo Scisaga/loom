@@ -15,9 +15,26 @@ import (
 	"loom/protocol"
 )
 
+// StandbySchedule applies only to entrances proven unused in this round.
+// Without that proof, every due job retains its ordinary scheduling.
+type StandbySchedule uint8
+
+const (
+	StandbyPeriodic StandbySchedule = iota
+	StandbyWithActive
+	StandbyPaused
+)
+
 // MeasurementTiming keeps repeat opportunities independent of validity and
 // performance-switch timing. The budget may delay a due job without renewing it.
-type MeasurementTiming struct{ ActivePeriod, IdlePeriod, SuccessValidity, FailureValidity, RoundTimeout time.Duration }
+type MeasurementTiming struct {
+	ActivePeriod, IdlePeriod, SuccessValidity, FailureValidity, RoundTimeout time.Duration
+	// BackupFirstHopSpecs contains exact specifications unused by the
+	// current execution. This proof belongs to this round only.
+	BackupFirstHopSpecs map[string]bool
+	Standby             StandbySchedule
+	failures            map[string]failureRun
+}
 
 // RecoveryPeriod gives failed measurements a faster repeat opportunity using
 // only the measurement period. Expiry changes sample adoption, never cadence.
@@ -25,7 +42,18 @@ func (timing MeasurementTiming) RecoveryPeriod() time.Duration {
 	return max(time.Millisecond, timing.ActivePeriod/2)
 }
 
-var DefaultMeasurementTiming = MeasurementTiming{30 * time.Second, 2 * time.Minute, 10 * time.Minute, 30 * time.Second, 10 * time.Second}
+var DefaultMeasurementTiming = MeasurementTiming{
+	ActivePeriod: 30 * time.Second, IdlePeriod: 2 * time.Minute, SuccessValidity: 10 * time.Minute,
+	FailureValidity: 30 * time.Second, RoundTimeout: 10 * time.Second,
+}
+
+type measurementNextCheckKey struct{}
+
+// WithMeasurementNextCheck lets a local caller reuse the scheduler's next
+// deadline after a completed round. It does not change measurement timing.
+func WithMeasurementNextCheck(ctx context.Context, publish func(time.Time)) context.Context {
+	return context.WithValue(ctx, measurementNextCheckKey{}, publish)
+}
 
 type nodeMeasurement struct {
 	key           string
@@ -34,6 +62,7 @@ type nodeMeasurement struct {
 	templates     []control.Observation
 	template      control.Observation
 	active        bool
+	backup        bool
 	observed      int64
 	run           func(context.Context) (*int64, *control.HY2Transfer, bool, error)
 	localRun      func(context.Context) (clientmodel.Observation, error)
@@ -62,17 +91,21 @@ func measurementSampleKey(sample control.Observation) string {
 // oldest due items get a chance; current use and a significant pending
 // alternative use a shorter repeat period, without changing the node budget.
 func ObserveNodeMeasurements(ctx context.Context, view control.DeviceExecution, selected []string, previous []control.Observation, generation string, now func() time.Time, timing MeasurementTiming, progress func([]control.Observation) error, recovery ...*TCPRecoveryInput) ([]control.Observation, error) {
+	return observeNodeMeasurements(ctx, view, nil, selected, previous, generation, now, timing, progress, recovery...)
+}
+
+func observeNodeMeasurements(ctx context.Context, view control.DeviceExecution, first []control.ResourceProbe, selected []string, previous []control.Observation, generation string, now func() time.Time, timing MeasurementTiming, progress func([]control.Observation) error, recovery ...*TCPRecoveryInput) ([]control.Observation, error) {
 	if control.ValidateID(generation) != nil || now == nil || timing.ActivePeriod <= 0 || timing.IdlePeriod < timing.ActivePeriod || timing.SuccessValidity <= 0 || timing.FailureValidity <= 0 || timing.RoundTimeout <= 0 {
 		return nil, errors.New("invalid node measurement input")
 	}
 	ctx = WithMeasurementNetwork(ctx, generation)
-	activeResources, activeLinks := map[string]bool{}, map[string]bool{}
+	activeProbes, activeLinks := map[firstHopBinding]bool{}, map[string]bool{}
 	for _, id := range selected {
 		found := false
 		for _, route := range view.Routes {
 			if route.ID == id {
 				found = true
-				activeResources[route.FirstResourceID] = true
+				activeProbes[firstHopBinding{route.PolicyID, route.FirstResourceID}] = true
 				_, linkIDs, err := control.CandidateTopologyEstimate(view, route)
 				if err != nil {
 					return nil, err
@@ -99,12 +132,16 @@ func ObserveNodeMeasurements(ctx context.Context, view control.DeviceExecution, 
 	for _, resource := range view.Resources {
 		resources[resource.ID] = resource
 	}
-	first, err := control.FirstHopProbes(view)
-	if err != nil {
-		return nil, err
+	if first == nil {
+		probes, err := control.FirstHopProbes(view)
+		if err != nil {
+			return nil, err
+		}
+		first = probes
 	}
 	for _, probe := range first {
-		task := nodeMeasurement{template: control.Observation{Level: "resource", ResourceID: probe.Resource.ID, Target: probe.Target(), Action: probe.Action(), SpecDigest: probe.SpecDigest}, active: activeResources[probe.Resource.ID]}
+		task := nodeMeasurement{template: control.Observation{Level: "resource", ResourceID: probe.Resource.ID, Target: probe.Target(), Action: probe.Action(), SpecDigest: probe.SpecDigest},
+			active: activeProbes[firstHopBinding{probe.PolicyID, probe.Resource.ID}], backup: timing.BackupFirstHopSpecs[probe.SpecDigest]}
 		task.run = func(ctx context.Context) (*int64, *control.HY2Transfer, bool, error) {
 			if probe.Resource.Kind == "wireguard" {
 				rtt, err := ProbeWireGuardAdmission(ctx, probe)
@@ -122,10 +159,9 @@ func ObserveNodeMeasurements(ctx context.Context, view control.DeviceExecution, 
 		}
 		tasks = append(tasks, task)
 	}
-	specs, err := control.LinkSpecifications(view.DeviceView)
-	if err != nil {
-		return nil, err
-	}
+	// An access device can see the whole relay graph without originating a
+	// single relay measurement. Derive specs only for rounds that need them.
+	var specs map[string]string
 	credentials := map[string]string{}
 	for _, credential := range view.TransportCredentials {
 		if credential.SenderID == view.DeviceID {
@@ -135,6 +171,13 @@ func ObserveNodeMeasurements(ctx context.Context, view control.DeviceExecution, 
 	for _, link := range view.Links {
 		if link.FromNodeID != view.DeviceID {
 			continue
+		}
+		if specs == nil {
+			var err error
+			specs, err = control.LinkSpecifications(view.DeviceView)
+			if err != nil {
+				return nil, err
+			}
 		}
 		spec := specs[link.ID]
 		task := nodeMeasurement{template: control.Observation{Level: "link", ResourceID: link.ResourceID, LinkID: link.ID, Target: net.JoinHostPort(link.ProbeTarget.Host, strconv.Itoa(link.ProbeTarget.Port)), Action: link.ProbeTarget.Action, SpecDigest: spec}, active: activeLinks[link.ID]}
@@ -180,6 +223,7 @@ func ObserveNodeMeasurements(ctx context.Context, view control.DeviceExecution, 
 		if index, found := byGroup[task.group]; found {
 			grouped[index].templates = append(grouped[index].templates, task.template)
 			grouped[index].active = grouped[index].active || task.active
+			grouped[index].backup = grouped[index].backup && task.backup
 		} else {
 			task.templates = []control.Observation{task.template}
 			byGroup[task.group] = len(grouped)
@@ -237,10 +281,14 @@ func observeNodeJobs(ctx context.Context, tasks []nodeMeasurement, previous []co
 		discovered[key] = first
 	}
 	budget.discovered = discovered
+	timing.failures = budget.noteFailures(cached, at)
 	budget.mu.Unlock()
 	due := []nodeMeasurement{}
 tasksLoop:
 	for _, task := range tasks {
+		if timing.Standby == StandbyPaused && task.backup && !task.active {
+			continue
+		}
 		period := timing.IdlePeriod
 		if task.active {
 			period = timing.ActivePeriod
@@ -262,11 +310,7 @@ tasksLoop:
 				needs = true
 				break
 			}
-			repeat := period
-			if sample.Result == "unavailable" {
-				repeat = min(repeat, timing.RecoveryPeriod())
-			}
-			deadline := time.UnixMilli(sample.ObservedAt).Add(repeat)
+			deadline := measurementRepeatAt(task, sample, timing, period)
 			if task.observed == 0 || sample.ObservedAt < task.observed {
 				task.observed = sample.ObservedAt
 				task.due = deadline
@@ -295,6 +339,27 @@ tasksLoop:
 		}
 		return nodeMeasurementKey(due[i]) < nodeMeasurementKey(due[j])
 	})
+	if timing.Standby == StandbyWithActive {
+		// The due list is already ordered by deadline and stable job key.
+		// A speculative dial can accompany, but never precede, required work.
+		var standby nodeMeasurement
+		active := false
+		required := due[:0]
+		for _, task := range due {
+			if task.backup && !task.active {
+				if !standby.backup {
+					standby = task
+				}
+				continue
+			}
+			active = active || task.active && task.template.Level == "resource"
+			required = append(required, task)
+		}
+		due = required
+		if active && standby.backup {
+			due = append(due, standby)
+		}
+	}
 	pending, cancel := context.WithTimeout(ctx, timing.RoundTimeout)
 	defer cancel()
 	jobs := make(chan nodeMeasurement)
@@ -423,6 +488,9 @@ tasksLoop:
 	if progressErr != nil {
 		return nil, progressErr
 	}
+	if publish, ok := ctx.Value(measurementNextCheckKey{}).(func(time.Time)); ok {
+		publish(nextMeasurementCheck(tasks, cached, now(), timing))
+	}
 	result := make([]control.Observation, 0, len(cached))
 	for _, sample := range cached {
 		result = append(result, sample)
@@ -446,6 +514,94 @@ tasksLoop:
 		return left.SpecDigest < right.SpecDigest
 	})
 	return result, nil
+}
+
+// A retained negative sample can be read many times. Only a newer
+// measurement in the same generation advances the failure run. Called
+// with the existing node budget lock held. Each round owns an immutable map.
+type failureRun struct {
+	generation string
+	observed   int64
+	shift      uint8
+}
+
+func (b *MeasurementBudget) noteFailures(cached map[string]control.Observation, at time.Time) map[string]failureRun {
+	var runs map[string]failureRun
+	for key, sample := range cached {
+		if sample.Level != "resource" || sample.Result != "unavailable" || sample.ObservedAt > at.UnixMilli() {
+			continue
+		}
+		if runs == nil {
+			runs = make(map[string]failureRun)
+		}
+		run := failureRun{generation: sample.NetworkGeneration, observed: sample.ObservedAt}
+		if prev, ok := b.backupFailures[key]; ok && prev.generation == run.generation && prev.observed <= run.observed {
+			run.shift = prev.shift
+			if prev.observed < run.observed && run.shift < 2 {
+				run.shift++
+			}
+		}
+		runs[key] = run
+	}
+	b.backupFailures = runs
+	return runs
+}
+
+func measurementRepeatAt(task nodeMeasurement, sample control.Observation, timing MeasurementTiming, period time.Duration) time.Time {
+	if sample.Result == "unavailable" {
+		if task.backup && !task.active {
+			if run := timing.failures[measurementSampleKey(sample)]; run.generation == sample.NetworkGeneration && run.observed == sample.ObservedAt {
+				period *= time.Duration(1 << run.shift)
+			}
+		} else {
+			period = min(period, timing.RecoveryPeriod())
+		}
+	}
+	return time.UnixMilli(sample.ObservedAt).Add(period)
+}
+
+func nextMeasurementCheck(tasks []nodeMeasurement, cached map[string]control.Observation, at time.Time, timing MeasurementTiming) time.Time {
+	next := at.Add(timing.IdlePeriod)
+	retry := at.Add(timing.RecoveryPeriod())
+	earlier := func(deadline time.Time) {
+		if !deadline.After(at) {
+			deadline = retry // A budget or cancellation may have left a job due.
+		}
+		if deadline.Before(next) {
+			next = deadline
+		}
+	}
+	for _, task := range tasks {
+		if task.localRun != nil {
+			earlier(retry)
+			continue
+		}
+		period := timing.IdlePeriod
+		if task.active {
+			period = timing.ActivePeriod
+		}
+		for _, template := range task.templates {
+			sample, found := cached[measurementSampleKey(template)]
+			if timing.Standby != StandbyPeriodic && task.backup && !task.active {
+				if found && sample.ValidUntil > at.UnixMilli() {
+					earlier(time.UnixMilli(sample.ValidUntil))
+				}
+				continue
+			}
+			if !found || sample.Result == "unavailable" && task.backup {
+				// A backup decision depends on current shared evidence and
+				// multipath use. Do not extend that proof across checks.
+				earlier(retry)
+			}
+			if found && sample.ObservedAt > at.UnixMilli() {
+				earlier(time.UnixMilli(sample.ObservedAt))
+			} else if found {
+				earlier(measurementRepeatAt(task, sample, timing, period))
+				earlier(time.UnixMilli(sample.ValidUntil))
+			}
+		}
+	}
+	return next
 }
 
 func maxTime(a, b time.Time) time.Time {

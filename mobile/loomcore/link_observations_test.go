@@ -1,9 +1,11 @@
 package loomcore
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -72,5 +74,19 @@ func TestAndroidObservationBridgesRequireAcceptedIdentity(t *testing.T) {
 	if _, err := NewAndroidLinkObservationRequest(freshBody, nil); err == nil {
 		t.Fatal("remote link fetch accepted an unauthenticated identity")
 	}
-
+	other := &AndroidLinkObservationSnapshot{batch: control.DeviceLinkObservations{
+		NetworkID: state.LKG.View.NetworkID, DeviceID: state.LKG.View.DeviceID,
+		ViewDigest: control.ReleaseDigest([]byte("demo-other-view")),
+	}}
+	request, err := NewAndroidLinkObservationRequest(body, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request.previous != nil {
+		t.Fatal("the previous View's cursor entered a new lookup")
+	}
+	request.Cancel()
+	if value, err := request.Run(); !errors.Is(err, context.Canceled) || value != nil {
+		t.Fatal("a canceled fetch supplied a new snapshot", err)
+	}
 }

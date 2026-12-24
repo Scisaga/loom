@@ -189,6 +189,7 @@ private val legacySlots = listOf(
 
 internal interface ProfileByteStore {
     fun get(key: String): ByteArray?
+    fun readForWait(key: String, observe: (() -> Boolean) -> Unit): ByteArray? = get(key)
     fun put(key: String, value: ByteArray)
     // Returns actual durable readback, owned by the caller, rather than value.
     fun putAndReadBack(key: String, value: ByteArray): ByteArray {

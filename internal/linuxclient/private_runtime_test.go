@@ -156,6 +156,29 @@ func TestOfficialLinuxMixedSlowPrivateRequests(t *testing.T) {
 	if status.Reported || accepted.Load() != 3 || !businessOK {
 		t.Fatalf("local change waited for management, overlapped requests or invented report acknowledgement: reported=%t, accepted=%d, active=%d, business=%t", status.Reported, accepted.Load(), active.Load(), businessOK)
 	}
+
+	pid := officialNativeChildPID(t, executable)
+	child, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = child.Kill()
+	child.Release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := wait(func(status Status) bool { return status.Runtime == "error" })
+	if failed.ViewDigest != first.ViewDigest || len(failed.Resources) != 0 || len(failed.Selections) != 0 {
+		t.Fatal("the failed generation left current execution proof or changed the accepted View")
+	}
+	wait(func(status Status) bool {
+		return status.Runtime == "running" && status.ViewDigest == first.ViewDigest &&
+			status.NetworkGeneration == "demo-after" && status.Preference.PolicyID == "demo-policy"
+	})
+	if officialNativeChildPID(t, executable) == pid || !request() {
+		t.Fatal("Loom did not automatically restore HTTPS after the native process exited")
+	}
+
 	if err := store.SaveLKG(revoked); err != nil {
 		t.Fatal(err)
 	}
