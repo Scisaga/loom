@@ -3,6 +3,7 @@ package control
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -280,14 +281,18 @@ func TestDeviceConfigurationWaitConfirmsIntervalsOnlyOnRequest(t *testing.T) {
 		server.DeviceHandler().ServeHTTP(w, r.WithContext(auth))
 	}))
 	defer peer.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	received := make(chan int, 3)
 	trace := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{Got1xxResponse: func(status int, h textproto.MIMEHeader) error {
 		if h.Get(DeviceConfigWaitHeader) != "1" || h.Get(DeviceConfigDigestHeader) != first.configDigest || h.Get(DeviceConfigWaitMaxHeader) != "" {
 			t.Error("interim acknowledgment was not bound to this wait")
 		}
-		received <- status
+		select {
+		case received <- status:
+		default:
+			return errors.New("too many interim acknowledgments")
+		}
 		return nil
 	}})
 	req, err := http.NewRequestWithContext(trace, http.MethodPost, peer.URL+"/device/config", bytes.NewBufferString("{}"))
@@ -304,5 +309,38 @@ func TestDeviceConfigurationWaitConfirmsIntervalsOnlyOnRequest(t *testing.T) {
 	defer response.Body.Close()
 	if len(received) != 2 || <-received != http.StatusProcessing || <-received != http.StatusProcessing || response.StatusCode != http.StatusNoContent || response.Header.Get(DeviceConfigDigestHeader) != first.configDigest || response.Header.Get(DeviceConfigWaitHeader) != "1" || response.Header.Get(DeviceConfigWaitMaxHeader) != "60" {
 		t.Fatal("expected two bound receipts followed by final confirmation", response.StatusCode, len(received))
+	}
+
+	// Withdraw permission after the first receipt, on the same authenticated
+	// request. Neither the old digest nor the interval can leak into a denial.
+	target, _ := server.Runtime.Authority.Snapshot().CurrentTarget("device", invite.DeviceID)
+	withdraw := Operation{Schema: 3, RequestID: "demo-wait-withdraw", Operation: "device.revoke", TargetKind: "device", TargetID: invite.DeviceID, Dependencies: target.MaterialIDs, Payload: DeleteTarget{ID: invite.DeviceID}}
+	afterReceipt := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{Got1xxResponse: func(status int, h textproto.MIMEHeader) error {
+		if status != http.StatusProcessing || h.Get(DeviceConfigDigestHeader) != first.configDigest {
+			return errors.New("invalid interim response before withdrawal")
+		}
+		if _, _, err := server.HandleOperation(ctx, withdraw); err != nil {
+			return err
+		}
+		select {
+		case received <- status:
+			return nil
+		default:
+			return errors.New("unexpected further receipt after withdrawal")
+		}
+	}})
+	again := req.Clone(afterReceipt)
+	again.Body, err = req.GetBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	again.Header.Set(DeviceConfigWaitMaxHeader, "60")
+	denied, err := peer.Client().Do(again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer denied.Body.Close()
+	if len(received) != 1 || denied.StatusCode < 400 || denied.Header.Get(DeviceConfigDigestHeader) != "" || denied.Header.Get(DeviceConfigWaitHeader) != "" || denied.Header.Get(DeviceConfigWaitMaxHeader) != "" {
+		t.Fatal("earlier receipt survived a revoked authorization", denied.StatusCode)
 	}
 }
