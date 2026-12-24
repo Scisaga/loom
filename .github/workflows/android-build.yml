@@ -6,8 +6,11 @@ on:
     paths:
       - "clients/android/**"
       - "mobile/loomcore/**"
-      - "internal/attest/**"
-      - "internal/snapshot/**"
+      - "internal/**"
+      - "protocol/**"
+      - "third_party/sing-box/**"
+      - "scripts/prepare-sing-box.py"
+      - "scripts/client-cost/**"
       - "go.mod"
       - "go.sum"
       - ".github/workflows/android-build.yml"
@@ -16,8 +19,11 @@ on:
     paths:
       - "clients/android/**"
       - "mobile/loomcore/**"
-      - "internal/attest/**"
-      - "internal/snapshot/**"
+      - "internal/**"
+      - "protocol/**"
+      - "third_party/sing-box/**"
+      - "scripts/prepare-sing-box.py"
+      - "scripts/client-cost/**"
       - "go.mod"
       - "go.sum"
       - ".github/workflows/android-build.yml"
@@ -47,7 +53,8 @@ jobs:
         run: |
           sdkmanager "platforms;android-35" "build-tools;35.0.1" "ndk;28.0.13004108"
       - name: Test shared mobile trust core
-        run: go -C mobile/loomcore test ./...
+        shell: bash
+        run: go -C mobile/loomcore test -json ./... | python3 scripts/client-cost/verify.py mobile
       - name: Test emulator-only smoke guard
         run: |
           clients/android/scripts/test-emulator-smoke-preflight.sh
@@ -58,3 +65,5 @@ jobs:
       - name: Build and unit test APK
         working-directory: clients/android
         run: ./gradlew --no-daemon lintDebug testDebugUnitTest assembleDebug assembleDebugAndroidTest
+      - name: Verify Android client regression cases
+        run: python3 scripts/client-cost/verify.py android clients/android/app/build/test-results/testDebugUnitTest

@@ -33,6 +33,7 @@ jobs:
           python3 scripts/check_repository_safety.py
 
       - name: Test
+        shell: bash
         # Linux execution inputs require root ownership. Real data-plane
         # acceptance remains opt-in; native TUN activation isolates itself.
         # A short root-owned path keeps Unix sockets and child user
@@ -43,7 +44,7 @@ jobs:
           sudo mkdir -m 0700 /ci
           test "$(sudo stat -c '%u:%g:%a' /ci)" = 0:0:700
           sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" \
-            TMPDIR=/ci go test ./...
+            TMPDIR=/ci go test -json ./... | python3 scripts/client-cost/verify.py shared
 
       - name: Vet
         run: |
@@ -101,7 +102,9 @@ jobs:
           cache: true
 
       - name: Test and build pinned native data plane
-        run: python3 scripts/test-native-dataplane.py
+        run: |
+          python3 scripts/test-native-dataplane.py
+          python3 scripts/client-cost/verify.py native out/native-dataplane-tests/run-*/logs/execution-and-transports.log
 
       - name: Add native test summary
         if: always()
@@ -141,7 +144,10 @@ jobs:
       # Win32 message pointers retain the documented unsafe.Pointer vet baseline.
       # Real QR/TUN/MSI acceptance remains explicitly opt-in on a Windows host.
       - name: Native client tests
-        run: go test -vet=off ./clients/windows ./internal/clientadapter ./internal/clientmodel ./internal/clientruntime ./internal/clientsecret ./internal/clientjoin ./internal/deviceclient
+        shell: bash
+        run: |
+          go test -json -vet=off ./clients/windows ./internal/clientadapter ./internal/clientmodel ./internal/clientruntime ./internal/clientsecret ./internal/clientjoin ./internal/deviceclient |
+            python scripts/client-cost/verify.py windows
       - name: Vet client packages
         run: go vet -unsafeptr=false ./clients/windows ./internal/clientadapter ./internal/clientmodel ./internal/clientruntime ./internal/clientsecret ./internal/clientjoin ./internal/deviceclient
       - name: Compile ARM64 host
