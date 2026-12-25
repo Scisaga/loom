@@ -62,6 +62,13 @@ jobs:
       - name: Build combined libbox and Loom AAR
         working-directory: clients/android
         run: ./scripts/build-mobile-aar.sh
+      - name: Verify node reception and TUN teardown in the Android source tree
+        shell: bash
+        run: |
+          go -C clients/android/.build/sing-box-patched test -json -tags with_gvisor,http2legacy \
+            -run '^Test(ScreenOffDrainsOnlyAdmittedStreams|FilteredReaderStopsBeforeDescriptorRelease)$' \
+            ./common/nodeservice github.com/sagernet/sing-tun |
+            python3 scripts/client-cost/verify.py android-native
       - name: Build and unit test APK
         working-directory: clients/android
         run: ./gradlew --no-daemon lintDebug testDebugUnitTest assembleDebug assembleDebugAndroidTest

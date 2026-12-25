@@ -126,6 +126,22 @@ class ConnectionLayoutInstrumentedTest {
     }
 
     @Test
+    fun screenOffInboundUsesOneAccessibleDeviceSwitch() {
+        val state = mutableStateOf(home(first).copy(selectedTab = HomeTab.CONFIGURATION))
+        compose.setContent {
+            LoomTheme {
+                LoomHomeScreen(state.value, HomeUiActions(
+                    onScreenOffInbound = { state.value = state.value.copy(keepScreenOffInbound = it) },
+                ))
+            }
+        }
+        val toggle = compose.onNodeWithTag("screen-off-inbound")
+        toggle.performScrollTo().assertIsDisplayed().assertIsOn().performClick()
+        toggle.assertIsOff().performClick()
+        toggle.assertIsOn()
+    }
+
+    @Test
     fun phoneOneProfileStartsDirectlyAndShowsSelectorWhenThereAreTwo() {
         val state = mutableStateOf(home(first))
         val actions = mutableListOf<String>()

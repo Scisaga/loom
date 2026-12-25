@@ -448,3 +448,287 @@ new file mode 100644
 +	}
 +	return json.Marshal(snapshot)
 +}
+diff --git a/common/nodeservice/hub.go b/common/nodeservice/hub.go
+--- a/common/nodeservice/hub.go
++++ b/common/nodeservice/hub.go
+@@ -29,10 +29,11 @@
+ 
+ // Hub is the ephemeral receive state of one native dataplane instance.
+ type Hub struct {
+-	ports    portAssignments
+-	mu       sync.Mutex
+-	services map[string]map[string]option.NodeServiceDelivery
+-	sessions map[string]*receiveChannel
++	receiving receiving
++	ports     portAssignments
++	mu        sync.Mutex
++	services  map[string]map[string]option.NodeServiceDelivery
++	sessions  map[string]*receiveChannel
+ }
+ 
+ type receiveChannel struct {
+@@ -260,8 +261,15 @@
+ 		return
+ 	}
+ 	for ctx.Err() == nil {
++		attempt := h.receiving.begin(ctx)
++		if attempt == nil {
++			return
++		}
+ 		for _, tag := range receiving.Transports {
+-			lease, err := pool.Acquire(ctx, tag)
++			if attempt.ctx.Err() != nil {
++				break
++			}
++			lease, err := pool.Acquire(attempt.ctx, tag)
+ 			if err != nil {
+ 				continue
+ 			}
+@@ -269,7 +277,7 @@
+ 			conn, err := lease.Outbound().DialContext(attach, N.NetworkTCP, M.ParseSocksaddr("node-attachment.loom:1"))
+ 			cancel()
+ 			if err == nil {
+-				h.runSession(lease.Context(), conn, services)
++				h.runSession(lease.Context(), conn, services, attempt)
+ 				lease.Release()
+ 				break
+ 			}
+@@ -277,14 +285,15 @@
+ 		}
+ 		timer := time.NewTimer(time.Second)
+ 		select {
+-		case <-ctx.Done():
++		case <-attempt.ctx.Done():
+ 		case <-timer.C:
+ 		}
+ 		timer.Stop()
+-	}
+-}
+-
+-func (h *Hub) runSession(ctx context.Context, conn net.Conn, services map[string]option.NodeServiceDelivery) {
++		attempt.finish()
++	}
++}
++
++func (h *Hub) runSession(ctx context.Context, conn net.Conn, services map[string]option.NodeServiceDelivery, attempt *receiveAttempt) {
+ 	defer conn.Close()
+ 	session, err := yamux.Client(conn, muxConfig())
+ 	if err != nil {
+@@ -293,7 +302,7 @@
+ 	defer session.Close()
+ 	stop := context.AfterFunc(ctx, func() { session.Close() })
+ 	defer stop()
+-	active := make(chan struct{}, maxActiveStreams)
++
+ 	var flows sync.WaitGroup
+ 	for {
+ 		stream, err := session.AcceptStream()
+@@ -302,13 +311,12 @@
+ 			flows.Wait()
+ 			return
+ 		}
+-		select {
+-		case active <- struct{}{}:
++		if attempt.admit() {
+ 			flows.Go(func() {
+-				defer func() { <-active }()
++				defer attempt.release()
+ 				h.serveFlow(ctx, streamConn{stream}, services)
+ 			})
+-		default:
++		} else {
+ 			stream.Close()
+ 		}
+ 	}
+diff --git a/common/nodeservice/receiving.go b/common/nodeservice/receiving.go
+new file mode 100644
+--- /dev/null
++++ b/common/nodeservice/receiving.go
+@@ -0,0 +1,92 @@
++package nodeservice
++
++import (
++	"context"
++	"sync"
++)
++
++// One gate for the node receivers of this Box. It never pauses outbound leases.
++// A nil resume channel means admission is open, including on a fresh Hub.
++type receiving struct {
++	mu       sync.Mutex
++	resume   chan struct{}
++	attempts map[*receiveAttempt]struct{}
++}
++
++type receiveAttempt struct {
++	gate    *receiving
++	ctx     context.Context
++	cancel  context.CancelFunc
++	streams int
++}
++
++func (h *Hub) SetReceiving(enabled bool) {
++	g := &h.receiving
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	if enabled {
++		if g.resume != nil {
++			close(g.resume)
++			g.resume = nil
++		}
++	} else if g.resume == nil {
++		g.resume = make(chan struct{})
++		for a := range g.attempts {
++			if a.streams == 0 {
++				a.cancel()
++			}
++		}
++	}
++}
++
++func (g *receiving) begin(parent context.Context) *receiveAttempt {
++	for parent.Err() == nil {
++		g.mu.Lock()
++		resume := g.resume
++		if resume == nil {
++			ctx, cancel := context.WithCancel(parent)
++			a := &receiveAttempt{gate: g, ctx: ctx, cancel: cancel}
++			if g.attempts == nil {
++				g.attempts = make(map[*receiveAttempt]struct{})
++			}
++			g.attempts[a] = struct{}{}
++			g.mu.Unlock()
++			return a
++		}
++		g.mu.Unlock()
++		select {
++		case <-parent.Done():
++			return nil
++		case <-resume:
++		}
++	}
++	return nil
++}
++
++func (a *receiveAttempt) finish() {
++	a.gate.mu.Lock()
++	delete(a.gate.attempts, a)
++	a.gate.mu.Unlock()
++	a.cancel()
++}
++
++// Admission and the last stream leaving are serialized with screen changes.
++// The lease's own cancellation still takes precedence over draining.
++func (a *receiveAttempt) admit() bool {
++	a.gate.mu.Lock()
++	defer a.gate.mu.Unlock()
++	if a.gate.resume != nil || a.ctx.Err() != nil || a.streams >= maxActiveStreams {
++		return false
++	}
++	a.streams++
++	return true
++}
++
++func (a *receiveAttempt) release() {
++	a.gate.mu.Lock()
++	defer a.gate.mu.Unlock()
++	a.streams--
++	if a.streams == 0 && a.gate.resume != nil {
++		a.cancel()
++	}
++}
+diff --git a/common/nodeservice/receiving_test.go b/common/nodeservice/receiving_test.go
+new file mode 100644
+--- /dev/null
++++ b/common/nodeservice/receiving_test.go
+@@ -0,0 +1,66 @@
++package nodeservice
++
++import (
++	"context"
++	"testing"
++	"testing/synctest"
++)
++
++func TestScreenOffDrainsOnlyAdmittedStreams(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		var h, other Hub
++		ctx, cancel := context.WithCancel(t.Context())
++		defer cancel()
++		a, b := h.receiving.begin(ctx), h.receiving.begin(ctx)
++		defer a.finish()
++		defer b.finish()
++		if !a.admit() || !a.admit() {
++			t.Fatal("closed by default")
++		}
++		h.SetReceiving(false)
++		h.SetReceiving(false)
++		if b.ctx.Err() == nil || a.ctx.Err() != nil || a.admit() {
++			t.Fatal("idle lease, active lease or admission")
++		}
++		a.release()
++		if a.ctx.Err() != nil {
++			t.Fatal("premature drain")
++		}
++		c := other.receiving.begin(ctx)
++		c.finish()
++		resumed := make(chan *receiveAttempt, 1)
++		go func() { resumed <- h.receiving.begin(ctx) }()
++		synctest.Wait()
++		if len(resumed) != 0 {
++			t.Fatal("retried while paused")
++		}
++		a.release()
++		if a.ctx.Err() == nil {
++			t.Fatal("idle lease retained")
++		}
++		h.SetReceiving(true)
++		h.SetReceiving(true)
++		d := <-resumed
++		defer d.finish()
++		if !d.admit() || a.admit() {
++			t.Fatal("stale admission")
++		}
++		h.SetReceiving(false)
++		h.SetReceiving(true)
++		d.release()
++		if d.ctx.Err() != nil {
++			t.Fatal("resumed live channel dropped")
++		}
++		if !d.admit() {
++			t.Fatal("resumption did not reopen admission")
++		}
++		h.SetReceiving(false)
++		go func() { resumed <- h.receiving.begin(ctx) }()
++		synctest.Wait()
++		cancel()
++		if <-resumed != nil || d.ctx.Err() == nil {
++			t.Fatal("shutdown ignored")
++		}
++		d.release()
++	})
++}
+diff --git a/experimental/libbox/service.go b/experimental/libbox/service.go
+--- a/experimental/libbox/service.go
++++ b/experimental/libbox/service.go
+@@ -12,6 +12,7 @@
+ 
+ 	"github.com/sagernet/sing-box"
+ 	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/nodeservice"
+ 	"github.com/sagernet/sing-box/common/process"
+ 	"github.com/sagernet/sing-box/common/urltest"
+ 	C "github.com/sagernet/sing-box/constant"
+@@ -80,6 +81,12 @@
+ 	}, nil
+ }
+ 
++func (s *BoxService) SetLoomReceiving(enabled bool) {
++	if hub := service.FromContext[*nodeservice.Hub](s.ctx); hub != nil {
++		hub.SetReceiving(enabled)
++	}
++}
++
+ func (s *BoxService) Start() error {
+ 	if sFixAndroidStack {
+ 		var err error

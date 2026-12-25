@@ -43,6 +43,14 @@ GO = {
             "TestOnlyConfigurationWaitSuppressesClientTCPKeepalive",
         ),
     },
+    "android-native": {
+        "github.com/sagernet/sing-box/common/nodeservice": (
+            "TestScreenOffDrainsOnlyAdmittedStreams",
+        ),
+        "github.com/sagernet/sing-tun": (
+            "TestFilteredReaderStopsBeforeDescriptorRelease",
+        ),
+    },
     "native": {
         "github.com/sagernet/sing-box/common/multipath": (
             "TestDatagramPreparationHandoff",

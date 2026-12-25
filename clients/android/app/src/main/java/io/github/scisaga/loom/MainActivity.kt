@@ -383,6 +383,8 @@ private fun LoomHomeRoute(
     val join = enrollmentStatus?.collectAsStateWithLifecycle()?.value
         ?: EnrollmentStatus(EnrollmentPhase.NOT_JOINED, "尚无连接配置")
     val context = LocalContext.current
+    val preferences = remember(context) { VpnConnectionPreference(context) }
+    var keepInbound by remember(preferences) { mutableStateOf(preferences.keepScreenOffInbound()) }
     val routeManager = remember(context) { RouteManager.get(context) }
     val viewedRouteStatus = remember(viewedProfileId) {
         viewedProfileId.takeIf(String::isNotEmpty)?.let(routeManager::status)
@@ -491,12 +493,17 @@ private fun LoomHomeRoute(
                 scanning = scanProfileId != null,
                 wideWindow = wideWindow,
                 connectableProfiles = connectableProfiles,
+                keepScreenOffInbound = keepInbound,
                 activePermissionRestorationWarning = status.activeProfileId.isNotBlank() && activeJoin.possiblePermissionRestoration,
             ),
             actions = HomeUiActions(
                 onTabSelected = {
                     scanProfileId = null
                     onTabSelected(it)
+                },
+                onScreenOffInbound = {
+                    preferences.setKeepScreenOffInbound(it)
+                    keepInbound = preferences.keepScreenOffInbound()
                 },
                 onChooseProfile = { profileSheet = true },
                 onConnect = onConnect,

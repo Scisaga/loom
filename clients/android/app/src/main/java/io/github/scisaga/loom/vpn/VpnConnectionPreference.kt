@@ -12,6 +12,12 @@ class VpnConnectionPreference(context: Context) {
         migrateLegacySingleProfileIntent()
     }
 
+    fun keepScreenOffInbound(): Boolean = preferences.getBoolean(SCREEN_OFF_INBOUND, true)
+
+    fun setKeepScreenOffInbound(enabled: Boolean) {
+        preferences.edit().putBoolean(SCREEN_OFF_INBOUND, enabled).apply()
+    }
+
     fun desiredConnected(): Boolean = preferences.getBoolean(DESIRED_CONNECTED, false)
     fun profileId(): String = preferences.getString(PROFILE_ID, "").orEmpty().also { id ->
         require(id.isEmpty() || validProfileId(id)) { "已保存的连接配置标识无效" }
@@ -48,6 +54,7 @@ class VpnConnectionPreference(context: Context) {
 
     private companion object {
         const val FILE = "vpn-lifecycle"
+        const val SCREEN_OFF_INBOUND = "screen-off-inbound"
         const val DESIRED_CONNECTED = "desired-connected"
         const val PROFILE_ID = "profile-id"
         const val PROFILE_MIGRATION_COMPLETE = "profile-migration-v1"

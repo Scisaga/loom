@@ -17,6 +17,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.system.OsConstants
@@ -587,6 +588,9 @@ class LoomVpnService : VpnService(), PlatformInterface {
         runtimePermissionCurrent = true
     }
 
+    private fun allowNodeReceiving(): Boolean =
+        getSystemService<PowerManager>()?.isInteractive != false || VpnConnectionPreference(this).keepScreenOffInbound()
+
     @Synchronized
     private fun activate(config: String) {
         // libbox can register its interface monitor synchronously from start().
@@ -596,6 +600,7 @@ class LoomVpnService : VpnService(), PlatformInterface {
         val candidate = Libbox.newService(config, this)
         boxService = candidate
         try {
+            candidate.setLoomReceiving(allowNodeReceiving())
             candidate.start()
         } catch (error: Throwable) {
             // Box.Start closes its instance before returning a startup error.
@@ -622,16 +627,23 @@ class LoomVpnService : VpnService(), PlatformInterface {
             val routing = RouteManager.get(this@LoomVpnService)
             val routeStatus = routing.runtimeStatus(profileID)
             launch {
+                fun updateReceiving() {
+                    if (activeSession()) nativeBox.setLoomReceiving(allowNodeReceiving())
+                }
                 val receiver = object : BroadcastReceiver() {
                     override fun onReceive(context: Context, intent: Intent) {
-                        nativeWakeups.trySend(Unit)
+                        if (intent.action != Intent.ACTION_TIME_CHANGED) updateReceiving()
+                        if (intent.action != Intent.ACTION_SCREEN_OFF) nativeWakeups.trySend(Unit)
                     }
                 }
                 val filter = IntentFilter(Intent.ACTION_SCREEN_ON).apply {
+                    addAction(Intent.ACTION_SCREEN_OFF)
                     addAction(Intent.ACTION_TIME_CHANGED)
                 }
                 ContextCompat.registerReceiver(this@LoomVpnService, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
                 try {
+                    // Reconcile a screen change between Box creation and registration.
+                    updateReceiving()
                     awaitCancellation()
                 } finally {
                     unregisterReceiver(receiver)

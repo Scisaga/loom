@@ -28,6 +28,7 @@ python3 scripts/client-cost/lineage.py demo-baseline demo-candidate --since demo
 至少分开变更及时交付、未变确认、主动取消与连接静默失效。端点数量和实际请求间隔也要记录。
 
 构建时 `scripts/client-cost/verify.py` 从 Go 测试事件和 Android 单测报告核对指定回归用例确实通过。
+Android 的 `android-native` 检查使用 AAR 构建时叠加平台补丁后的源码，覆盖熄屏入站与 TUN 读取退出。
 删除、改名或替换用例时同步核对它保护的行为。构建通过后仍需交错测量完整业务。
 
 ## 先在测试环境收敛

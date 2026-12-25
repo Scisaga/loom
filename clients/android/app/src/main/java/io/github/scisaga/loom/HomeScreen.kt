@@ -2,16 +2,20 @@ package io.github.scisaga.loom
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -21,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.scisaga.loom.enrollment.EnrollmentPhase
@@ -50,6 +55,7 @@ internal data class HomeUiState(
     val activePermissionRestorationWarning: Boolean = false,
     val wideWindow: Boolean = false,
     val connectableProfiles: Set<String> = emptySet(),
+    val keepScreenOffInbound: Boolean = true,
 )
 
 /** User intents emitted by [LoomHomeScreen]; the route owns every side effect. */
@@ -72,6 +78,7 @@ internal data class HomeUiActions(
     val onSelectRoute: (String, String, String) -> Unit = { _, _, _ -> },
     val onRebuildService: (String, String) -> Unit = { _, _ -> },
     val onOpenNotificationSettings: () -> Unit = {},
+    val onScreenOffInbound: (Boolean) -> Unit = {},
 )
 
 @Composable
@@ -184,6 +191,7 @@ internal fun LoomHomeScreen(state: HomeUiState, actions: HomeUiActions = HomeUiA
                         onRename = actions.onRenameProfile,
                         onDelete = actions.onDeleteProfile,
                     )
+                    ScreenOffInbound(state.keepScreenOffInbound, actions.onScreenOffInbound)
                     if (viewedProfile != null) {
                         val accepted = hasManagedProfile || state.join.phase == EnrollmentPhase.READY
                         val enrollmentCard: @Composable () -> Unit = {
@@ -244,5 +252,28 @@ internal fun LoomHomeScreen(state: HomeUiState, actions: HomeUiActions = HomeUiA
     }
     if (state.scanning) {
         InviteScanner(onScanned = actions.onScanned, onCancel = actions.onCancelScan)
+    }
+}
+
+@Composable
+private fun ScreenOffInbound(enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
+        Row(
+            modifier = Modifier.fillMaxWidth().testTag("screen-off-inbound")
+                .toggleable(enabled, role = Role.Switch, onValueChange = onChange)
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("熄屏保持远程访问", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "适用于本机所有配置。关闭后，熄屏时不接受新的远程连接，已有连接和配置更新继续。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            Switch(checked = enabled, onCheckedChange = null)
+        }
     }
 }
