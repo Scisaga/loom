@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 import hashlib
 import importlib.util
 import json
@@ -18,7 +19,38 @@ def load(name):
 
 
 lineage = load("lineage")
+playback = load("playback")
 verify = load("verify")
+
+
+class PlaybackTests(unittest.TestCase):
+    finished = datetime(2024, 12, 31, 23, 59, 59)
+    line = ("  7: {nuplayer, (01-01 00:00:00.200), (123, 0, 123), ("
+            "android.media.mediaplayer.frames=50, android.media.mediaplayer.height=90, "
+            "android.media.mediaplayer.playingMs=2050, android.media.mediaplayer.durationMs=2000, "
+            "android.media.mediaplayer.dropped=0, android.media.mediaplayer.width=160)}")
+
+    def match(self, *lines):
+        return playback.match_nuplayer(lines, uid=123, width=160, height=90, duration_ms=2000,
+                                       finished=self.finished, until=self.finished + timedelta(seconds=2))
+
+    def test_matches_one_player_across_year_boundary_and_preserves_zero(self):
+        result = self.match(self.line.replace("123", "1234"),
+                            self.line.replace("01-01 00:00:00.200", "12-31 23:59:58.900"),
+                            self.line, self.line.replace("00:00:00.200", "00:00:01.000"))
+        self.assertEqual(result, (datetime(2025, 1, 1, 0, 0, 0, 200000), 50, 0, 2050))
+
+    def test_requires_unique_matching_clip_and_actual_measurements(self):
+        for lines in [(), (self.line, self.line), (self.line, self.line[:-2]), (self.line[:-2],),
+                      (self.line.replace("123, 0", "124, 0"),),
+                      (self.line.replace("width=160", "width=161"),),
+                      (self.line.replace("durationMs=2000", "durationMs=2001"),),
+                      (self.line.replace("frames=50", "frames=0"),),
+                      (self.line.replace("dropped=0", "dropped=-1"),),
+                      (self.line.replace("dropped=0", "unknown=1"),),
+                      (self.line.replace("dropped=0", "dropped=5, android.media.mediaplayer.dropped=0"),)]:
+            with self.subTest(lines=lines), self.assertRaises(ValueError):
+                self.match(*lines)
 
 
 class ClientCostTests(unittest.TestCase):

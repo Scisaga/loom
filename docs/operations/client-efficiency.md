@@ -53,6 +53,18 @@ python3 scripts/client-cost/lineage.py demo-baseline demo-candidate --since demo
 Android 播放结束时按返回的数值类型读取 MediaPlayer 帧数和掉帧数，缺值单列。遇到类型错误可用
 系统媒体记录按播放器 UID、完成时间、片长和分辨率唯一匹配。等待回调为零或总时长接近片长时，
 仍须核对掉帧和各段赶上展示时间的情况。帧计数口径未核实时不换算为实际显示比例。
+
+[Android 播放核对工具](../../scripts/client-cost/playback.py) 读取隔离播放器的 NuPlayer 记录。
+只采集该测试 UID 的记录。用同一设备时钟填入播放完成时间和收集截止时间（含起点，不含终点），
+各次播放的窗口不得重叠。先独立校验视频正文和片长、分辨率。窗口中无记录、有多条、规格不符、
+帧计数缺失或无效时，命令失败，保留对应的业务样本并把帧指标列为未知。
+
+```bash
+python3 scripts/client-cost/playback.py out/demo-player.log \
+  --uid "$PLAYER_UID" --finished "$FINISHED_ISO" --until "$UNTIL_ISO" \
+  --width "$WIDTH" --height "$HEIGHT" --duration-ms "$DURATION_MS"
+```
+
 Windows 播放对照为每轮创建独立的浏览器配置目录。启动器退出后仍可能有渲染或网络子进程。
 按本轮的作业对象或专用目录核实测试浏览器全部退出、目录已清除，再开始下一轮。
 残留影响的窗口单列，禁止按进程名批量终止浏览器。
