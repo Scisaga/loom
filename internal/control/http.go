@@ -510,8 +510,31 @@ func (server *Server) snapshotValue(r *http.Request) (WebSnapshot, error) {
 	return snapshot, nil
 }
 
-func (server *Server) snapshot(w http.ResponseWriter, r *http.Request) {
+var errSnapshotAccessRemoved = errors.New("administrator authorization removed")
+
+// A concurrent commit invalidates the entire projection. Start over once,
+// including authorization and release verification. Never mix revisions or
+// spin on a constantly changing authority.
+func (server *Server) adminSnapshot(r *http.Request) (WebSnapshot, error) {
 	value, err := server.snapshotValue(r)
+	if errors.Is(err, errDeviceConfigChanged) && r.Context().Err() == nil {
+		if !server.admin(r) {
+			return WebSnapshot{}, errSnapshotAccessRemoved
+		}
+		value, err = server.snapshotValue(r)
+	}
+	if err == nil && !value.Capabilities.Admin {
+		return WebSnapshot{}, errSnapshotAccessRemoved
+	}
+	return value, err
+}
+
+func (server *Server) snapshot(w http.ResponseWriter, r *http.Request) {
+	value, err := server.adminSnapshot(r)
+	if errors.Is(err, errSnapshotAccessRemoved) {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
 	if err != nil {
 		http.Error(w, "control projection unavailable", http.StatusServiceUnavailable)
 		return
@@ -544,15 +567,30 @@ func (server *Server) live(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	previous := []byte(nil)
-	for {
+	for first := true; ; first = false {
+		if !first {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
 		if ctx.Err() != nil {
 			return
 		}
 		if !server.admin(r) {
-			_ = connection.Close(websocket.StatusPolicyViolation, "administrator authorization removed")
+			_ = connection.Close(websocket.StatusPolicyViolation, errSnapshotAccessRemoved.Error())
 			return
 		}
-		value, err := server.snapshotValue(r)
+		value, err := server.adminSnapshot(r)
+		if errors.Is(err, errSnapshotAccessRemoved) {
+			_ = connection.Close(websocket.StatusPolicyViolation, err.Error())
+			return
+		}
+		if errors.Is(err, errDeviceConfigChanged) {
+			// Preserve the last frame and use the normal refresh interval.
+			continue
+		}
 		if err != nil {
 			_ = connection.Close(websocket.StatusInternalError, "control projection unavailable")
 			return
@@ -570,12 +608,6 @@ func (server *Server) live(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			previous = body
-		}
-
-		select {
-		case <-r.Context().Done():
-			return
-		case <-ticker.C:
 		}
 	}
 }
