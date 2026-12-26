@@ -104,7 +104,8 @@ jobs:
       - name: Test and build pinned native data plane
         run: |
           python3 scripts/test-native-dataplane.py
-          python3 scripts/client-cost/verify.py native out/native-dataplane-tests/run-*/logs/execution-and-transports.log
+          cat out/native-dataplane-tests/run-*/logs/{execution-and-transports,quic-congestion}.log |
+            python3 scripts/client-cost/verify.py native
 
       - name: Add native test summary
         if: always()

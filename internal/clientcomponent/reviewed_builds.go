@@ -29,6 +29,28 @@ type reviewedArtifact struct {
 }
 
 var reviewedArtifacts = map[string]reviewedArtifact{
+	"1.11.4-loom.99": {
+		sources: map[string]string{
+			"source-provenance.json": "1b4c89935669182835756de4b6240eb07eaf83aa32f3d264cf1a2928b3e9fe0a",
+		},
+	},
+	"1.11.4-loom.98": {
+		sources: map[string]string{
+			"LICENSE":                "650d5e3b99a446fb38e820fa87a49562e0c79eab868fff58618ac487a58e554c",
+			"build-dataplane.sh":     "fabf20b0e0cc3f1dbc3fd5f1c2c4fb25ed1bb42169d4ae62b09a48dec023e02c",
+			"domain-cache.patch":     "b7c0e800bbd743f8a8cfb7e6c79d44bd27e3d81dfda6de69351b1b2e1122427e",
+			"prepare-sing-box.py":    "2422f64bcf71d63b8c41467c91f196e896181f36977c01fbc5f43272baff2741",
+			"source-provenance.json": "811b3801db0dd956b11f94c3af0b96ca326f5f76ebadc12a51f0f6b93c3a4aa9",
+		},
+		linux: map[string]string{
+			"amd64": "1e6fed5a440861c90cb113b8547452fac5cefb9725b17e951deb3fe182e06e20",
+			"arm64": "a61c628d1a8be1d89f7db67ecf20c1454cc92a483708236a463f13db9656e1b1",
+		},
+		windows: map[string]string{
+			"amd64": "395fd103f2adb0af2c59e842fc8f23540633e49507d07987c803b9138ec869c0",
+			"arm64": "5a41742d4ae204b42cc1df489120fab1340c29cb167694b2148e8985d4ccd1cf",
+		},
+	},
 	"1.11.4-loom.97": {
 		sources: map[string]string{
 			"source-provenance.json": "da3e3e742cbf968299f9ed4eaee47acd89829c1a21122f94128f28c7768dba0e",

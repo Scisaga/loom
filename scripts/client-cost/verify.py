@@ -54,6 +54,23 @@ GO = {
     "native": {
         "github.com/sagernet/sing-box/common/multipath": (
             "TestDatagramPreparationHandoff",
+            "TestDownloadWaitBoundedByApplicationProgress",
+            "TestDownloadWaitAdvancesOnFreshRequest",
+            "TestExitDatagramBreaksIdleTieOnRecentJoin",
+            "TestBlockedDownloadRechecksBeforeReplacement",
+            "TestBlockedDownloadKeepsDatagramAssociation",
+        ),
+        "github.com/sagernet/sing-box/protocol/group": (
+            "TestDatagramDownloadCheckerThroughLease",
+        ),
+        "github.com/sagernet/sing-box/protocol/wireguard": (
+            "TestDownloadUsesOnlyBoundWireGuardTransportEcho",
+            "TestDownloadRechecksBindingAndCoalescesOnlyRunningEcho",
+        ),
+        "github.com/sagernet/quic-go": (
+            "TestDownloadCheckWaitsForFreshAuthenticatedTraffic",
+            "TestDownloadDeadlineNeedsMeasuredAndPackedPing",
+            "TestDownloadRequiresFullResponseWindow",
         ),
     },
 }
