@@ -161,3 +161,28 @@ func TestReviewedDataPlaneMatchesRepositoryInputs(t *testing.T) {
 		}
 	}
 }
+
+// Older signed catalogs still refer to these builds when the producer moves on.
+// Keep the exact coordinates independent of the current build targets.
+func TestPublishedReleaseInputsRemainVerifiable(t *testing.T) {
+	for version, want := range map[string]string{
+		"1.11.4-loom.74": "8da599bee39b67a399f152998b05b00249892332522846c7d790042751d4c21a",
+		"1.11.4-loom.56": "d276b35b71f58a6fad71663c78cee527170275a99961c16f0788244cc0485ac9",
+		"1.11.4-loom.55": "a614a3cdbf6a13be49e48ad9fccd7cfa62b9aff179ea344999c8f664960bc109",
+		"1.11.4-loom.54": "e3f5af832a3518ebe692ffa19a34bb77b545818a4bb3864485ecce8ce9e52269",
+		"1.11.4-loom.53": "af11889215614ab82278212e13ad8ee9d3dfec9dbb338674c156860b385ad563",
+		"1.11.4-loom.52": "76d73b0aa0edcef6270d5556ccd3ea437fc84f257447dcf5b60a1bcbbdd7224a",
+	} {
+		if got := reviewedArtifacts[version].sources["source-provenance.json"]; got != want {
+			t.Errorf("lost published source for %s", version)
+		}
+	}
+	for arch, want := range map[string]string{
+		"amd64": "6f650420335945edd388989d385fca709ffe7be4c5ee0b5261824bf6fbb852ba",
+		"arm64": "c8a8f17a973a81ab1748e3e09a4074c4ddc794b755d255ac93f35f2294750374",
+	} {
+		if got := reviewedArtifacts["1.11.4-loom.52"].linux[arch]; got != want {
+			t.Errorf("lost published Linux build for %s", arch)
+		}
+	}
+}

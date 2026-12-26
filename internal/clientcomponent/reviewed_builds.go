@@ -158,6 +158,36 @@ var reviewedArtifacts = map[string]reviewedArtifact{
 			"arm64": "6f1c33619f8d748f91bdbd470cad616c753164b7b3b0dd182eea859a0186fd6e",
 		},
 	},
+	"1.11.4-loom.74": {sources: map[string]string{"source-provenance.json": "8da599bee39b67a399f152998b05b00249892332522846c7d790042751d4c21a"}},
+	"1.11.4-loom.56": {
+		sources: map[string]string{"source-provenance.json": "d276b35b71f58a6fad71663c78cee527170275a99961c16f0788244cc0485ac9"},
+	},
+	"1.11.4-loom.55": {
+		sources: map[string]string{"source-provenance.json": "a614a3cdbf6a13be49e48ad9fccd7cfa62b9aff179ea344999c8f664960bc109"},
+	},
+	"1.11.4-loom.54": {
+		sources: map[string]string{"source-provenance.json": "e3f5af832a3518ebe692ffa19a34bb77b545818a4bb3864485ecce8ce9e52269"},
+	},
+	"1.11.4-loom.53": {
+		sources: map[string]string{"source-provenance.json": "af11889215614ab82278212e13ad8ee9d3dfec9dbb338674c156860b385ad563"},
+	},
+	"1.11.4-loom.52": {
+		sources: map[string]string{
+			"LICENSE":                "650d5e3b99a446fb38e820fa87a49562e0c79eab868fff58618ac487a58e554c",
+			"build-dataplane.sh":     "c32651a4b26f8f2be2a785136f65aa4180c2b714a96eba98e7997a4723b95a7a",
+			"domain-cache.patch":     "2ae2c9636c4b1fc0e820058703e8e7f5ba45df9be45c336d8e0ee32a20c77c29",
+			"prepare-sing-box.py":    "7a8fe105640cc4e9ba2a230ff641ef04343ee3a6bd4b5085b1c64191cf2984df",
+			"source-provenance.json": "76d73b0aa0edcef6270d5556ccd3ea437fc84f257447dcf5b60a1bcbbdd7224a",
+		},
+		linux: map[string]string{
+			"amd64": "6f650420335945edd388989d385fca709ffe7be4c5ee0b5261824bf6fbb852ba",
+			"arm64": "c8a8f17a973a81ab1748e3e09a4074c4ddc794b755d255ac93f35f2294750374",
+		},
+		windows: map[string]string{
+			"amd64": "a4936f9ff18a25832e89ac320778a3a24c9762aec3f488bf96e2a6f03818b5a9",
+			"arm64": "cccb8c6c4177d020f1eb153c914a665f7421af3c62e461cb92457a2f5b17d67a",
+		},
+	},
 	"1.11.4-loom.51": {
 		sources: map[string]string{"source-provenance.json": "336016455d40c0ebf6d4e0d7d963f6c41f759e96b43560fec9f4e3464a191805"},
 	},
