@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -66,7 +67,31 @@ func (a *Authority) rangeConfirmationAt(sequence U64) (InternetRangeCommitOrigin
 		return InternetRangeCommitOriginal{}, err
 	}
 	value, err := a.rangeOriginals(digest)
-	return InternetRangeCommitOriginal{Submission: value, Certificate: certificate}, err
+	original := InternetRangeCommitOriginal{Submission: value, Certificate: certificate}
+	if err == nil {
+		a.attachNodeService(&original)
+	}
+	return original, err
+}
+
+// Live delivery and catch-up carry exactly the same signed bytes. The
+// ordinary log remains sufficient to reconstruct this disposable pairing.
+func (a *Authority) attachNodeService(original *InternetRangeCommitOriginal) {
+	proposal := original.Certificate.Proposal
+	if len(proposal.Ownership) != 1 || proposal.Ownership[0].Kind != "node_service" || len(proposal.Ownership[0].After) == 0 {
+		return
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	for i := len(a.materials) - 1; i >= 0; i-- {
+		fact := a.materials[i]
+		if matchesNodeService(proposal, fact) {
+			if body, _, err := EncodeMaterial(fact); err == nil {
+				original.NodeServiceMaterial = base64.RawURLEncoding.EncodeToString(body)
+			}
+			return
+		}
+	}
 }
 
 func (runtime *Runtime) fetchRangeReview(ctx context.Context, member Member, proposal InternetRangeProposal) error {

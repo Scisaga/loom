@@ -93,13 +93,16 @@ func (runtime *Runtime) submitChecked(ctx context.Context, body []byte, check fu
 	if err != nil {
 		return Submission{}, err
 	}
+	runtime.wakeReplication()
+	return result, nil
+}
+func (runtime *Runtime) wakeReplication() {
 	if runtime.Channel != nil {
 		select {
 		case runtime.wake <- struct{}{}:
 		default:
 		}
 	}
-	return result, nil
 }
 func (a *Authority) signingReady(config NodeConfig) bool {
 	a.mu.RLock()

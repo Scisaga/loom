@@ -147,12 +147,22 @@ func (server *Server) HandleOperation(ctx context.Context, operation Operation) 
 			}
 		}
 	}
+	var result Submission
 	if errors.Is(priorErr, os.ErrNotExist) {
-		if err := server.Runtime.prepareNameOwnership(ctx, operation, server.now()); err != nil {
+		// Like Runtime.Submit, sign from an owned canonical decode. Callers
+		// can reuse their request slices after the operation returns.
+		owned, err := DecodeOperation(body)
+		if err != nil {
 			return Submission{}, nil, err
 		}
+		if err := server.Runtime.prepareNameOwnership(ctx, owned, server.now(), &result); err != nil {
+			return Submission{}, nil, err
+		}
+		if result.MaterialID != "" {
+			server.Runtime.wakeReplication()
+			return result, nil, nil
+		}
 	}
-	var result Submission
 	if service, ok := business.Payload.(Service); ok && service.LocalNetwork != nil {
 		result, err = server.submitLocalNetworkOperation(ctx, operation, body)
 	} else {

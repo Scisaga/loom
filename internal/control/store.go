@@ -604,6 +604,21 @@ func (a *Authority) PendingDependencies() ([]string, error) {
 	sort.Strings(result)
 	return result, nil
 }
+
+// readMaterialsLocked uses filename (material ID) order. Keep the same
+// order after a local write, or the next reload publishes a second config
+// change solely because the new file sorts before an existing one.
+func (a *Authority) insertingMaterial(material Material, id string) []Material {
+	index := sort.Search(len(a.materials), func(i int) bool {
+		other, _ := MaterialID(a.materials[i])
+		return other >= id
+	})
+	next := make([]Material, len(a.materials)+1)
+	copy(next, a.materials[:index])
+	next[index] = material
+	copy(next[index+1:], a.materials[index:])
+	return next
+}
 func (a *Authority) PutMaterial(body []byte) (string, error) {
 	material, id, err := EncodeMaterialFromBytes(body)
 	if err != nil {
@@ -619,6 +634,12 @@ func (a *Authority) PutMaterial(body []byte) (string, error) {
 	if err := a.reloadLocked(); err != nil {
 		return "", err
 	}
+	return a.putMaterialLocked(material, id, body)
+}
+
+// The ordinary replication entry and a paired node Service confirmation
+// share admission, durable storage and replay under both writer locks.
+func (a *Authority) putMaterialLocked(material Material, id string, body []byte) (string, error) {
 	path, _ := a.materialPath(id)
 	if existing, err := readProtectedControlFile(path); err == nil {
 		if !bytes.Equal(existing, body) {
@@ -637,7 +658,7 @@ func (a *Authority) PutMaterial(body []byte) (string, error) {
 	if material.Operation == "genesis" {
 		return "", errors.New("another genesis cannot replace the fixed network")
 	}
-	next := append(append([]Material{}, a.materials...), material)
+	next := a.insertingMaterial(material, id)
 	graph, ranges, err := a.graphWithRangeHistory(a.genesis, a.certificates, next)
 	if err != nil {
 		return "", err
@@ -942,16 +963,16 @@ func (a *Authority) submitOperationLocked(ctx context.Context, op Operation, loc
 	if err != nil {
 		return Submission{}, err
 	}
-	next := append(append([]Material{}, a.materials...), material)
+	body, id, err := EncodeMaterial(material)
+	if err != nil {
+		return Submission{}, err
+	}
+	next := a.insertingMaterial(material, id)
 	graph, ranges, err := a.graphWithRangeHistory(a.genesis, a.certificates, next)
 	if err != nil {
 		return Submission{}, err
 	}
 	graph.reuseValidated(a.projectionGraph)
-	body, id, err := EncodeMaterial(material)
-	if err != nil {
-		return Submission{}, err
-	}
 	if err := graph.validate(id); err != nil {
 		return Submission{}, err
 	}

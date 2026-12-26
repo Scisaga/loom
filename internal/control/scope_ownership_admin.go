@@ -175,11 +175,11 @@ func (runtime *Runtime) reconcileNodeScopes(ctx context.Context, now time.Time) 
 	if err != nil {
 		return err
 	}
-	_, err = runtime.changeScopeOwnership(ctx, request, edits, now)
+	_, err = runtime.changeScopeOwnership(ctx, request, edits, now, nil)
 	return err
 }
 
-func (runtime *Runtime) changeScopeOwnership(ctx context.Context, requestID string, edits []ScopeOwnershipEdit, now time.Time) (InternetRangeCertificate, error) {
+func (runtime *Runtime) changeScopeOwnership(ctx context.Context, requestID string, edits []ScopeOwnershipEdit, now time.Time, publish func() error) (InternetRangeCertificate, error) {
 	a := runtime.Authority
 	a.mu.RLock()
 	position := a.rangePositionLocked()
@@ -191,12 +191,12 @@ func (runtime *Runtime) changeScopeOwnership(ctx context.Context, requestID stri
 	}
 	proposal := InternetRangeProposal{Schema: 3, Position: position, RequestID: requestID,
 		ChangesDigest: digest, Services: []InternetRangeServiceChange{}, Ownership: edits}
-	return runtime.ChangeInternetRange(ctx, InternetRangeSubmission{Value: InternetRangeValue{
+	return runtime.changeInternetRange(ctx, InternetRangeSubmission{Value: InternetRangeValue{
 		Proposal: proposal, Edits: value,
-	}}, now)
+	}}, now, publish)
 }
 
-func (runtime *Runtime) prepareNameOwnership(ctx context.Context, operation Operation, now time.Time) error {
+func (runtime *Runtime) prepareNameOwnership(ctx context.Context, operation Operation, now time.Time, result *Submission) error {
 	projection := runtime.Authority.Snapshot()
 	if projection.scopeOwnership == nil {
 		return nil
@@ -251,10 +251,20 @@ func (runtime *Runtime) prepareNameOwnership(ctx context.Context, operation Oper
 	if err != nil {
 		return err
 	}
+	var publish func() error
+	if owner.kind == "node_service" && business.Operation == "service.put" {
+		publish = func() error {
+			submitted, err := runtime.Authority.submitOperationLocked(ctx, operation, runtime.Config)
+			if err == nil {
+				*result = submitted
+			}
+			return err
+		}
+	}
 	_, err = runtime.changeScopeOwnership(ctx, request, []ScopeOwnershipEdit{{
 		Kind: owner.kind, ID: owner.id, Before: append([]string{}, before.keys...), After: keys,
 		BeforeInvite: before.invite, AfterInvite: inviteID,
-	}}, now)
+	}}, now, publish)
 	return err
 }
 
@@ -310,7 +320,7 @@ func (runtime *Runtime) reconcileEndedNodeScopes(ctx context.Context, now time.T
 	if err != nil {
 		return err
 	}
-	_, err = runtime.changeScopeOwnership(ctx, request, edits, now)
+	_, err = runtime.changeScopeOwnership(ctx, request, edits, now, nil)
 	return err
 }
 
@@ -347,7 +357,7 @@ func (runtime *Runtime) changeNodeName(ctx context.Context, request scopeNameOpe
 	return runtime.changeScopeOwnership(ctx, request.RequestID, []ScopeOwnershipEdit{{
 		Kind: "node", ID: request.NodeID,
 		Before: append([]string{}, current.keys...), After: []string{name}, BeforeInvite: current.invite, AfterInvite: current.invite,
-	}}, now)
+	}}, now, nil)
 }
 
 func (server *Server) handleScopeNameOperation(w http.ResponseWriter, r *http.Request, body []byte) bool {

@@ -26,6 +26,9 @@ type internetRangeAccept struct {
 type InternetRangeCommitOriginal struct {
 	Submission  InternetRangeSubmission  `json:"submission"`
 	Certificate InternetRangeCertificate `json:"certificate"`
+	// Optional transport of the existing signed ordinary original. Never
+	// included in the certificate, proposal, persisted proof or vote.
+	NodeServiceMaterial string `json:"node_service_material,omitempty"`
 }
 
 func (original InternetRangeCommitOriginal) Validate() error {
@@ -33,6 +36,11 @@ func (original InternetRangeCommitOriginal) Validate() error {
 		!reflect.DeepEqual(original.Submission.Value.Proposal, original.Certificate.Proposal) ||
 		len(original.Submission.Value.Edits.Services) != len(original.Certificate.Proposal.Services) {
 		return errors.New("range certificate must carry its exact certified value")
+	}
+	if original.NodeServiceMaterial != "" {
+		if _, _, _, err := original.nodeServiceFact(); err != nil {
+			return err
+		}
 	}
 	for i, edit := range original.Submission.Value.Edits.Services {
 		if edit.ServiceID != original.Certificate.Proposal.Services[i].ServiceID {
@@ -42,6 +50,38 @@ func (original InternetRangeCommitOriginal) Validate() error {
 	return nil
 }
 
+func matchesNodeService(proposal InternetRangeProposal, material Material) bool {
+	if len(proposal.Ownership) != 1 || len(proposal.Services) != 0 {
+		return false
+	}
+	edit := proposal.Ownership[0]
+	if edit.Kind != "node_service" || material.TargetKind != "service" || material.TargetID != edit.ID {
+		return false
+	}
+	operation, err := material.OperationRequest()
+	if err != nil {
+		return false
+	}
+	business := effectiveOperation(operation)
+	value, ok := business.Payload.(Service)
+	if !ok || business.Operation != "service.put" || value.NodeService == nil || !slices.Equal(value.NodeService.ownershipKeys(), edit.After) {
+		return false
+	}
+	request, err := digestContractValue("loom-scope-write-v3\x00", operation)
+	return err == nil && proposal.RequestID == request
+}
+
+func (original InternetRangeCommitOriginal) nodeServiceFact() (Material, string, []byte, error) {
+	body, err := base64.RawURLEncoding.Strict().DecodeString(original.NodeServiceMaterial)
+	if err != nil || base64.RawURLEncoding.EncodeToString(body) != original.NodeServiceMaterial {
+		return Material{}, "", nil, errors.New("invalid node Service original")
+	}
+	material, id, err := EncodeMaterialFromBytes(body)
+	if err != nil || !matchesNodeService(original.Certificate.Proposal, material) {
+		return Material{}, "", nil, errors.New("node Service original does not match the confirmed operation")
+	}
+	return material, id, body, nil
+}
 func (a *Authority) rangePositionLocked() InternetRangePosition {
 	state := a.internetRanges.frontier
 	return InternetRangePosition{NetworkID: a.projection.NetworkID, ControlConfigID: a.projection.ControlConfigID,
@@ -157,6 +197,18 @@ func (a *Authority) rangeAccept(ctx context.Context, request internetRangeAccept
 }
 
 func (a *Authority) confirmInternetRange(ctx context.Context, confirmation InternetRangeCommitOriginal) (InternetRangeCertificate, error) {
+	var publish func() error
+	if confirmation.NodeServiceMaterial != "" {
+		material, id, body, err := confirmation.nodeServiceFact()
+		if err != nil {
+			return InternetRangeCertificate{}, err
+		}
+		publish = func() error { _, err := a.putMaterialLocked(material, id, body); return err }
+	}
+	return a.confirmAndPublish(ctx, confirmation, publish)
+}
+
+func (a *Authority) confirmAndPublish(ctx context.Context, confirmation InternetRangeCommitOriginal, publish func() error) (InternetRangeCertificate, error) {
 	var result InternetRangeCertificate
 	err := a.withRangeLock(ctx, func() error {
 		cert := confirmation.Certificate
@@ -177,6 +229,9 @@ func (a *Authority) confirmInternetRange(ctx context.Context, confirmation Inter
 				return errors.New("confirmed range retry lacks its exact edit value")
 			}
 			result = existing
+			if publish != nil {
+				return publish()
+			}
 			return nil
 		}
 		if proposal.Position != a.rangePositionLocked() {
@@ -216,9 +271,18 @@ func (a *Authority) confirmInternetRange(ctx context.Context, confirmation Inter
 			return err
 		}
 		a.internetRanges, a.projection, a.projectionGraph = state, projection, graph
-		a.changedDeviceConfigLocked()
 		result = cert
-		return nil
+		// The grant is durable and irrevocable first. Publish only once,
+		// before releasing either writer lock. Failure still invalidates the
+		// old ports, including across restart between the two durable writes.
+		revision := a.deviceConfigRevision
+		if publish != nil {
+			err = publish()
+		}
+		if revision == a.deviceConfigRevision {
+			a.changedDeviceConfigLocked()
+		}
+		return err
 	})
 	return result, err
 }
@@ -304,6 +368,9 @@ func (a *Authority) rangeOriginals(digest string) (InternetRangeSubmission, erro
 // ChangeInternetRange returns a confirmed value. If a prepare quorum requires a
 // different request, publish its result first and recheck the original review.
 func (runtime *Runtime) ChangeInternetRange(ctx context.Context, submission InternetRangeSubmission, now time.Time) (InternetRangeCertificate, error) {
+	return runtime.changeInternetRange(ctx, submission, now, nil)
+}
+func (runtime *Runtime) changeInternetRange(ctx context.Context, submission InternetRangeSubmission, now time.Time, publish func() error) (InternetRangeCertificate, error) {
 	if err := submission.Validate(); err != nil {
 		return InternetRangeCertificate{}, err
 	}
@@ -345,7 +412,12 @@ func (runtime *Runtime) ChangeInternetRange(ctx context.Context, submission Inte
 				return InternetRangeCertificate{}, err
 			}
 		}
-		local, err := runtime.commitPreparedRange(ctx, base, prepared, value)
+		// Recovery of another proposer's value cannot sign our operation.
+		var paired func() error
+		if value.Value.Proposal.RequestID == requested.RequestID && value.Value.Proposal.ChangesDigest == requested.ChangesDigest {
+			paired = publish
+		}
+		local, err := runtime.commitPreparedRange(ctx, base, prepared, value, paired)
 		if err != nil {
 			return InternetRangeCertificate{}, err
 		}
@@ -439,7 +511,7 @@ func (runtime *Runtime) recoverRangeBeforeControlChange(ctx context.Context, bas
 		if err != nil {
 			return err
 		}
-		if _, err := runtime.commitPreparedRange(ctx, base, prepared, value); err != nil {
+		if _, err := runtime.commitPreparedRange(ctx, base, prepared, value, nil); err != nil {
 			return err
 		}
 		counter = prepared.round.Counter + 1
@@ -447,7 +519,7 @@ func (runtime *Runtime) recoverRangeBeforeControlChange(ctx context.Context, bas
 	return errors.New("accepted range values remain pending during member handoff")
 }
 
-func (runtime *Runtime) commitPreparedRange(ctx context.Context, base ControlConfig, prepared preparedRangeQuorum, value InternetRangeSubmission) (InternetRangeCertificate, error) {
+func (runtime *Runtime) commitPreparedRange(ctx context.Context, base ControlConfig, prepared preparedRangeQuorum, value InternetRangeSubmission, publish func() error) (InternetRangeCertificate, error) {
 	request := internetRangeAccept{Submission: value, Round: prepared.round, Promises: prepared.promises}
 	localVote, err := runtime.Authority.rangeAccept(ctx, request, runtime.Config)
 	if err != nil {
@@ -472,17 +544,19 @@ func (runtime *Runtime) commitPreparedRange(ctx context.Context, base ControlCon
 	slices.SortFunc(votes, func(a, b InternetRangeVote) int { return strings.Compare(a.Body.VoterControlID, b.Body.VoterControlID) })
 	cert := InternetRangeCertificate{Proposal: value.Value.Proposal, Round: prepared.round, Votes: votes}
 	confirmation := InternetRangeCommitOriginal{Submission: localValue, Certificate: cert}
-	local, err := runtime.Authority.confirmInternetRange(ctx, confirmation)
-	if err != nil {
+	local, err := runtime.Authority.confirmAndPublish(ctx, confirmation, publish)
+	if err != nil && local.Proposal.RequestID == "" {
 		return InternetRangeCertificate{}, err
 	}
+	// A failed ordinary submission never suppresses a committed revocation.
+	runtime.Authority.attachNodeService(&confirmation)
 	collectRangeReplies(ctx, base.Members, func(call context.Context, member Member) (InternetRangeCertificate, error) {
 		if member.ControlID == runtime.Config.ControlID {
 			return local, nil
 		}
 		return rangePeerRequest[InternetRangeCertificate](call, runtime, member, http.MethodPost, "/internal/ranges/confirm", confirmation)
 	})
-	return local, nil
+	return local, err
 }
 
 type rangeReply[T any] struct {
