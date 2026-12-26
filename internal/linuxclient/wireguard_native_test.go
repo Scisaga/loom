@@ -186,7 +186,7 @@ func testRealNativeProjectedSegments(t *testing.T, lan bool, shared ...bool) {
 				t.Fatalf("isolated LAN target: %v %s", err, out)
 			}
 		}
-		virtual, err := control.AllocateLocalNetworkPrefix(p.NetworkID, "demo-service", 0, local, nil)
+		virtual, err := control.AllocateLocalNetworkPrefix(p.NetworkID, "demo-service", local, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -220,7 +220,7 @@ func TestWindowsReportCaptureKeepsUnchangedConfirmedLAN(t *testing.T) {
 		other.ID = "demo-policy-other"
 		view.Policies = append(view.Policies, other)
 		view.PolicyIDs = append(view.PolicyIDs, other.ID)
-		prefix, err := control.AllocateLocalNetworkPrefix(view.NetworkID, "demo-z-lan", 0, "192.0.2.0/24", nil)
+		prefix, err := control.AllocateLocalNetworkPrefix(view.NetworkID, "demo-z-lan", "192.0.2.0/24", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -2,7 +2,6 @@ package control
 
 import (
 	"bytes"
-	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"net/http"
@@ -60,7 +59,7 @@ func reportLocalNetworkValues(t *testing.T, server *Server, key ed25519.PrivateK
 	return report
 }
 
-func TestLocalNetworkIdentityAllocationPersistsAndOnlyExemptsItsGatewayLAN(t *testing.T) {
+func TestLocalNetworkIdentityAllocationSurvivesLocalOverlap(t *testing.T) {
 	server, key := localNetworkWriteFixture(t)
 	networks := []LocalNetworkPrefix{{Prefix: "10.64.8.0/24", LAN: true}}
 	reportLocalNetworkValues(t, server, key, 1, networks)
@@ -70,17 +69,16 @@ func TestLocalNetworkIdentityAllocationPersistsAndOnlyExemptsItsGatewayLAN(t *te
 	if response.Code != http.StatusOK || err != nil {
 		t.Fatal("identity preview failed", response.Body.String(), err)
 	}
-	if operation.Payload.(Service).LocalNetwork.VirtualPrefix != request.LocalPrefix {
+	want := operation.Payload.(Service)
+	if want.LocalNetwork.VirtualPrefix != request.LocalPrefix {
 		t.Fatal("the gateway's authenticated source was unnecessarily translated")
 	}
-	if response := localNetworkAdminHTTP(t, server, "/api/control/operations", operation); response.Code != http.StatusOK {
-		t.Fatal("identity mapping did not persist through the normal operation", response.Body.String())
-	}
+	networks = append(networks, LocalNetworkPrefix{Prefix: "10.64.0.0/16"})
 	reportLocalNetworkValues(t, server, key, 2, networks)
-	before := server.Runtime.Authority.Frontier()
-	if err := server.reconcileLocalNetworks(context.Background()); err != nil || !reflect.DeepEqual(before, server.Runtime.Authority.Frontier()) {
-		t.Fatal("the gateway's own source triggered an automatic reallocation", err)
+	if response := localNetworkAdminHTTP(t, server, "/api/control/operations", operation); response.Code != http.StatusOK {
+		t.Fatal("a runtime overlap invalidated the reviewed mapping", response.Body.String())
 	}
+	reportLocalNetworkValues(t, server, key, 3, networks)
 	root := server.Runtime.Authority.root
 	server.Runtime.Close()
 	server.Runtime, err = OpenRuntime(root, nil)
@@ -88,17 +86,14 @@ func TestLocalNetworkIdentityAllocationPersistsAndOnlyExemptsItsGatewayLAN(t *te
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { server.Runtime.Close() })
-	if actual := currentLocalNetwork(t, server, request.ID); !reflect.DeepEqual(actual, operation.Payload) {
+	if actual := currentLocalNetwork(t, server, request.ID); !reflect.DeepEqual(actual, want) {
 		t.Fatal("identity mapping was lost on restart")
 	}
-	networks = append(networks, LocalNetworkPrefix{Prefix: "10.64.0.0/16"})
-	reportLocalNetworkValues(t, server, key, 3, networks)
-	if err := server.reconcileLocalNetworks(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	actual := currentLocalNetwork(t, server, request.ID).LocalNetwork
-	if actual.VirtualPrefix == request.LocalPrefix || actual.AllocationAttempt != 1 || !actual.Enabled {
-		t.Fatal("a distinct overlapping gateway interface inherited the own-source exemption")
+	request.RequestID = "demo-identity-allocation-review"
+	response = localNetworkAdminHTTP(t, server, "/api/control/services/local-network-allocation", request)
+	operation, err = DecodeOperation(response.Body.Bytes())
+	if response.Code != http.StatusOK || err != nil || !reflect.DeepEqual(operation.Payload, want) {
+		t.Fatal("report overlap changed the explicit allocation", response.Body.String(), err)
 	}
 }
 
@@ -137,7 +132,7 @@ func currentLocalNetwork(t *testing.T, server *Server, id string) Service {
 	return Service{}
 }
 
-func TestLocalNetworkFormalAllocationRejectsStalePreviewAndPreservesRetry(t *testing.T) {
+func TestLocalNetworkFormalAllocationPreservesRetryAfterReportChange(t *testing.T) {
 	server, key := localNetworkWriteFixture(t)
 	reportLocalNetworks(t, server, key, 1, []string{"192.0.2.0/24"})
 	op := previewLocalNetwork(t, server, "demo-lan", "demo-create-lan")
@@ -160,11 +155,7 @@ func TestLocalNetworkFormalAllocationRejectsStalePreviewAndPreservesRetry(t *tes
 	if actual := currentLocalNetwork(t, server, want.ID); !reflect.DeepEqual(actual, want) {
 		t.Fatal("persisted mapping differs from reviewed exact address")
 	}
-	stale := previewLocalNetwork(t, server, "demo-second-lan", "demo-second-create")
-	reportLocalNetworks(t, server, key, 2, []string{"192.0.2.0/24", stale.Payload.(Service).LocalNetwork.VirtualPrefix})
-	if response := localNetworkAdminHTTP(t, server, "/api/control/operations", stale); response.Code != http.StatusUnprocessableEntity {
-		t.Fatal("changed prefix evidence did not invalidate stale preview", response.Code)
-	}
+	reportLocalNetworkValues(t, server, key, 2, []LocalNetworkPrefix{{Prefix: "192.0.2.0/24"}})
 	if response := localNetworkAdminHTTP(t, server, "/api/control/operations", op); response.Code != http.StatusOK {
 		t.Fatal("accepted request could not be retried after report change", response.Body.String())
 	}
@@ -222,38 +213,61 @@ func TestLocalNetworkConflictEvidenceCannotAuthorizeSharing(t *testing.T) {
 	}
 }
 
-func TestLocalNetworkBoundedReallocationAndExplicitRecovery(t *testing.T) {
+func TestLocalNetworkHistoricalReallocationAllowsExplicitRestoration(t *testing.T) {
 	server, key := localNetworkWriteFixture(t)
-	reportLocalNetworks(t, server, key, 1, []string{"192.0.2.0/24"})
-	op := previewLocalNetwork(t, server, "demo-lan", "demo-create-lan")
-	if response := localNetworkAdminHTTP(t, server, "/api/control/operations", op); response.Code != http.StatusOK {
+	networks := []LocalNetworkPrefix{{Prefix: "10.64.8.0/24", LAN: true}}
+	reportLocalNetworkValues(t, server, key, 1, networks)
+	const previewPath = "/api/control/services/local-network-allocation"
+	const operationPath = "/api/control/operations"
+	request := LocalNetworkAllocationRequest{Schema: 3, RequestID: "demo-identity-create", ID: "demo-lan", Name: "Demo LAN", GatewayNodeID: "demo-gateway", LocalPrefix: "10.64.8.0/24"}
+	response := localNetworkAdminHTTP(t, server, previewPath, request)
+	original, err := DecodeOperation(response.Body.Bytes())
+	if response.Code != http.StatusOK || err != nil {
+		t.Fatal("identity preview failed", response.Body.String(), err)
+	}
+	if response := localNetworkAdminHTTP(t, server, operationPath, original); response.Code != http.StatusOK {
 		t.Fatal(response.Body.String())
 	}
-	for attempt := 0; attempt <= 3; attempt++ {
-		current := currentLocalNetwork(t, server, "demo-lan")
-		if !current.LocalNetwork.Enabled || current.LocalNetwork.AllocationAttempt != attempt {
-			t.Fatal("allocation attempt changed without its signed transition")
-		}
-		reportLocalNetworks(t, server, key, U64(attempt+2), []string{"192.0.2.0/24", current.LocalNetwork.VirtualPrefix})
-		if err := server.reconcileLocalNetworks(context.Background()); err != nil {
-			t.Fatal("conflict follow-up failed", err)
-		}
+	authority := server.Runtime.Authority
+	target, _ := authority.Snapshot().CurrentTarget("service", request.ID)
+	prior := original.Payload.(Service)
+	historical := prior
+	historical.LocalNetwork = new(*prior.LocalNetwork)
+	historical.LocalNetwork.VirtualPrefix = "10.64.9.0/24"
+	historical.LocalNetwork.AllocationAttempt = 1
+	legacy := original
+	legacy.RequestID = "demo-historical-reallocation"
+	legacy.Dependencies = sortedUniqueDependencies(append(append([]string{}, original.Dependencies...), target.MaterialIDs...))
+	legacy.Payload = historical
+	reportLocalNetworkValues(t, server, key, 2, networks)
+	if response := localNetworkAdminHTTP(t, server, operationPath, legacy); response.Code != http.StatusUnprocessableEntity {
+		t.Fatal("the live write API accepted an old automatic allocation")
 	}
-	disabled := currentLocalNetwork(t, server, "demo-lan")
-	if disabled.LocalNetwork.Enabled || disabled.LocalNetwork.AllocationAttempt != 3 {
-		t.Fatal("three failed reallocations did not persist disabled mapping")
+	// Retain the original signed transition that an older control could issue.
+	signed, err := authority.Submit(t.Context(), legacy, server.Config)
+	if err != nil {
+		t.Fatal("could not verify a historical allocation transition", err)
 	}
-	frontier := server.Runtime.Authority.Frontier()
-	reportLocalNetworks(t, server, key, 6, []string{"192.0.2.0/24"})
-	if err := server.reconcileLocalNetworks(context.Background()); err != nil || !reflect.DeepEqual(frontier, server.Runtime.Authority.Frontier()) {
-		t.Fatal("disabled mapping automatically revived when conflict disappeared", err)
+	raw, err := authority.Material(signed.MaterialID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	retry := previewLocalNetwork(t, server, "demo-lan", "demo-manual-recovery")
-	if response := localNetworkAdminHTTP(t, server, "/api/control/operations", retry); response.Code != http.StatusOK {
-		t.Fatal("explicit reviewed recovery failed", response.Body.String())
+	reportLocalNetworkValues(t, server, key, 3, networks)
+	request.RequestID = "demo-restore-identity"
+	response = localNetworkAdminHTTP(t, server, previewPath, request)
+	restore, err := DecodeOperation(response.Body.Bytes())
+	if response.Code != http.StatusOK || err != nil || !reflect.DeepEqual(restore.Payload, prior) {
+		t.Fatal("restoration preview differs from the original mapping", response.Body.String(), err)
 	}
-	active := currentLocalNetwork(t, server, "demo-lan")
-	if !active.LocalNetwork.Enabled || active.LocalNetwork.AllocationAttempt != 0 {
-		t.Fatal("explicit recovery did not start a new bounded allocation round")
+	if response := localNetworkAdminHTTP(t, server, operationPath, restore); response.Code != http.StatusOK {
+		t.Fatal("explicit restoration failed", response.Body.String())
+	}
+	reopened, err := OpenAuthority(authority.root)
+	if err != nil || !reflect.DeepEqual(reopened.Snapshot().NetworkIntent.Services, authority.Snapshot().NetworkIntent.Services) {
+		t.Fatal("restored mapping did not survive reopening the signed originals", err)
+	}
+	preserved, err := reopened.Material(signed.MaterialID)
+	if err != nil || !bytes.Equal(raw, preserved) {
+		t.Fatal("restoration modified the original signed allocation", err)
 	}
 }

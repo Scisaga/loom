@@ -80,7 +80,7 @@ func TestInternetTargetAndServiceGrantsArePermissionOnlyUpdates(t *testing.T) {
 
 func TestRestrictedLANTargetEditDoesNotChangeStaticCapture(t *testing.T) {
 	view, _, _ := resourceProbeFixture(t)
-	prefix, err := control.AllocateLocalNetworkPrefix(view.NetworkID, view.Services[0].ID, 0, "192.0.2.0/24", nil)
+	prefix, err := control.AllocateLocalNetworkPrefix(view.NetworkID, view.Services[0].ID, "192.0.2.0/24", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

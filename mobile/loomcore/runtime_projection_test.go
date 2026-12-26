@@ -81,7 +81,7 @@ func TestAndroidEvaluationUsesCurrentPolicyAndIndependentLAN(t *testing.T) {
 				p.NetworkIntent.Services = append(p.NetworkIntent.Services, control.Service{ID: second.ServiceID, Name: "Demo second service", Kind: "internet", RestrictToProbeTargets: new(false)})
 				p.NetworkIntent.Policies = append(p.NetworkIntent.Policies, second)
 				p.DeviceAuthorizations[0].PolicyIDs = append(p.DeviceAuthorizations[0].PolicyIDs, second.ID)
-				prefix, err := control.AllocateLocalNetworkPrefix(p.NetworkID, "demo-lan", 0, "192.0.2.0/24", nil)
+				prefix, err := control.AllocateLocalNetworkPrefix(p.NetworkID, "demo-lan", "192.0.2.0/24", nil)
 				if err != nil {
 					t.Fatal(err)
 				}

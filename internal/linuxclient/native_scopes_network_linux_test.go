@@ -83,7 +83,7 @@ func TestOfficialLinuxNativeInternetAndLANScopesKeepConcurrentConnections(t *tes
 	for i := range p.DeviceAuthorizations {
 		p.DeviceAuthorizations[i].DNSServers = []string{"127.0.0.1"}
 	}
-	virtual, err := control.AllocateLocalNetworkPrefix(p.NetworkID, "demo-lan", 0, "192.0.2.0/24", nil)
+	virtual, err := control.AllocateLocalNetworkPrefix(p.NetworkID, "demo-lan", "192.0.2.0/24", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -21,34 +21,32 @@ type LocalNetworkAllocationRequest struct {
 }
 
 func (value LocalNetworkAllocationRequest) Validate() error {
-	if value.Schema != 3 || ValidateID(value.RequestID) != nil || ValidateID(value.ID) != nil || ValidateText(value.Name) != nil || ValidateID(value.GatewayNodeID) != nil || value.GatewayNodeID == "direct" || value.AllocationAttempt < 0 || value.AllocationAttempt > 3 {
+	if value.Schema != 3 || ValidateID(value.RequestID) != nil || ValidateID(value.ID) != nil || ValidateText(value.Name) != nil || ValidateID(value.GatewayNodeID) != nil || value.GatewayNodeID == "direct" || value.AllocationAttempt != 0 {
 		return errors.New("local network allocation request is invalid")
 	}
 	_, err := localNetworkPrefix(value.LocalPrefix)
 	return err
 }
 
-func latestLocalNetworkReports(projection Projection, reports []DeviceReport) map[string]DeviceReport {
-	latest := map[string]DeviceReport{}
-	forked := map[string]bool{}
+func latestGatewayReport(projection Projection, reports []DeviceReport, gatewayID string) (DeviceReport, bool) {
+	identity, found := identityFor(projection, gatewayID)
+	if !found {
+		return DeviceReport{}, false
+	}
+	var latest DeviceReport
+	forked := false
 	for _, report := range reports {
-		identity, found := identityFor(projection, report.DeviceID)
-		if !found || report.NetworkID != projection.NetworkID || report.Verify(identity.DevicePublicKey) != nil {
+		if report.DeviceID != gatewayID || report.NetworkID != projection.NetworkID || report.Verify(identity.DevicePublicKey) != nil {
 			continue
 		}
-		if previous, found := latest[report.DeviceID]; !found || report.ReportSequence > previous.ReportSequence {
-			latest[report.DeviceID] = report
-			forked[report.DeviceID] = false
-		} else if previous.ReportSequence == report.ReportSequence && !sameContractValue(previous, report) {
-			forked[report.DeviceID] = true
+		if report.ReportSequence > latest.ReportSequence {
+			latest = report
+			forked = false
+		} else if report.ReportSequence == latest.ReportSequence && !sameContractValue(latest, report) {
+			forked = true
 		}
 	}
-	for id, report := range latest {
-		if forked[id] || report.LocalNetworks == nil {
-			delete(latest, id)
-		}
-	}
-	return latest
+	return latest, !forked && latest.LocalNetworks != nil
 }
 
 func reportedShareableLAN(report DeviceReport, prefix string) bool {
@@ -71,8 +69,7 @@ func localNetworkAllocation(projection Projection, reports []DeviceReport, reque
 	if !found || !containsString(gateway.Responsibilities, "forward") {
 		return Operation{}, errors.New("LAN gateway is not an authorized forward node")
 	}
-	latest := latestLocalNetworkReports(projection, reports)
-	report, found := latest[request.GatewayNodeID]
+	report, found := latestGatewayReport(projection, reports, gateway.ID)
 	if !found || verifyCurrentReport(report, projection, releases...) != nil || !reportedShareableLAN(report, request.LocalPrefix) {
 		return Operation{}, errors.New("gateway has no current authenticated report of the selected local prefix")
 	}
@@ -94,15 +91,6 @@ func localNetworkAllocation(projection Projection, reports []DeviceReport, reque
 		return Operation{}, err
 	}
 	excluded := []netip.Prefix{}
-	for _, current := range latest {
-		for _, text := range *current.LocalNetworks {
-			if current.DeviceID == gateway.ID && text.LAN && text.Prefix == request.LocalPrefix {
-				continue
-			}
-			prefix, _ := netip.ParsePrefix(text.Prefix)
-			excluded = append(excluded, prefix)
-		}
-	}
 	for _, service := range projection.NetworkIntent.Services {
 		if service.ID == request.ID && service.Kind != "local_network" {
 			return Operation{}, errors.New("Service kind cannot change")
@@ -135,11 +123,11 @@ func localNetworkAllocation(projection Projection, reports []DeviceReport, reque
 			}
 		}
 	}
-	virtual, err := AllocateLocalNetworkPrefix(projection.NetworkID, request.ID, request.AllocationAttempt, request.LocalPrefix, excluded)
+	virtual, err := AllocateLocalNetworkPrefix(projection.NetworkID, request.ID, request.LocalPrefix, excluded)
 	if err != nil {
 		return Operation{}, err
 	}
-	value := Service{ID: request.ID, Name: request.Name, Kind: "local_network", RestrictToProbeTargets: new(false), LocalNetwork: &LocalNetwork{GatewayNodeID: gateway.ID, LocalPrefix: request.LocalPrefix, VirtualPrefix: virtual.String(), AllocationAttempt: request.AllocationAttempt, Enabled: true}}
+	value := Service{ID: request.ID, Name: request.Name, Kind: "local_network", RestrictToProbeTargets: new(false), LocalNetwork: &LocalNetwork{GatewayNodeID: gateway.ID, LocalPrefix: request.LocalPrefix, VirtualPrefix: virtual.String(), Enabled: true}}
 	ids := make([]string, 0, len(dependencies))
 	for id := range dependencies {
 		ids = append(ids, id)

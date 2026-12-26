@@ -137,9 +137,9 @@ func prefixLast(prefix netip.Prefix) uint64 {
 
 // AllocateLocalNetworkPrefix is pure. It subtracts occupied slot intervals,
 // rather than scanning millions of addresses when the requested prefix is /32.
-func AllocateLocalNetworkPrefix(networkID, serviceID string, attempt int, localText string, excluded []netip.Prefix) (netip.Prefix, error) {
+func AllocateLocalNetworkPrefix(networkID, serviceID, localText string, excluded []netip.Prefix) (netip.Prefix, error) {
 	local, err := localNetworkPrefix(localText)
-	if err != nil || ValidateID(networkID) != nil || ValidateID(serviceID) != nil || attempt < 0 || attempt > 3 {
+	if err != nil || ValidateID(networkID) != nil || ValidateID(serviceID) != nil {
 		return netip.Prefix{}, errors.New("local network allocation input is invalid")
 	}
 	for _, block := range excluded {
@@ -147,17 +147,15 @@ func AllocateLocalNetworkPrefix(networkID, serviceID string, attempt int, localT
 			return netip.Prefix{}, errors.New("allocation exclusions must be masked IPv4 prefixes")
 		}
 	}
-	if attempt == 0 {
-		address := local.Addr().As4()
-		address[0] = 10
-		preferred := netip.PrefixFrom(netip.AddrFrom4(address), local.Bits())
-		available := true
-		for _, block := range excluded {
-			available = available && !preferred.Overlaps(block)
-		}
-		if available {
-			return preferred, nil
-		}
+	address := local.Addr().As4()
+	address[0] = 10
+	preferred := netip.PrefixFrom(netip.AddrFrom4(address), local.Bits())
+	available := true
+	for _, block := range excluded {
+		available = available && !preferred.Overlaps(block)
+	}
+	if available {
+		return preferred, nil
 	}
 	type interval struct{ first, last uint64 }
 	type poolSlots struct {
@@ -203,7 +201,7 @@ func AllocateLocalNetworkPrefix(networkID, serviceID string, attempt int, localT
 	if count == 0 {
 		return netip.Prefix{}, errNoLocalNetworkPrefix
 	}
-	body, err := CanonicalEncode(map[string]any{"network_id": networkID, "service_id": serviceID, "allocation_attempt": attempt})
+	body, err := CanonicalEncode(map[string]any{"network_id": networkID, "service_id": serviceID, "allocation_attempt": 0})
 	if err != nil {
 		return netip.Prefix{}, err
 	}
@@ -339,11 +337,12 @@ func validateLocalNetworkTransition(services []Service, next Service) error {
 		}
 		if value.Enabled && value.AllocationAttempt == 0 {
 			return nil
-		} // Explicit administrator allocation round.
+		}
+		// Preserve verification of previously signed automatic allocations.
 		if prior.Enabled && value.Enabled && prior.GatewayNodeID == value.GatewayNodeID && prior.LocalPrefix == value.LocalPrefix && value.AllocationAttempt == prior.AllocationAttempt+1 {
 			return nil
 		}
-		return errors.New("LAN transition must preserve its mapping, allocate the next attempt, or explicitly start a new round")
+		return errors.New("LAN transition does not match a reviewed allocation or a valid historical mapping")
 	}
 	if !value.Enabled || value.AllocationAttempt != 0 {
 		return errors.New("new LAN Service requires an enabled initial allocation")

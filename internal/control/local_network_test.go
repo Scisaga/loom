@@ -11,7 +11,7 @@ import (
 
 func localNetworkTestService(t *testing.T, network, id, gateway string) Service {
 	t.Helper()
-	prefix, err := AllocateLocalNetworkPrefix(network, id, 0, "192.0.2.0/24", nil)
+	prefix, err := AllocateLocalNetworkPrefix(network, id, "192.0.2.0/24", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,13 +77,13 @@ func TestLocalNetworkAllocationExclusionAndExhaustion(t *testing.T) {
 	prefix := netip.MustParsePrefix(first.LocalNetwork.VirtualPrefix)
 	for _, bits := range []int{24, 32} {
 		local := netip.PrefixFrom(netip.MustParseAddr("192.0.2.0"), bits).String()
-		a, err := AllocateLocalNetworkPrefix("demo-network", "demo-b", 0, local, []netip.Prefix{prefix})
-		b, secondErr := AllocateLocalNetworkPrefix("demo-network", "demo-b", 0, local, []netip.Prefix{prefix, prefix})
+		a, err := AllocateLocalNetworkPrefix("demo-network", "demo-b", local, []netip.Prefix{prefix})
+		b, secondErr := AllocateLocalNetworkPrefix("demo-network", "demo-b", local, []netip.Prefix{prefix, prefix})
 		if err != nil || secondErr != nil || a != b || a.Bits() != bits || !a.Addr().IsPrivate() || a.Overlaps(prefix) {
 			t.Fatal("allocation depends on duplicate exclusions or overlaps reserved space", err, secondErr)
 		}
 	}
-	if _, err := AllocateLocalNetworkPrefix("demo-network", "demo-b", 3, "192.0.2.0/24", localNetworkPools); err == nil {
+	if _, err := AllocateLocalNetworkPrefix("demo-network", "demo-b", "192.0.2.0/24", localNetworkPools); err == nil {
 		t.Fatal("exhausted private address space was silently reused")
 	}
 	intent := EmptyNetworkIntent()
@@ -95,11 +95,11 @@ func TestLocalNetworkAllocationExclusionAndExhaustion(t *testing.T) {
 	if conflicts := LocalNetworkConflicts(intent); !conflicts[first.ID] || !conflicts[other.ID] {
 		t.Fatal("concurrent overlapping mappings selected a winner")
 	}
-	allocated, err := AllocateLocalNetworkPrefix("demo-network", other.ID, 1, other.LocalNetwork.LocalPrefix, []netip.Prefix{prefix})
+	allocated, err := AllocateLocalNetworkPrefix("demo-network", other.ID, other.LocalNetwork.LocalPrefix, []netip.Prefix{prefix})
 	if err != nil {
 		t.Fatal(err)
 	}
-	other.LocalNetwork.VirtualPrefix, other.LocalNetwork.AllocationAttempt = allocated.String(), 1
+	other.LocalNetwork.VirtualPrefix = allocated.String()
 	intent.Services[1] = other
 	if len(LocalNetworkConflicts(intent)) != 0 {
 		t.Fatal("equal local prefixes on distinct gateways were treated as virtual conflicts")
@@ -114,7 +114,7 @@ func TestLocalNetworkAllocationPrefersSourceInsideTenPool(t *testing.T) {
 		{"192.0.2.17/32", "10.0.2.17/32"},
 		{"192.0.0.0/8", "10.0.0.0/8"},
 	} {
-		allocated, err := AllocateLocalNetworkPrefix("demo-network", "demo-lan", 0, tc.local, nil)
+		allocated, err := AllocateLocalNetworkPrefix("demo-network", "demo-lan", tc.local, nil)
 		if err != nil || allocated.String() != tc.want || ValidateLocalNetworkPrefixes(tc.local, tc.want) != nil {
 			t.Fatal("source network bits or length changed", tc, allocated, err)
 		}
@@ -125,17 +125,17 @@ func TestLocalNetworkAllocationPrefersSourceInsideTenPool(t *testing.T) {
 		{netip.MustParsePrefix("10.64.8.128/25")},
 		{netip.MustParsePrefix("10.64.0.0/16")},
 	} {
-		allocated, err := AllocateLocalNetworkPrefix("demo-network", "demo-lan", 0, preferred.String(), excluded)
-		duplicate, duplicateErr := AllocateLocalNetworkPrefix("demo-network", "demo-lan", 0, preferred.String(), append(excluded, excluded...))
+		allocated, err := AllocateLocalNetworkPrefix("demo-network", "demo-lan", preferred.String(), excluded)
+		duplicate, duplicateErr := AllocateLocalNetworkPrefix("demo-network", "demo-lan", preferred.String(), append(excluded, excluded...))
 		if err != nil || duplicateErr != nil || allocated != duplicate || !localNetworkPools[0].Contains(allocated.Addr()) || allocated.Overlaps(excluded[0]) || allocated == preferred {
 			t.Fatal("preferred collision did not produce a deterministic disjoint 10 prefix", allocated, err)
 		}
 	}
-	if _, err := AllocateLocalNetworkPrefix("demo-network", "demo-lan", 0, "192.0.2.0/24", localNetworkPools[:1]); err == nil {
+	if _, err := AllocateLocalNetworkPrefix("demo-network", "demo-lan", "192.0.2.0/24", localNetworkPools[:1]); err == nil {
 		t.Fatal("exhausting 10/8 fell back to another private pool")
 	}
 	for _, invalid := range []netip.Prefix{{}, netip.MustParsePrefix("2001:db8::/64"), netip.MustParsePrefix("192.0.2.1/24")} {
-		if _, err := AllocateLocalNetworkPrefix("demo-network", "demo-lan", 0, preferred.String(), []netip.Prefix{invalid}); err == nil {
+		if _, err := AllocateLocalNetworkPrefix("demo-network", "demo-lan", preferred.String(), []netip.Prefix{invalid}); err == nil {
 			t.Fatal("preferred candidate bypassed invalid exclusion validation")
 		}
 	}

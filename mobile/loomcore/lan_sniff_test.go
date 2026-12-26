@@ -12,7 +12,7 @@ func androidLANProfile(t *testing.T, grant bool) ([]byte, string) {
 	t.Helper()
 	var virtual string
 	_, body := androidFixture(t, 7, false, func(p *control.Projection) {
-		prefix, err := control.AllocateLocalNetworkPrefix(p.NetworkID, "demo-lan", 0, "192.0.2.0/24", nil)
+		prefix, err := control.AllocateLocalNetworkPrefix(p.NetworkID, "demo-lan", "192.0.2.0/24", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -529,7 +529,7 @@ Link 探测动作使用下述原生 WG 回显契约，LAN 使用 Service 的局�
 
 ### 精确 overlay DNS 记录
 
-`DNSRecord` 包含 `id:ID,name:DNS_NAME,addresses:list<IP>`；可选 `service_id:ID` 将名称绑定到一个 LAN Service，缺席保持原普通记录字节；空字符串和 null 均拒绝。绑定记录的每个地址必须属于该 Service 当前启用的虚拟 IPv4 前缀，写入引用该 Service 的当前事实。只有获得该 Service allow 权限的设备及实际执行其 ACL 的接收节点得到该记录；禁用、删除、撤权或前缀重分配后不再适用的记录退出运行投影，但原记录继续供管理员检查和更新。运行时可由记录派生精确名称匹配，最终网关仍对解析后的每个地址检查虚拟前缀。没有绑定的旧记录保持原含义，不自动变成 LAN 记录。名称以 `.loom` 结尾且不等于
+`DNSRecord` 包含 `id:ID,name:DNS_NAME,addresses:list<IP>`；可选 `service_id:ID` 将名称绑定到一个 LAN Service，缺席保持原普通记录字节；空字符串和 null 均拒绝。绑定记录的每个地址必须属于该 Service 当前启用的虚拟 IPv4 前缀，写入引用该 Service 的当前事实。只有获得该 Service allow 权限的设备及实际执行其 ACL 的接收节点得到该记录；禁用、删除、撤权或管理员修改前缀后不再适用的记录退出运行投影，但原记录继续供管理员检查和更新。运行时可由记录派生精确名称匹配，最终网关仍对解析后的每个地址检查虚拟前缀。没有绑定的旧记录保持原含义，不自动变成 LAN 记录。名称以 `.loom` 结尾且不等于
 `control.loom`，地址非空、唯一、按规范字符串字节序排列，拒绝 unspecified、multicast、zone 和
 IPv4-mapped IPv6。`dns_record.put` 的 target_kind 固定 `dns_record`，target_id 等于 payload.id；
 `dns_record.delete` 使用既有 `DeleteTarget`。初始记录按 ID 排序且名称唯一；并发普通事实同名时
@@ -649,6 +649,11 @@ kind 为 `node`、`dns_record` 或 `node_service`。节点项可带 `before_invi
 交付，按 NodeID 排序，项为 `node_id,name,gateway_node_id`。内部 AAAA 从网络、节点和规范名称
 确定性推导。运行时上报的可选 `node_service_channels` 属于签名 `RuntimeReadback`，按 NodeID 排序，
 每项仅有 `node_id,transport`。空列表表示本次实际回读未发现活跃通道，省略表示本次未取得读回。
+本机原生配置的 `loom_node_ports` 只在存在节点服务时，由当前 ServiceID 到既有
+`node_service` 值单向派生。它在名称分派、网关交付和目标接收处复用同一协议端口判断，避免静态路由
+和连接对象分别保留过期端口。它不独立授权，仍须核对来源、Policy、目标和路径。仅协议端口变化
+沿现有本机权限修订和摘要回读流程整组应用，其他设施差异仍按原规则处理。签名对象、持久格式、
+上报字段和界面不变。
 
 投票的签名体为 `schema,position,round,proposal_digest,voter_control_id`，域为
 `loom-internet-range-vote-v3\0`。承诺的签名体为 `schema,position,round,responder_control_id,accepted?`，
@@ -741,9 +746,10 @@ Service。范围清空成为兜底时须由设备明确启用兜底；LAN 选择
 网关为非 `direct` 的 NodeID；两个前缀均为规范、已掩码的 IPv4 CIDR，长度相同且至少 /8，
 本地前缀须为单播网络，虚拟前缀完整位于 RFC 1918 空间；两者须不相交，或精确相等且位于 `10.0.0.0/8`。
 新的分配只产生 10 段地址，首次优先保留源前缀除第一段外的网络位；历史其他 RFC 1918 映射的规范值与签名字节保持原义。
-`allocation_attempt` 是 0 至 3 的整数，0 表示首次分配，1 至 3 表示本轮重分配；`enabled` 是显式布尔值。
-禁用保留地址与授权引用供审阅，但不产生运行权限。服务种类不能在原 ID 上改变；互联网原件的四个字段
-及其签名字节不变。LAN 的地址、启用与尝试数在同一普通事实中原子改变，不增加映射实体或恢复日志。
+`allocation_attempt` 为 0 至 3 的整数，1 至 3 记录历史自动重分配。管理员创建或重新分配时写 0；
+对既有映射改名或禁用时保留原分配值。历史签名事实与持久字节按原义验证。`enabled` 是显式布尔值，
+禁用保留地址与授权引用供审阅，停止运行投影。地址由管理员提交的同一普通事实定义，设备的本地网段报告
+只用于观测和核对网关源前缀。本机的冲突暂停及恢复均由当前授权和网络读回派生。
 
 Policy 字段为 `id,name,service_id,action,entry_scope,relay_scope`；互联网 Policy 还必含
 `exit_scope,allow_direct,local_egress_devices`。action 的历史 wire 值为 `allow/deny`，当前新写入只接受 `allow`；Scope 唯一形状为
