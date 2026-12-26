@@ -766,12 +766,16 @@ Services、Policies、Private DNS、三平台 Releases、Device versions、Event
 - Services 与 Policies 先选对象，再在同页编辑。Service 的范围类型与域名、地址段计数放在紧凑摘要内。
   有明确非空范围的互联网 Service 将名称与单行 Probe URLs 并排，空间不足时依次叠放。
   多个 HTTPS URL 以空白分隔，粘贴多行转为单行，保存仍提交已排序去重的完整 URL 集合。
-  共享影响和引用入口与保存操作在同一区域。下方以页签呈现适用的 Traffic range、Related policies 和 Saved probe URLs，
+  保存操作独立成行。其下默认列出本中控已知的获授权设备，设备名可进入详情。左侧服务计数和右侧名单都按
+  设备获授策略与该服务策略的交集统计，每台设备只计一次，不由在线、启用或当前选择决定。有效邀请另列。
+  每行显示获授的策略数与服务策略总数。展开后按名称查看策略，可单独查阅和复制完整策略 ID。
+  名单随已确认值更新，查阅和复制不提交或重置编辑草稿。下方以页签呈现适用的 Traffic range、Related policies 和 Saved probe URLs，
   各自读取已确认值。选中项只写入页面地址，切换保留表单草稿，仅在范围页签可见时发起规则查询。
   Default Internet 显示 Traffic range 和 Related policies，Shared LAN 显示 Related policies。
   从非空范围切换为 Default Internet 时，预览提示同时清除现有探测网址。
   服务保存反馈说明本中控已落盘、其他中控自动同步，以及在线设备在配置刷新时应用变更。
-  同一 Service 的同名策略在目录、详情标题和授权选项中显示实际固定出口，必要时附上 Policy ID。
+  同一 Service 的同名策略优先用实际固定出口区分。仍有重名时，服务详情内使用本次列表的序号，
+  策略目录、策略标题和授权选项附上 Policy ID。序号只供阅读，链接与复制始终使用原 ID。
   编辑字段显示签名中的原名。直连固定策略显示 Direct。
   Policy 创建时选择唯一 Service，从 Service 进入新建时带入该服务。保存后所属服务只读。互联网策略先显示与范围
   相容的出口选项，Direct 和指定受管出口对应固定模式，单精确端点可选 Auto。LAN 显示固定服务网关和虚拟前缀。

@@ -43,9 +43,44 @@ function updatePolicyIdentity(form){
 }
 function intentLink(path,changes){const params=new URLSearchParams(location.search);for(const name of ['new','copy','policy','service','record','target'])params.delete(name);for(const [name,value]of Object.entries(changes))value?params.set(name,value):params.delete(name);return path+(params.size?'?'+params:'')}
 function filterIntentCatalog(){const catalog=document.querySelector('.intent-catalog');if(!catalog)return;const search=catalog.querySelector('[data-catalog-search]')?.value.toLowerCase()||'',service=catalog.querySelector('[data-policy-service-filter]')?.value||'';for(const row of catalog.querySelectorAll('.service-item'))row.hidden=!(row.dataset.catalogSearch||row.textContent).toLowerCase().includes(search)||!!service&&row.dataset.catalogService!==service}
-function policyImpact(policyIDs){
- const matches=ids=>list(ids).some(id=>policyIDs.includes(id)),devices=list(projection.devices).filter(v=>v.authorized&&matches(v.policy_ids)),invites=list(projection.policy_invites).filter(v=>matches(v.policy_ids));
- return `<section data-policy-impact><p>Shared change affects ${devices.length} authorized device(s) · ${invites.length} active invitation(s) known to this control.</p>${devices.length||invites.length?`<details><summary>View references</summary>${devices.map(v=>`<p><a href="/devices/${encodeURIComponent(v.id)}" data-nav>${esc(v.name||v.id)}</a> · ${esc(v.policy_ids.filter(id=>policyIDs.includes(id)).join(', '))}</p>`).join('')}${invites.map(v=>`<p><a href="/devices/invites/${encodeURIComponent(v.id)}" data-nav>${esc(v.device_id)} · invitation ${esc(v.id)}</a> · ${esc(v.policy_ids.filter(id=>policyIDs.includes(id)).join(', '))} · ${v.state==='bound'?'Bound; original enrollment may resume':`Open until ${esc(when(v.expires_at))}`}</p>`).join('')}</details>`:''}</section>`;
+const authorizedDeviceCount=n=>`${n} authorized ${n===1?'device':'devices'}`;
+const policyCountLabel=n=>`${n} ${n===1?'policy':'policies'}`;
+function authorizedDevices(ids){
+ return list(projection.devices).filter(device=>device.authorized&&list(device.policy_ids).some(id=>ids.has(id)));
+}
+function servicePolicyNames(policies){
+ return policyDisplayNames(policies,projection.devices,(_,index)=>`#${index+1}`);
+}
+function policyImpact(policyIDs,{service=false}={}){
+ const ids=new Set(policyIDs),devices=authorizedDevices(ids);
+ const invites=list(projection.policy_invites).filter(invite=>list(invite.policy_ids).some(id=>ids.has(id)));
+ const policies=list(projection.policies).filter(policy=>ids.has(policy.id));
+ const names=servicePolicyNames(policies);
+ function policyRow(id){
+  const name=names.get(id);
+  return `<details class="impact-policy" data-key="${esc(id)}">
+   <summary>${name?`<a href="/policies?policy=${encodeURIComponent(id)}" data-nav>${esc(name)}</a>`:'<span>Unavailable policy</span>'}<span>Policy ID</span></summary>
+   <div class="impact-id"><code>${esc(id)}</code><button type="button" data-copy-policy-id>Copy ID</button></div>
+  </details>`;
+ }
+ function row(item,invitation){
+  const target=invitation?'invites/':'',name=invitation?item.device_id:item.name||item.id;
+  const state=invitation?`<small>${item.state==='bound'?'Bound · enrollment can resume':`Open until ${esc(when(item.expires_at))}`}</small>`:'';
+  const link=`<span><a href="/devices/${target}${encodeURIComponent(item.id)}" data-nav>${esc(name)}</a>${state}</span>`;
+  if(!service&&ids.size===1)return `<div class="impact-row">${link}</div>`;
+  const assigned=list(item.policy_ids).filter(id=>ids.has(id));
+  let count=policyCountLabel(assigned.length);
+  if(service&&ids.size>1)count=(assigned.length===ids.size?'All':assigned.length+' of')+' '+policyCountLabel(ids.size);
+  return `<details class="impact-row" data-key="${target}${esc(item.id)}">
+   <summary>${link}<span>${count}</span></summary>
+   <div class="impact-policies">${assigned.map(policyRow).join('')}</div>
+  </details>`;
+ }
+ return `<section data-policy-impact aria-label="Assignments known to this control">
+  <h3>Authorized devices (${devices.length})</h3>
+  ${devices.map(device=>row(device,false)).join('')}
+  ${invites.length?`<h3>Active invitations (${invites.length})</h3>${invites.map(invite=>row(invite,true)).join('')}`:''}
+ </section>`;
 }
 // A detached parent form is disposable browser input, not saved authorization.
 let policyParent=null;
@@ -1286,12 +1321,12 @@ function serviceDetails(service,summary,related,requested){
  if(hasProbes)tabs.push(['probes','Saved probe URLs','search']);
  const active=tabs.some(([id])=>id===requested)?requested:tabs[0][0];
  const panel=id=>`id="service-panel-${id}" role="tabpanel" aria-labelledby="service-tab-${id}" tabindex="0" ${active===id?'':'hidden'}`;
- const names=policyDisplayNames(related,projection.devices);
+ const names=servicePolicyNames(related);
  const rows=related.map(policy=>{
-  const used=list(projection.devices).filter(device=>device.authorized&&list(device.policy_ids).includes(policy.id));
+  const used=authorizedDevices(new Set([policy.id]));
   const name=names.get(policy.id),fixed=fixedPolicyExitLabel(policy,projection.devices);
   const showExit=!fixed||name===(policy.name||policy.id)&&name!==fixed;
-  return `<p><a href="/policies?policy=${encodeURIComponent(policy.id)}" data-nav>${esc(name)} →</a>${showExit?`<span class="dim">${esc(policyExitSummary(policy))}</span>`:''}<small>${used.length} device(s)</small></p>`;
+  return `<p><a href="/policies?policy=${encodeURIComponent(policy.id)}" data-nav>${esc(name)} →</a>${showExit?`<span class="dim">${esc(policyExitSummary(policy))}</span>`:''}<small>${authorizedDeviceCount(used.length)}</small></p>`;
  }).join('');
  const probes=list(service.probe_urls).map(url=>`<p class="mono">${esc(url)}</p>`).join('');
  return `<div class="service-tabs service-detail-tabs" role="tablist" aria-label="Service details">
@@ -1346,7 +1381,7 @@ function servicesPage(){
  const params=new URLSearchParams(location.search);if(params.get('tab')==='dns'){dnsPage();return}if(params.get('tab')==='probes'){notFoundPage();return}
  const all=list(projection.services).sort((a,b)=>(a.name||a.id).localeCompare(b.name||b.id)),creating=params.get('new')==='1',value=creating?{id:'',name:'',kind:['internet','local_network','node'].includes(params.get('kind'))?params.get('kind'):'',restrict_to_probe_targets:false}:params.has('service')?all.find(v=>v.id===params.get('service')):all[0];
  app.className='network-page page-services';
- const catalog=all.map(v=>{const related=list(projection.policies).filter(p=>p.service_id===v.id),used=list(projection.devices).filter(d=>d.authorized&&list(d.policy_ids).some(id=>related.some(p=>p.id===id))),search=[v.id,v.name,...list(v.probe_urls),v.local_network?.virtual_prefix,v.local_network?.local_prefix,v.local_network?.gateway_node_id].join(' ');return `<a class="service-item ${v.id===value?.id?'selected':''}" href="${esc(intentLink('/services',{service:v.id}))}" data-nav aria-current="${v.id===value?.id?'page':'false'}" data-catalog-search="${esc(search)}"><b>${esc(v.name||v.id)}</b><small>${v.kind==='local_network'?`Shared LAN · ${esc(v.local_network.virtual_prefix)}`:v.kind==='node'?'Node service':rangeSummary(v.id)?rangeLabel(rangeSummary(v.id)):typeof v.restrict_to_probe_targets!=='boolean'?'Historical definition':v.restrict_to_probe_targets?`Internet · ${list(v.probe_urls).length} probe URLs only`:'Ordinary Internet'}</small><small>${used.length} device(s) · ${related.length} policies</small></a>`}).join('');
+ const catalog=all.map(v=>{const related=list(projection.policies).filter(p=>p.service_id===v.id),used=authorizedDevices(new Set(related.map(p=>p.id))),search=[v.id,v.name,...list(v.probe_urls),v.local_network?.virtual_prefix,v.local_network?.local_prefix,v.local_network?.gateway_node_id].join(' ');return `<a class="service-item ${v.id===value?.id?'selected':''}" href="${esc(intentLink('/services',{service:v.id}))}" data-nav aria-current="${v.id===value?.id?'page':'false'}" data-catalog-search="${esc(search)}"><b>${esc(v.name||v.id)}</b><small>${v.kind==='local_network'?`Shared LAN · ${esc(v.local_network.virtual_prefix)}`:v.kind==='node'?'Node service':rangeSummary(v.id)?rangeLabel(rangeSummary(v.id)):typeof v.restrict_to_probe_targets!=='boolean'?'Historical definition':v.restrict_to_probe_targets?`Internet · ${list(v.probe_urls).length} probe URLs only`:'Ordinary Internet'}</small><small>${authorizedDeviceCount(used.length)} · ${policyCountLabel(related.length)}</small></a>`}).join('');
  const related=list(projection.policies).filter(v=>v.service_id===value?.id);
  const summary=rangeSummary(value?.id),mapping=value?.local_network;
  const nodeRoute=list(projection.node_service_routes).find(route=>route.node_id===value?.node_service?.node_id);
@@ -1382,9 +1417,10 @@ function servicesPage(){
  <section data-internet-fields ${value.kind==='internet'?'':'hidden'}>${projection.scoped_internet?'':'<p class="dim">Ordinary Internet is allowed unless restricted below. LAN, Loom infrastructure and management access retain their separate authorization.</p>'}</section>${lanServiceFields(value,creating,params.get('gateway'))}${nodeServiceFields(value)}
  <div class="intent-actions service-save">
   <span id="operation-status" role="alert"></span>
-  <div class="service-save-context">${creating?'<small>Creates this service and its default access policy.</small>':policyImpact(related.map(p=>p.id))}<small id="lan-save-hint" hidden></small></div>
+  <div class="service-save-context">${creating?'<small>Creates this service and its default access policy.</small>':'<small>Changes affect all assignments listed below.</small>'}<small id="lan-save-hint" hidden></small></div>
   <div class="service-save-actions"><a href="${value.id?'/services?service='+encodeURIComponent(value.id):'/services'}" data-nav>${creating?'Cancel':'Discard'}</a><button class="primary" type="submit" aria-describedby="lan-save-hint" ${canOperate('service.put')&&value.kind==='internet'?'':'disabled'}>Save service</button></div>
  </div></form>
+ ${creating?'':policyImpact(related.map(p=>p.id),{service:true})}
  ${creating?'':serviceDetails(value,summary,related,params.get('section'))}
  ${value.id&&canOperate('service.delete')?`<div class="intent-danger"><button type="button" class="danger" data-delete-kind="service" data-delete-id="${esc(value.id)}" ${draftAttributes()}>Delete service</button><small>Withdraws access through its policies. Devices do not switch services.</small></div>`:''}</section>`:`<section class="service-editor intent-editor"><p class="empty">${params.has('service')?'This Service is unavailable. No other Service has been opened.':'No Service has been created.'}</p>${list(projection.targets).some(t=>t.target_kind==='service'&&t.target_id===params.get('service')&&t.conflicted)?'<a href="/ssot?section=configuration" data-nav>Review the current conflict →</a>':''}</section>`;
  app.innerHTML=heading('Services','Define what devices may access. Policies provide the access rules.',canOperate('service.put')?'<a class="button primary" href="/services?new=1" data-nav>＋ Add service</a>':'')+intentTabs('services')+`<div class="services-layout"><aside class="service-catalog intent-catalog"><div class="sectionhead"><h2>${headingIcon('services')}Services</h2><span>${all.length}</span></div><input type="search" data-catalog-search aria-label="Search service or probe URL" placeholder="Search name or probe URL" value="${esc(params.get('q')||'')}">${catalog||'<p class="empty">No services.</p>'}${list(projection.targets).filter(t=>t.target_kind==='service'&&t.conflicted).map(t=>`<a class="service-item" data-catalog-search="${esc(t.target_id)}" href="/ssot?section=configuration&target=${encodeURIComponent(t.target_id)}" data-nav><b>${esc(t.target_id)}</b><small class="warn">Suspended · review conflict →</small></a>`).join('')}<div class="catalog-help"><p>Create a policy, then assign it to the devices that need this service.</p><a href="/policies" data-nav>Manage policies →</a></div></aside>${editor}</div>`;
@@ -1538,6 +1574,12 @@ document.addEventListener('click',async event=>{
  const revoke=event.target.closest('[data-revoke-device]');if(revoke){if(!confirm('Revoke this device’s ordinary authorization?'))return;try{await operate('device.revoke',{id:revoke.dataset.revokeDevice},crypto.randomUUID(),commandDependencies(revoke.closest('form'),'device',revoke.dataset.revokeDevice));render();toast('Revocation accepted locally.')}catch(error){toast(error.message,true)}return}
  if(event.target.closest('#retry-enrollment')){await loadEnrollmentOptions();return}
  const sshTrust=event.target.closest('[data-ssh-trust]');if(sshTrust){await checkSSHForm(sshTrust.closest('form'),sshTrust,true);return}
+ const copyPolicyID=event.target.closest('[data-copy-policy-id]');
+ if(copyPolicyID){
+  try{await navigator.clipboard.writeText(copyPolicyID.closest('.impact-policy').dataset.key);toast('Policy ID copied.')}
+  catch{toast('Select the policy ID and copy it manually.',true)}
+  return;
+ }
  const sshCopy=event.target.closest('[data-copy-ssh-key]');if(sshCopy){try{await navigator.clipboard.writeText(sshCopy.closest('form').querySelector('#ssh-public-key').value);toast('Control SSH public key copied.')}catch{toast('Select the public key and copy it manually.',true)}return}
  const sshCheck=event.target.closest('[data-ssh-check]');if(sshCheck){await checkSSHForm(sshCheck.closest('form'),sshCheck);return}
  const sshExecute=event.target.closest('[data-ssh-execute]');if(sshExecute){sshExecute.disabled=true;try{await startSSH(sshExecute.dataset.sshExecute);inviteCache.delete(sshExecute.dataset.sshExecute);stableRender()}catch(error){sshExecute.disabled=false;toast(error.message,true)}return}

@@ -73,11 +73,11 @@ func TestWebChromeInternetRangePaginationAndRowEdit(t *testing.T) {
 		 const editor=form.closest('.intent-editor'),firstHeight=tabs[0].getBoundingClientRect().top-editor.getBoundingClientRect().top;
 		 const name=form.elements.name.parentElement.getBoundingClientRect(),probe=input.getBoundingClientRect();
 		 const scope=editor.querySelector('[aria-label="Saved traffic range"]'),stats=[...scope.querySelectorAll('li')].map(row=>row.textContent.trim());
-		 const impact=form.querySelector('[data-policy-impact]').getBoundingClientRect(),save=form.querySelector('[type=submit]').getBoundingClientRect();
+		 const impact=editor.querySelector('[data-policy-impact]').getBoundingClientRect(),save=form.querySelector('[type=submit]').getBoundingClientRect();
 		 const wide=innerWidth>760;
 		 const summaryHeight=scope.getBoundingClientRect().height;
 		 const fieldsAligned=wide?Math.abs(name.top-probe.top)<=1&&name.right<probe.left&&name.width<probe.width:name.bottom<probe.top;
-		 const actionsAligned=wide?impact.right<save.left&&impact.top<save.bottom&&save.top<impact.bottom:impact.bottom<save.top;
+		 const actionsAligned=save.bottom<impact.top&&impact.bottom<=tablist.getBoundingClientRect().top+1;
 		 const range=document.querySelector('[data-range-content] .table-wrap'),action=range.querySelector('[data-range-change]');
 		 if(tabs.length!==3||wide&&summaryHeight>42||name.height!==probe.height||!fieldsAligned||!actionsAligned||stats.join('|')!=='55 domains|0 IPv4 rules|0 IPv6 rules'||visible()!=='service-panel-range'||document.documentElement.scrollWidth>innerWidth+1||tablist.scrollWidth>tablist.clientWidth+1||range.scrollWidth>range.clientWidth+1||action.offsetHeight>36)
 		  return {firstHeight,summaryHeight,fieldsAligned,actionsAligned,stats,nameHeight:name.height,probeHeight:probe.height,panel:visible(),document:document.documentElement.scrollWidth,tablist:[tablist.scrollWidth,tablist.clientWidth],range:[range.scrollWidth,range.clientWidth],action:action.offsetHeight};

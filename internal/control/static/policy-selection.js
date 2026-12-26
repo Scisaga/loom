@@ -9,7 +9,7 @@ export function fixedPolicyExitLabel(policy,devices){
  return 'Fixed exit · '+(list(devices).find(device=>device.id===id)?.name||id);
 }
 
-export function policyDisplayNames(policies,devices){
+export function policyDisplayNames(policies,devices,identify=policy=>policy.id){
  const groups=new Map(),names=new Map();
  for(const policy of policies){
   const name=policy.name||policy.id,key=JSON.stringify([policy.service_id,name]);
@@ -22,7 +22,7 @@ export function policyDisplayNames(policies,devices){
   const exits=group.map(policy=>fixedPolicyExitLabel(policy,devices));
   group.forEach((policy,index)=>{
    const exit=exits[index],name=names.get(policy.id);
-   const qualifier=exit&&exits.indexOf(exit)===exits.lastIndexOf(exit)?exit:[exit,policy.id].filter(Boolean).join(' · ');
+   const qualifier=exit&&exits.indexOf(exit)===exits.lastIndexOf(exit)?exit:[exit,identify(policy,index)].filter(Boolean).join(' · ');
    names.set(policy.id,`${qualifier} · ${name}`);
   });
  }
