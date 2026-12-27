@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -129,3 +130,70 @@ class ClientCostTests(unittest.TestCase):
             ET.ElementTree(case).write(root / "TEST-demo.xml")
             with self.assertRaises(ValueError):
                 verify.verify_android(root)
+
+
+class NodeMemoryTests(unittest.TestCase):
+    memory = load("node_memory")
+
+    def row(self, when):
+        return dict(
+            unit="loom-client.service", time_ns=when,
+            state=dict(InvocationID="demo-run", MainPID="17", ActiveState="active", Result="success"),
+            events=dict(oom=0, oom_kill=0, high=0, max=0),
+            host_kib=dict(MemAvailable=100), current=8192, stat_bytes=dict(anon=4096, file=3072, shmem=1024),
+            processes=[dict(identity=["17", 2, 1, 3], Pss=4, Private_Dirty=2, fds=5, sockets=2),
+                       dict(identity=["21", 3, 1, 4], Pss=2, Private_Dirty=1, fds=4, sockets=1)],
+        )
+
+    def test_distinguish_private_shared_and_group(self):
+        before, after = self.row(1), self.row(2)
+        after["events"]["high"] = 1
+        after["processes"][1]["Pss"] = 3
+        result = self.memory.compare([before, after])
+        self.assertEqual(result["events"]["high"], 1)
+        self.assertEqual([s["pss_kib"] for s in result["samples"]], [6, 7])
+        last = result["samples"][-1]
+        self.assertEqual((last["private_dirty_kib"], last["service_bytes"], last["fds"]), (3, 8192, 9))
+        self.assertIsNone(last["lifetime_peak_bytes"])
+        self.assertEqual(last["stat_bytes"], dict(anon=4096, file=3072, shmem=1024))
+        self.assertEqual(last["sockets"], 3)
+
+    def test_memory_stat_requires_anon_and_file_and_preserves_available_details(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "memory.stat"
+            path.write_text("anon 4096\nfile 2048\nshmem 1024\nrefault 1\n")
+            values = self.memory.counters(path, ("anon", "file"), ("kernel", "shmem"))
+            self.assertEqual(values, dict(anon=4096, file=2048, shmem=1024))
+            path.write_text("anon 4096\n")
+            with self.assertRaises(ValueError):
+                self.memory.counters(path, ("anon", "file"))
+
+    def test_incomplete_or_different_lifetimes(self):
+        baseline = self.row(2)
+        baseline["events"]["high"] = 1
+        with self.assertRaises(ValueError):
+            self.memory.compare([baseline, self.row(3)])
+        for mutate in (
+            lambda x: x.update(time_ns=1),
+            lambda x: x["state"].update(Result="oom-kill", ActiveState="failed"),
+            lambda x: x["state"].update(InvocationID="demo-new"),
+            lambda x: x["processes"].pop(),
+            lambda x: x["processes"][1].update(identity=["21", 8, 1, 4]),
+        ):
+            before, after = self.row(1), self.row(2)
+            mutate(after)
+            with self.assertRaises(ValueError):
+                self.memory.compare([before, after])
+
+    def test_oom_is_not_a_clean_window_after_memory_drops(self):
+        before, after = self.row(1), self.row(2)
+        after["events"]["oom_kill"] = 1
+        after["current"] = 4096
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / label for label in ("before", "after")]
+            for path, row in zip(paths, (before, after)):
+                path.write_text(json.dumps(row))
+            run = subprocess.run([sys.executable, self.memory.__file__, "compare", *paths],
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 1)
+            self.assertEqual(json.loads(run.stdout)["events"]["oom_kill"], 1)
