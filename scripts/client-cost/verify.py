@@ -65,6 +65,16 @@ GO = {
         ),
         "github.com/sagernet/sing-box/protocol/group": (
             "TestDatagramDownloadCheckerThroughLease",
+            "TestUnsentOpenProofAppliesOnlyToFirstAlternate",
+            "TestAdditionalCarrierCannotReplayAnAmbiguousOpenOrReopenAnEstablishedFlow",
+            "TestFirstCarrierLeavesHealthySingleDeniedAndCanceledAlone",
+        ),
+        "github.com/sagernet/sing-box/protocol/hysteria2": (
+            "TestInitialOpenBeforeHy2Transport",
+            "TestNativeHy2TCPAdmissionDenialKeepsAuthorizedSession",
+        ),
+        "github.com/sagernet/sing-quic/hysteria2": (
+            "TestNativeOpenLostResponseMayHaveReachedExit",
         ),
         "github.com/sagernet/sing-box/protocol/wireguard": (
             "TestDownloadUsesOnlyBoundWireGuardTransportEcho",

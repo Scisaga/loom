@@ -41859,3 +41859,316 @@ new file mode 100644
 +		}
 +	})
 +}
+diff --git a/common/execution/response_error.go b/common/execution/response_error.go
+--- a/common/execution/response_error.go
++++ b/common/execution/response_error.go
+@@ -9,3 +9,10 @@
+ 	ErrUnavailable = errors.New("native execution path unavailable")
+ 	ErrUnknown     = errors.New("native execution confirmation unavailable")
+ )
++
++// UnsentOpenError is local evidence that no execution stream was obtained.
++// It preserves the transport error and is never a response from the exit.
++type UnsentOpenError struct{ Err error }
++
++func (e *UnsentOpenError) Error() string { return e.Err.Error() }
++func (e *UnsentOpenError) Unwrap() error { return e.Err }
+diff --git a/protocol/hysteria2/execution_test.go b/protocol/hysteria2/execution_test.go
+--- a/protocol/hysteria2/execution_test.go
++++ b/protocol/hysteria2/execution_test.go
+@@ -17,10 +17,13 @@
+ 	"net"
+ 	"net/netip"
+ 	"testing"
++	"testing/synctest"
+ 	"time"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/execution"
+ 	P "github.com/sagernet/sing-box/common/loomprotocol"
++	"github.com/sagernet/sing-box/common/multipath"
+ 	"github.com/sagernet/sing-box/option"
+ 	H2 "github.com/sagernet/sing-quic/hysteria2"
+ 	"github.com/sagernet/sing/common/buf"
+@@ -28,6 +31,7 @@
+ 	"github.com/sagernet/sing/common/logger"
+ 	M "github.com/sagernet/sing/common/metadata"
+ 	N "github.com/sagernet/sing/common/network"
++	TLS "github.com/sagernet/sing/common/tls"
+ )
+ 
+ type nativeExecutionRouter struct {
+@@ -305,11 +309,11 @@
+ 		}
+ 		// Reuse the same authenticated QUIC client while submitting requests
+ 		// that its current receiving Policy cannot admit.
+-		connection, err := client.client.DialConnWithExecution(ctx, test.target, body)
++		connection, started, err := client.client.DialConnWithExecution(ctx, test.target, body)
+ 		if connection != nil {
+ 			connection.Close()
+ 		}
+-		if !errors.Is(err, H2.ErrExecutionDenied) {
++		if !started || !errors.Is(err, H2.ErrExecutionDenied) {
+ 			t.Fatalf("native TCP dial did not receive the typed denial: %v", err)
+ 		}
+ 		select {
+@@ -387,3 +391,51 @@
+ 		t.Fatal("authorized native TCP did not reach the business router")
+ 	}
+ }
++
++type blockedUnderlay struct {
++	N.Dialer
++	calls int
++}
++
++func (d *blockedUnderlay) DialContext(ctx context.Context, network string, _ M.Socksaddr) (net.Conn, error) {
++	if network != "udp" {
++		panic("unexpected network")
++	}
++	d.calls++
++	<-ctx.Done()
++	return nil, ctx.Err()
++}
++
++type testTLSConfig = TLS.Config
++type fixedALPN struct{ testTLSConfig }
++
++func (fixedALPN) NextProtos() []string { return []string{"h3"} }
++
++func TestInitialOpenBeforeHy2Transport(t *testing.T) {
++	identity, _, err := multipath.NewIdentity()
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, datagram := range []bool{false, true} {
++		for _, join := range []bool{false, true} {
++			synctest.Test(t, func(t *testing.T) {
++				d := new(blockedUnderlay)
++				client, err := H2.NewClient(H2.ClientOptions{Context: context.Background(), Dialer: d, TLSConfig: fixedALPN{}})
++				if err != nil {
++					t.Fatal(err)
++				}
++				defer client.CloseWithError(net.ErrClosed)
++				h := &Outbound{logger: logger.NOP(), client: client, execution: &option.ExecutionRoute{PolicyID: "demo-policy", OriginID: "demo-access", FinalExitID: "demo-exit"}}
++				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
++				defer cancel()
++				ctx = P.WithStreamRequest(ctx, P.StreamRequest{Identity: identity, Join: join, Datagram: datagram})
++				conn, err := h.DialContext(ctx, "tcp", M.ParseSocksaddr("demo.example:443"))
++				_, unsent := err.(*execution.UnsentOpenError)
++				var timeout net.Error
++				if d.calls != 1 || conn != nil || !errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &timeout) || !timeout.Timeout() || unsent == join {
++					t.Fatalf("datagram=%t join=%t calls=%d err=%T %v", datagram, join, d.calls, err, err)
++				}
++			})
++		}
++	}
++}
+diff --git a/protocol/group/selector_recovery_test.go b/protocol/group/selector_recovery_test.go
+--- a/protocol/group/selector_recovery_test.go
++++ b/protocol/group/selector_recovery_test.go
+@@ -74,7 +74,7 @@
+ 	} {
+ 		t.Run(tc.name, func(t *testing.T) {
+ 			var modes []bool
+-			_, err := additionalCarrier(context.Background(), tc.initial, func(join bool) (int, error) {
++			_, err := additionalCarrier(context.Background(), &tc.initial, func(join bool) (int, error) {
+ 				modes = append(modes, join)
+ 				if len(modes) > len(tc.replies) {
+ 					t.Fatal("unexpected retry")
+@@ -134,7 +134,7 @@
+ 		{"denied", refused, refused, execution.ErrDenied, execution.ErrDenied},
+ 	} {
+ 		t.Run(tc.name, func(t *testing.T) {
+-			_, err := additionalStreamCarrier(context.Background(), tc.initial, func(join bool) (int, error) {
++			_, err := additionalStreamCarrier(context.Background(), &tc.initial, func(join bool) (int, error) {
+ 				if join {
+ 					return 0, tc.join
+ 				}
+@@ -146,3 +146,30 @@
+ 		})
+ 	}
+ }
++
++func TestUnsentOpenProofAppliesOnlyToFirstAlternate(t *testing.T) {
++	for _, stream := range []bool{false, true} {
++		for _, mixed := range []bool{false, true} {
++			var reason error = &execution.UnsentOpenError{Err: context.DeadlineExceeded}
++			if mixed {
++				reason = errors.Join(reason, execution.ErrUnknown)
++			}
++			var calls []bool
++			attempt := func(join bool) (int, error) {
++				calls = append(calls, join)
++				// The alternate may have written OPEN before losing its reply.
++				return 0, context.DeadlineExceeded
++			}
++			for range 2 {
++				if stream {
++					_, _ = additionalStreamCarrier(context.Background(), &reason, attempt)
++				} else {
++					_, _ = additionalCarrier(context.Background(), &reason, attempt)
++				}
++			}
++			if !slices.Equal(calls, []bool{mixed, true}) {
++				t.Fatalf("stream=%t mixed=%t join=%v", stream, mixed, calls)
++			}
++		}
++	}
++}
+diff --git a/.loom-sing-quic/hysteria2/execution.go b/.loom-sing-quic/hysteria2/execution.go
+--- a/.loom-sing-quic/hysteria2/execution.go
++++ b/.loom-sing-quic/hysteria2/execution.go
+@@ -185,25 +185,28 @@
+ 	}
+ 	return exchangeExecution(ctx, conn.quicConn, body)
+ }
+-func (c *Client) DialConnWithExecution(ctx context.Context, destination M.Socksaddr, body []byte) (net.Conn, error) {
++
++// started is conservative. Once confirmation begins even a write error
++// may follow a partial request. A missing reply never proves non-delivery.
++func (c *Client) DialConnWithExecution(ctx context.Context, destination M.Socksaddr, body []byte) (conn net.Conn, started bool, err error) {
+ 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+ 	defer cancel()
+ 	if err := ctx.Err(); err != nil {
+-		return nil, err
++		return nil, false, err
+ 	}
+ 	if len(body) == 0 || len(body) > maxExecutionFrame {
+-		return nil, errors.New("invalid execution request")
+-	}
+-	conn, err := c.DialConn(ctx, destination)
+-	if err != nil {
+-		return nil, err
++		return nil, false, errors.New("invalid execution request")
++	}
++	conn, err = c.DialConn(ctx, destination)
++	if err != nil {
++		return nil, false, err
+ 	}
+ 	native := conn.(*clientConn)
+ 	if err := confirmExecutionTCP(ctx, native, body); err != nil {
+ 		conn.Close()
+-		return nil, err
+-	}
+-	return conn, nil
++		return nil, true, err
++	}
++	return conn, true, nil
+ }
+ 
+ func confirmExecutionTCP(ctx context.Context, native *clientConn, body []byte) error {
+diff --git a/.loom-sing-quic/hysteria2/execution_confirm_test.go b/.loom-sing-quic/hysteria2/execution_confirm_test.go
+--- a/.loom-sing-quic/hysteria2/execution_confirm_test.go
++++ b/.loom-sing-quic/hysteria2/execution_confirm_test.go
+@@ -453,3 +453,33 @@
+ 		t.Fatal("closed session remained active")
+ 	}
+ }
++
++type openStreamConnection struct {
++	*offerQUICConnection
++	stream quic.Stream
++}
++
++func (c *openStreamConnection) OpenStream() (quic.Stream, error) { return c.stream, nil }
++
++func TestNativeOpenLostResponseMayHaveReachedExit(t *testing.T) {
++	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
++	defer cancel()
++	left, right := net.Pipe()
++	defer right.Close()
++	stream := &executionTestStream{conn: left}
++	conn := &openStreamConnection{&offerQUICConnection{ctx: ctx, cancel: cancel}, stream}
++	client := &Client{ctx: ctx}
++	client.conn.Store(&clientQUICConnection{quicConn: conn, connDone: make(chan struct{})})
++	read := make(chan error, 1)
++	go func() {
++		read <- readExecutionTestRequest(right)
++		right.Close()
++	}()
++	opened, started, err := client.DialConnWithExecution(ctx, M.Socksaddr{}, []byte("demo-execution-request"))
++	if opened != nil || err == nil || !started {
++		t.Fatalf("lost reply: started=%t err=%v", started, err)
++	}
++	if err := <-read; err != nil {
++		t.Fatal(err)
++	}
++}
+diff --git a/protocol/hysteria2/outbound.go b/protocol/hysteria2/outbound.go
+--- a/protocol/hysteria2/outbound.go
++++ b/protocol/hysteria2/outbound.go
+@@ -118,8 +118,14 @@
+ 			if err != nil {
+ 				return nil, err
+ 			}
+-			conn, err := h.client.DialConnWithExecution(ctx, destination, body)
+-			return conn, executionDialError(err)
++			conn, started, err := h.client.DialConnWithExecution(ctx, destination, body)
++			err = executionDialError(err)
++			if err != nil && !started {
++				if request, ok := P.StreamRequestFrom(ctx); ok && !request.Join {
++					return nil, &execution.UnsentOpenError{Err: err}
++				}
++			}
++			return conn, err
+ 		}
+ 		return h.client.DialConn(ctx, destination)
+ 	case N.NetworkUDP:
+diff --git a/protocol/group/selector_multipath.go b/protocol/group/selector_multipath.go
+--- a/protocol/group/selector_multipath.go
++++ b/protocol/group/selector_multipath.go
+@@ -117,11 +117,16 @@
+ // same fixed exit to JOIN first. Only its explicit unavailable response
+ // permits retrying OPEN with the original identity. A late primary OPEN is
+ // deduplicated at the exit, and a racing winner requires proof via JOIN.
+-func additionalCarrier[T any](ctx context.Context, initialErr error, dial func(join bool) (T, error)) (T, error) {
+-	if initialErr == nil {
++func additionalCarrier[T any](ctx context.Context, initialErr *error, dial func(join bool) (T, error)) (T, error) {
++	if *initialErr == nil {
+ 		return dial(true)
+ 	}
+-	if !errors.Is(initialErr, execution.ErrUnavailable) && !errors.Is(initialErr, sourcepool.ErrResourcePending) {
++	// Only a direct local failure proves that OPEN was never submitted.
++	// Consume that proof before dialing. If this alternate loses its reply,
++	// later candidates must JOIN, even when the first path never opened.
++	if _, unsent := (*initialErr).(*execution.UnsentOpenError); unsent {
++		*initialErr = execution.ErrUnknown
++	} else if !errors.Is(*initialErr, execution.ErrUnavailable) && !errors.Is(*initialErr, sourcepool.ErrResourcePending) {
+ 		value, err := dial(true)
+ 		if !errors.Is(err, execution.ErrUnavailable) || errors.Is(err, execution.ErrDenied) || ctx.Err() != nil {
+ 			return value, err
+@@ -150,13 +155,13 @@
+ 	return false
+ }
+ 
+-func additionalStreamCarrier[T any](ctx context.Context, initialErr error, dial func(bool) (T, error)) (T, error) {
++func additionalStreamCarrier[T any](ctx context.Context, initialErr *error, dial func(bool) (T, error)) (T, error) {
+ 	var refusedOpen bool
+ 	return additionalCarrier(ctx, initialErr, func(join bool) (T, error) {
+ 		value, err := dial(join)
+ 		if !join {
+ 			refusedOpen = explicitUnavailable(err)
+-		} else if refusedOpen && explicitUnavailable(initialErr) && explicitUnavailable(err) && ctx.Err() == nil {
++		} else if refusedOpen && explicitUnavailable(*initialErr) && explicitUnavailable(err) && ctx.Err() == nil {
+ 			return value, errRepeatedUnavailable
+ 		}
+ 		return value, err
+@@ -213,7 +218,7 @@
+ 		var added net.Conn
+ 		key, err := scope.alternatePath(ctx, metadata, target, used, func(ctx context.Context, dialer N.Dialer, connection P.Connection) (net.Conn, error) {
+ 			var err error
+-			added, err = additionalStreamCarrier(ctx, initialErr, func(join bool) (net.Conn, error) { return dialPath(ctx, dialer, connection, join) })
++			added, err = additionalStreamCarrier(ctx, &initialErr, func(join bool) (net.Conn, error) { return dialPath(ctx, dialer, connection, join) })
+ 			return added, err
+ 		})
+ 		return added, key, err
+@@ -267,7 +272,7 @@
+ 		var added multipath.PacketCarrier
+ 		key, err := scope.alternatePath(ctx, metadata, target, used, func(ctx context.Context, dialer N.Dialer, connection P.Connection) (net.Conn, error) {
+ 			var err error
+-			added, err = additionalCarrier(ctx, initialErr, func(join bool) (multipath.PacketCarrier, error) {
++			added, err = additionalCarrier(ctx, &initialErr, func(join bool) (multipath.PacketCarrier, error) {
+ 				return openPacketCarrier(ctx, ctx, dialer, target, connection, identity, private, join, hasAlternate)
+ 			})
+ 			return added.Control, err
