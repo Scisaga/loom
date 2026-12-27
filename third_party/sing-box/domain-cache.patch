@@ -41578,3 +41578,284 @@ diff --git a/protocol/wireguard/targets.go b/protocol/wireguard/targets.go
  	original M.Socksaddr
  	mapped   M.Socksaddr
  }
+diff --git a/common/multipath/packets.go b/common/multipath/packets.go
+--- a/common/multipath/packets.go
++++ b/common/multipath/packets.go
+@@ -68,6 +68,8 @@
+ // bounded fragments. The reliable carrier carries only control and accounting.
+ type Packets struct {
+ 	download                               downloadWait
++	idleReturn                             *packetPath // return carrier after idle while delivery makes progress
++	returnProgress                         uint64
+ 	TrialBudget                            func(Direction) *TrialBudget
+ 	mu                                     sync.Mutex
+ 	changed, done                          chan struct{}
+@@ -197,9 +199,14 @@
+ 	use.Nodes = nodes
+ 	p := &packetPath{PacketCarrier: c, key: key, done: make(chan struct{}), ready: make(chan struct{}, 1), use: use}
+ 	s.paths[key] = p
++	s.idleReturn = nil
+ 	s.everAttached = true
+ 	s.lostAt = time.Time{}
+-	s.lastUse = now
++	// A JOIN is not an application packet. At the exit, keep the
++	// original idle interval across a silent primary's replacement.
++	if s.add != nil || len(s.paths) == 1 {
++		s.lastUse = now
++	}
+ 	s.download.interrupt()
+ 	s.download.pending = false
+ 	if old != nil {
+@@ -232,6 +239,9 @@
+ 	}
+ 	s.download.interrupt()
+ 	delete(s.paths, p.key)
++	if s.idleReturn == p || len(s.paths) < 2 {
++		s.idleReturn = nil
++	}
+ 	p.use.Active = false
+ 	if p.use.State == "active" {
+ 		p.use.State = "path_failed"
+@@ -290,6 +300,7 @@
+ 	s.trial.finish(time.Now(), false)
+ 	active := s.paths
+ 	s.paths = nil
++	s.idleReturn = nil
+ 	for _, p := range active {
+ 		p.use.Active = false
+ 		p.use.State = "closed"
+@@ -422,14 +433,23 @@
+ 	if !s.wDeadline.IsZero() && !now.Before(s.wDeadline) {
+ 		return 0, os.ErrDeadlineExceeded
+ 	}
++	// Select on real demand, even if the maintenance goroutine has
++	// not run yet. Do not split the first burst over silent carriers.
++	afterIdle := s.add == nil && len(s.paths) > 1 && now.Sub(s.lastUse) >= idleTime
++	if afterIdle && s.idleReturn != nil && s.next != s.returnProgress {
++		s.idleReturn = nil
++	}
++	best := s.writablePath()
+ 	s.lastUse = now
+-	best := s.writablePath()
+ 	if best == nil {
+ 		s.signal()
+ 		return len(body), nil
+ 	}
+ 	if ok, _ := sendMemory.take(len(body)+bufferOverhead, 0); !ok {
+ 		return len(body), nil
++	}
++	if afterIdle {
++		s.idleReturn, s.returnProgress = best, s.next
+ 	}
+ 	s.download.activity(true)
+ 	if s.add != nil && best.Check != nil && len(s.paths) == 1 && s.download.arm() {
+@@ -449,6 +469,14 @@
+ }
+ 
+ func (s *Packets) writablePath() *packetPath {
++	if p := s.idleReturn; p != nil {
++		// Never let missing feedback keep an unbounded number of
++		// datagrams on a silent carrier, even if it drains locally.
++		if len(p.queue) < datagramQueue && s.next-s.returnProgress < datagramQueue {
++			return p
++		}
++		s.idleReturn = nil
++	}
+ 	var best *packetPath
+ 	for _, p := range s.paths {
+ 		if len(p.queue) >= datagramQueue {
+@@ -606,6 +634,11 @@
+ 				return
+ 			}
+ 			if frame.Offset > p.acknowledged {
++				// This ACK proves progress on this carrier only. A silent
++				// pre-recovery path can still be attached with zero load.
++				if s.idleReturn == p {
++					s.returnProgress = s.next
++				}
+ 				s.download.interrupt()
+ 				now := time.Now()
+ 				if !p.lastAck.IsZero() {
+@@ -716,9 +749,16 @@
+ 
+ func (s *Packets) enqueue(p *packetPath, number uint64, value []byte, charge int) {
+ 	s.download.interrupt()
++	now := time.Now()
++	if s.add == nil && len(s.paths) > 1 && now.Sub(s.lastUse) >= idleTime {
++		// If the client speaks first, its complete datagram identifies the path.
++		s.idleReturn, s.returnProgress = p, s.next
++	} else if s.idleReturn != nil && s.idleReturn != p {
++		s.idleReturn = nil
++	}
+ 	s.highest = max(s.highest, number)
+ 	s.recent[number%datagramWindow] = number
+-	s.lastUse = time.Now()
++	s.lastUse = now
+ 	s.received = append(s.received, datagram{number: number, data: value, path: p, charge: charge})
+ 	s.signalReader()
+ }
+@@ -770,9 +810,13 @@
+ 			if now.Before(idle) {
+ 				at = earlier(at, idle)
+ 			} else {
++				// Only the initiator knows whether JOIN added a trial or
++				// replaced its primary. A broken hop can hide the original
++				// carrier's close from the exit. At the exit retire stalled
++				// queues, but let the peer or transport close empty carriers.
+ 				var extra *packetPath
+ 				for key, p := range s.paths {
+-					if key != s.primary {
++					if key != s.primary && (s.add != nil || len(p.queue) > 0) {
+ 						extra = p
+ 						break
+ 					}
+diff --git a/common/multipath/idle_return_test.go b/common/multipath/idle_return_test.go
+new file mode 100644
+--- /dev/null
++++ b/common/multipath/idle_return_test.go
+@@ -0,0 +1,145 @@
++package multipath
++
++import (
++	"context"
++	"encoding/binary"
++	"net"
++	"testing"
++	"testing/synctest"
++	"time"
++)
++
++func TestDatagramIdleAfterJoin(t *testing.T) {
++	for _, test := range []string{"recovery", "late-join", "trial"} {
++		t.Run(test, func(t *testing.T) {
++			queueTest(t, func(t *testing.T) {
++				exit := NewPackets(nil, nil, nil, nil)
++				defer exit.Stop()
++				access := NewPackets(nil, nil, func(context.Context, map[string]bool) (PacketCarrier, string, error) {
++					t.Error("unexpected extra join")
++					return PacketCarrier{}, "", net.ErrClosed
++				}, nil)
++				defer access.Stop()
++				connect := func(key string) {
++					t.Helper()
++					c, d := attachPipe(t, exit, key)
++					if err := access.Attach(PacketCarrier{Control: c, Packets: packetPipe{d}, Target: d.RemoteAddr()}, key); err != nil {
++						t.Fatal(err)
++					}
++				}
++				want := "demo-old"
++				if test == "trial" {
++					connect(want)
++				} else {
++					// The first carrier is gone at the initiator. Its close never
++					// reached the exit, which still has a locally open control stream.
++					ctl, wire := attachPipe(t, exit, want)
++					defer ctl.Close()
++					defer wire.Close()
++					want = "demo-recovery"
++				}
++				if test == "late-join" {
++					time.Sleep(idleTime - time.Second)
++					connect("demo-recovery")
++					time.Sleep(time.Second)
++				} else {
++					time.Sleep(time.Millisecond)
++					connect("demo-recovery")
++					time.Sleep(2 * idleTime)
++				}
++				synctest.Wait()
++				// Schedule each pair before either application read credits it.
++				// Cross the no-feedback bound with continued progress, so a
++				// delayed, locally open former carrier cannot steal a later pair.
++				for range datagramQueue/2 + 1 {
++					for _, body := range []string{"reply", "second"} {
++						queueWrite(t, exit, []byte(body))
++					}
++					access.SetReadDeadline(time.Now().Add(time.Second))
++					for _, expected := range []string{"reply", "second"} {
++						got, _, err := access.ReadDatagram()
++						if err != nil || string(got) != expected {
++							t.Fatalf("response after idle: got %q, want %q, error %v", got, expected, err)
++						}
++					}
++					time.Sleep(feedbackInterval)
++					synctest.Wait()
++				}
++				for _, s := range []*Packets{access, exit} {
++					s.mu.Lock()
++					paths := len(s.paths)
++					alive := s.paths[want] != nil
++					s.mu.Unlock()
++					if !alive || (test == "trial" && paths != 1) {
++						t.Fatalf("expected %s and normal scheduling, got %+v", want, s.Use())
++					}
++				}
++			})
++		})
++	}
++}
++
++func TestDatagramIdleReturnFollowsRequest(t *testing.T) {
++	queueTest(t, func(t *testing.T) {
++		exit := NewPackets(nil, nil, nil, nil)
++		defer exit.Stop()
++		ctl, wire := attachPipe(t, exit, "demo-first")
++		defer ctl.Close()
++		defer wire.Close()
++		time.Sleep(time.Millisecond)
++		extra, other := attachPipe(t, exit, "demo-trial")
++		defer extra.Close()
++		defer other.Close()
++		time.Sleep(idleTime)
++		synctest.Wait()
++		// A real request on the first path takes precedence over a more
++		// recent but unused attachment. Check that a detach clears the choice.
++		payload := make([]byte, datagramHeader+1)
++		binary.BigEndian.PutUint64(payload[:8], 1)
++		binary.BigEndian.PutUint16(payload[10:12], 1)
++		if _, err := wire.Write(payload); err != nil {
++			t.Fatal(err)
++		}
++		synctest.Wait()
++		check := func(key string) {
++			t.Helper()
++			exit.mu.Lock()
++			defer exit.mu.Unlock()
++			if p := exit.writablePath(); p == nil || p.key != key {
++				t.Fatal("expected return on", key)
++			}
++		}
++		check("demo-first")
++		ctl.Close()
++		synctest.Wait()
++		check("demo-trial")
++	})
++}
++
++func TestDatagramIdleReturnWithoutFeedback(t *testing.T) {
++	queueTest(t, func(t *testing.T) {
++		exit := NewPackets(nil, nil, nil, nil)
++		defer exit.Stop()
++		first, old := attachPipe(t, exit, "demo-a")
++		defer first.Close()
++		defer old.Close()
++		time.Sleep(time.Millisecond)
++		second, fresh := attachPipe(t, exit, "demo-z")
++		defer second.Close()
++		defer fresh.Close()
++		time.Sleep(idleTime)
++		// Local writes all complete but not a single delivery is acknowledged.
++		for range datagramQueue {
++			queueWrite(t, exit, []byte("reply"))
++			fresh.SetReadDeadline(time.Now().Add(time.Second))
++			if _, err := fresh.Read(make([]byte, 64)); err != nil {
++				t.Fatal(err)
++			}
++		}
++		queueWrite(t, exit, []byte("another"))
++		old.SetReadDeadline(time.Now().Add(time.Second))
++		if _, err := old.Read(make([]byte, 64)); err != nil {
++			t.Fatal("silent carrier monopolized the return path", err)
++		}
++	})
++}
