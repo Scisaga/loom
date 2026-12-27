@@ -42172,3 +42172,179 @@ diff --git a/protocol/group/selector_multipath.go b/protocol/group/selector_mult
  				return openPacketCarrier(ctx, ctx, dialer, target, connection, identity, private, join, hasAlternate)
  			})
  			return added.Control, err
+diff --git a/common/multipath/download_test.go b/common/multipath/download_test.go
+--- a/common/multipath/download_test.go
++++ b/common/multipath/download_test.go
+@@ -7,6 +7,7 @@
+ 	"net"
+ 	"sync/atomic"
+ 	"testing"
++	"testing/synctest"
+ 	"time"
+ 
+ 	P "github.com/sagernet/sing-box/common/loomprotocol"
+@@ -318,3 +319,85 @@
+ 		t.Fatal("the access side still owns the primary and its trial")
+ 	}
+ }
++
++// Hold the carrier writer on earlier feedback. A request made while a reader
++// is waiting cannot receive an ACK if the return path fails immediately.
++func TestBlockedReadWhenLastRequestLeavesQueue(t *testing.T) {
++	queueTest(t, func(t *testing.T) {
++		old, remote := net.Pipe()
++		defer remote.Close()
++		spare, peer := net.Pipe()
++		defer peer.Close()
++		defer spare.Close()
++		check := new(downloadProbe)
++		var joins atomic.Int32
++		s := NewStream(nil, nil, func(ctx context.Context, used map[string]bool) (net.Conn, string, error) {
++			if !used["demo-old"] || len(used) != 1 || ctx.Value(directionKey{}) != Download {
++				t.Error("unexpected recovery scope")
++			}
++			joins.Add(1)
++			return spare, "demo-spare", nil
++		}, func() bool { return true })
++		defer s.Stop()
++		if err := s.Attach(&observedConn{Conn: old, check: check}, "demo-old"); err != nil {
++			t.Fatal(err)
++		}
++		send := func(c net.Conn, offset uint64, data byte) {
++			if err := (P.StreamFrame{Type: P.StreamData, Offset: offset, Data: []byte{data}}).Write(c); err != nil {
++				t.Fatal(err)
++			}
++		}
++		send(remote, 0, 'a')
++		var data [1]byte
++		if _, err := io.ReadFull(s, data[:]); err != nil || data[0] != 'a' {
++			t.Fatal("initial read", err)
++		}
++		result := make(chan error, 1)
++		go func() {
++			var reply [1]byte
++			_, err := io.ReadFull(s, reply[:])
++			if err == nil && reply[0] != 'b' {
++				err = io.ErrUnexpectedEOF
++			}
++			result <- err
++		}()
++		synctest.Wait()
++		if _, err := s.Write([]byte("next")); err != nil {
++			t.Fatal(err)
++		}
++		synctest.Wait()
++		time.Sleep(demandTime / 2)
++		s.mu.Lock()
++		queued := s.txSent < s.txOffset && s.download.readers == 1
++		s.mu.Unlock()
++		if !queued || check.calls.Load() != 0 {
++			t.Fatal("request must still be queued")
++		}
++		for {
++			f, err := P.ReadStreamFrame(remote)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if f.Type == P.StreamData {
++				if f.Offset != 0 || string(f.Data) != "next" {
++					t.Fatal("incorrect request")
++				}
++				break
++			}
++		}
++		synctest.Wait()
++		time.Sleep(demandTime/2 - time.Nanosecond)
++		if check.calls.Load() != 0 {
++			t.Fatal("checked before the request wait expired")
++		}
++		time.Sleep(time.Nanosecond)
++		synctest.Wait()
++		if check.calls.Load() != 1 || joins.Load() != 1 {
++			t.Fatalf("no return traffic after sending request: checks=%d joins=%d", check.calls.Load(), joins.Load())
++		}
++		send(peer, 1, 'b')
++		if err := <-result; err != nil {
++			t.Fatal(err)
++		}
++	})
++}
+diff --git a/common/multipath/stream.go b/common/multipath/stream.go
+--- a/common/multipath/stream.go
++++ b/common/multipath/stream.go
+@@ -497,15 +497,32 @@
+ 			return n, nil
+ 		}
+ 		s.download.readers++
+-		if p := s.lanes[s.primary]; s.addPath != nil && p != nil && p.check != nil && len(s.lanes) == 1 && s.download.arm() {
+-			s.signal()
+-		}
++		s.armDownload()
+ 		changed, deadline := s.changes(), s.rDeadline
+ 		s.mu.Unlock()
+ 		wait(changed, nil, deadline)
+ 		s.mu.Lock()
+ 		s.download.readers--
+ 	}
++}
++
++// A reader can block before or after the last request block is assigned.
++// Notify the existing maintenance loop when both conditions hold, under mu.
++func (s *Stream) armDownload() {
++	if s.downloadPath() != nil && s.download.arm() {
++		s.signal()
++	}
++}
++
++func (s *Stream) downloadPath() *path {
++	if !s.download.pending || s.download.readers == 0 || s.addPath == nil || len(s.lanes) != 1 || s.rxFin || s.rxBytes != 0 || s.txSent != s.txOffset {
++		return nil
++	}
++	p := s.lanes[s.primary]
++	if p == nil || p.check == nil {
++		return nil
++	}
++	return p
+ }
+ 
+ func (s *Stream) Write(data []byte) (n int, err error) {
+@@ -771,7 +788,10 @@
+ 	b.lane, b.sent = p, now
+ 	p.use.Sent += uint64(len(b.data))
+ 	p.sent += uint64(len(b.data))
+-	s.txSent = max(s.txSent, b.end())
++	if end := b.end(); end > s.txSent {
++		s.txSent = end
++		s.armDownload()
++	}
+ 	s.updatePressure(now)
+ 	return P.StreamFrame{Type: P.StreamData, Offset: b.at, Data: b.data}
+ }
+@@ -1017,18 +1037,16 @@
+ 				goto next
+ 			}
+ 		}
+-		// Either publish a wake below, or let a later blocking read
+-		// signal us again. The reader may have consumed a burst since arm.
++		// Either publish a wake below or let a blocking read or the
++		// last outbound block signal us when the wait becomes eligible.
+ 		s.download.scheduled = false
+-		if s.download.pending && s.download.readers > 0 && s.addPath != nil && n == 1 && !s.rxFin && s.rxBytes == 0 && s.txSent == s.txOffset {
+-			if p := s.lanes[s.primary]; p != nil && p.check != nil {
+-				at, ready := s.download.due(now, s.lastUse, s.rDeadline, retryAfter(p))
+-				if ready {
+-					s.recoverDownload(p)
+-					goto next
+-				}
+-				wake = earlier(wake, at)
+-			}
++		if p := s.downloadPath(); p != nil {
++			at, ready := s.download.due(now, s.lastUse, s.rDeadline, retryAfter(p))
++			if ready {
++				s.recoverDownload(p)
++				goto next
++			}
++			wake = earlier(wake, at)
+ 		}
+ 		{
+ 			changed := s.changes()

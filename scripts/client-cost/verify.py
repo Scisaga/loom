@@ -61,6 +61,7 @@ GO = {
             "TestDatagramIdleReturnFollowsRequest",
             "TestDatagramIdleReturnWithoutFeedback",
             "TestBlockedDownloadRechecksBeforeReplacement",
+            "TestBlockedReadWhenLastRequestLeavesQueue",
             "TestBlockedDownloadKeepsDatagramAssociation",
         ),
         "github.com/sagernet/sing-box/protocol/group": (
