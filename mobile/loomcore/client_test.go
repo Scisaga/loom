@@ -232,15 +232,15 @@ func TestAndroidSharesAuthorityAndDerivesOnlyHostRuntime(t *testing.T) {
 		t.Fatal("host projection changed authoritative state")
 	}
 	state.LKG.View.Endpoints[0].Host = "demo-entry.example"
-	if _, err := androidRuntimeConfig(state.LKG.View, "demo-selector"); err == nil || !strings.Contains(err.Error(), "authenticated endpoint address resolution") {
+	if _, err := androidRuntimeConfig(state.LKG.View, "demo-selector", nil, nil, nil); err == nil || !strings.Contains(err.Error(), "authenticated endpoint address resolution") {
 		t.Fatal("Android used unresolved management names or an implicit host resolver")
 	}
 	state.LKG.View.DNSServers = []string{"192.0.2.53"}
-	configured, err := androidRuntimeConfig(state.LKG.View, "demo-selector")
+	configured, err := androidRuntimeConfig(state.LKG.View, "demo-selector", nil, nil, nil)
 	if err != nil {
 		t.Fatal("authenticated resolver did not enable the named endpoint", err)
 	}
-	if !strings.Contains(configured, `udp://192.0.2.53:53`) || !strings.Contains(configured, `"detour":"loom-underlay-dns"`) {
+	if !strings.Contains(configured.Host(), `udp://192.0.2.53:53`) || !strings.Contains(configured.Host(), `"detour":"loom-underlay-dns"`) {
 		t.Fatal("Android did not keep resolver sockets on its protected underlay")
 	}
 }
@@ -441,5 +441,20 @@ func assertRuntimeSelectorRejectionOnly(t *testing.T, original, derived []byte) 
 		if !bytes.Equal(a, b) {
 			t.Fatal("runtime changed an authorized transport or selector field")
 		}
+	}
+}
+
+func TestInternetOnlyActivationUsesTheAuthenticatedProjection(t *testing.T) {
+	_, body := androidFixture(t, 7, false)
+	projected, err := AndroidDeviceProfile(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareAndroidDeviceProfile(body, []byte("[]"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(projected, prepared) {
+		t.Fatal("the internet-only runtime still depends on underlay preparation")
 	}
 }

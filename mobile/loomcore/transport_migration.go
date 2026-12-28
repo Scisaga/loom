@@ -32,7 +32,7 @@ func AcceptAndroidCertifiedViewWithRanges(original, replacement []byte, director
 			return nil, err
 		}
 	}
-	if _, err := files.Content(envelope.View); err != nil {
+	if _, err := files.VerifiedContent(envelope.View); err != nil {
 		return nil, err
 	}
 	return deviceclient.EncodeIdentityState(next)
@@ -50,7 +50,7 @@ func AcceptFetchedAndroidCertifiedView(original, response []byte, directory stri
 	if err := control.DecodeCanonical(response, &envelope, control.ContractDecodeLimits{MaxBytes: 8 << 20, MaxDepth: 128, MaxItems: 1 << 20}); err != nil {
 		return nil, err
 	}
-	if _, err := deviceclient.InternetRangeFiles(directory).Content(envelope.View); err != nil {
+	if _, err := deviceclient.InternetRangeFiles(directory).VerifiedContent(envelope.View); err != nil {
 		accepted, changed, acceptErr := deviceclient.AcceptSupersedingRangeAuthority(state, envelope)
 		if acceptErr != nil || !changed {
 			return nil, errors.Join(err, acceptErr)
@@ -69,7 +69,7 @@ func AndroidInternetRangeContentPending(body []byte, directory string) (bool, er
 	if err != nil || state.LKG == nil {
 		return false, err
 	}
-	_, err = deviceclient.InternetRangeFiles(directory).Content(state.LKG.View)
+	_, err = deviceclient.InternetRangeFiles(directory).VerifiedContent(state.LKG.View)
 	return errors.Is(err, deviceclient.ErrInternetRangeContentUnavailable), nil
 }
 
@@ -114,7 +114,7 @@ func ReplaceAndroidPolicySelectionWithRanges(original, replacement, previousPref
 			return nil, err
 		}
 	}
-	if _, err := files.Content(envelope.View); err != nil {
+	if _, err := files.VerifiedContent(envelope.View); err != nil {
 		return nil, err
 	}
 	return deviceclient.EncodeIdentityState(state)

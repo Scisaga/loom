@@ -278,7 +278,7 @@ class EnrollmentManager private constructor(context: Context) {
     }
 
     internal fun prepareRuntimeProfile(profileId: String): ManagedProfile =
-        store(profileId).prepareRuntime(readLocalInterfaceAddresses())
+        store(profileId).prepareRuntime { readLocalInterfaceAddresses() }
 
     internal suspend fun postReport(profileId: String) = reporting.withLock {
         val send = operation.withLock {
@@ -442,9 +442,9 @@ class EnrollmentManager private constructor(context: Context) {
     private suspend fun acceptCertifiedUnlocked(profileId: String, store: ManagedProfileStore, body: ByteArray) {
         // Validate the accepted authority independently of runtime projection.
         store.certifiedViewDigest(body)
-        val profile = LoomVpnService.acceptConfiguration(profileId) {
+        val profile = LoomVpnService.acceptConfiguration(profileId) { previous ->
             check(ProfileCatalog.get(appContext).contains(profileId)) { "配置已删除" }
-            store.acceptCertified(body)
+            store.acceptCertified(body, previous)
         }
         ready(profileId, profile, "认证配置已原子保存；连接状态由 VPN 运行回读确认")
     }

@@ -14,6 +14,40 @@ class ManagedProfileStoreTest {
     private val stateKey = ProfileStorage.state(profileId)
 
     @Test
+    fun internetOnlyStartReusesCurrentProjectionButChecksProtectedIdentity() {
+        val storage = MemoryStorage()
+        storage.put(stateKey, "demo-current".encodeToByteArray())
+        var projected = 0
+        val store = ManagedProfileStore(storage, profileId, {}, { _, _ -> }, { it.decodeToString() }, {
+            projected++
+            ManagedProfile("demo-device", "Demo", "demo-current", "[]", "{}", "[]", "demo-current",
+                serviceScopes = """["internet:demo-service"]""")
+        })
+        val current = store.loadCurrent()
+        assertEquals(current, store.prepareRuntime { error("unexpected underlay read") })
+        assertEquals(1, projected)
+        storage.put(stateKey, "demo-changed".encodeToByteArray())
+        assertThrows(IllegalStateException::class.java) {
+            store.prepareRuntime { error("unexpected underlay read") }
+        }
+    }
+
+    @Test
+    fun websiteOrLocalServiceStartRequiresUnderlayPreparation() {
+        for (scope in listOf("local_network:demo-lan", "node:demo-node", "internet:demo-site")) {
+            val storage = MemoryStorage()
+            storage.put(stateKey, "demo-current".encodeToByteArray())
+            val store = ManagedProfileStore(storage, profileId, {}, { _, _ -> }, { "demo-current" }, {
+                ManagedProfile("demo-device", "Demo", "demo-current", "[]", "{}", "[]", "demo-current",
+                    serviceScopes = """["$scope"]""", hasWebsite = scope.startsWith("internet:"))
+            })
+            assertThrows(UnsupportedOperationException::class.java) {
+                store.prepareRuntime { throw UnsupportedOperationException() }
+            }
+        }
+    }
+
+    @Test
     fun preferenceReuseKeepsActualProtectedReadsAndReturnsIndependentBytes() {
         val storage = MemoryStorage()
         val body = "demo-current-state".encodeToByteArray()

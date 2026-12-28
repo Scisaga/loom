@@ -47,6 +47,7 @@ import io.github.scisaga.loom.profiles.ProfileCatalog
 import io.github.scisaga.loom.route.ConfirmedRouteReport
 import io.github.scisaga.loom.route.RouteManager
 import io.github.scisaga.loom.route.SelectionSuperseded
+import io.github.scisaga.loomcore.AndroidRuntimeConfig
 import io.github.scisaga.loomcore.Loomcore
 import io.github.scisaga.loomcore.AndroidDeviceRequest
 import kotlinx.coroutines.CoroutineScope
@@ -150,7 +151,7 @@ class LoomVpnService : VpnService(), PlatformInterface {
     @Volatile private var selectedUnderlyingNetwork: Network? = null
     private val configurationBinding = MutableStateFlow<Any?>(null)
     @Volatile private var activeManagedProfile: ManagedProfile? = null
-    @Volatile private var activeSourceConfig: String? = null
+    @Volatile private var activeSourceConfig: AndroidRuntimeConfig? = null
     @Volatile private var runtimeResourcesReady = false
         set(value) {
             if (field == value) return
@@ -174,13 +175,13 @@ class LoomVpnService : VpnService(), PlatformInterface {
         val profileID: String,
         val box: BoxService,
         val profile: ManagedProfile,
-        val source: String,
+        val source: AndroidRuntimeConfig,
     )
 
     private fun ownsRuntime(owner: RuntimeOwner): Boolean =
         runningService === this && sessionID == owner.session && boxService === owner.box &&
             runtimeProfileId == owner.profileID && activeManagedProfile?.recordID == owner.profile.recordID &&
-            activeSourceConfig == owner.source && connectionWanted(owner.profileID)
+            activeSourceConfig === owner.source && connectionWanted(owner.profileID)
 
     private fun runtimeOwner(profileID: String): RuntimeOwner? {
         val profile = activeManagedProfile ?: return null
@@ -190,7 +191,7 @@ class LoomVpnService : VpnService(), PlatformInterface {
         return RuntimeOwner(sessionID, profileID, box, profile, source)
     }
 
-    private suspend fun applyRuntimeAuthorization(owner: RuntimeOwner, source: String): RuntimeAuthorizationResult? =
+    private suspend fun applyRuntimeAuthorization(owner: RuntimeOwner, source: AndroidRuntimeConfig): RuntimeAuthorizationResult? =
         permissionUpdates.withLock {
             if (!currentCoroutineContext().isActive || !ownsRuntime(owner)) return@withLock null
             val request: AndroidDeviceRequest = Loomcore.newAndroidRuntimeAuthorizationRequest(owner.source, source, owner.profile.config)
@@ -531,14 +532,14 @@ class LoomVpnService : VpnService(), PlatformInterface {
         check(prepared.viewDigest == profile.viewDigest) { "准备运行时认证配置已变化" }
         check(websiteNetwork == null || preparationNetwork() == websiteNetwork) { "准备网站入口时底层网络已变化，请重试" }
         ensureConnectionWanted(profileID)
-        val nativeBase = Loomcore.androidNativeResourceBase(prepared.config)
+        val nativeBase = Loomcore.androidNativeResourceBase(checkNotNull(prepared.nativeConfig))
         Libbox.checkConfig(nativeBase)
         routing.checkConfiguration(profileID, prepared)
         ensureConnectionWanted(profileID)
         activate(nativeBase)
         check(websiteNetwork == null || selectedUnderlyingNetwork == websiteNetwork) { "启动网站入口时底层网络已变化，请重试" }
         ensureConnectionWanted(profileID)
-        activeSourceConfig = profile.config
+        activeSourceConfig = checkNotNull(profile.nativeConfig)
         // The same Box owns cancellable first-route reconciliation after the
         // lifecycle lock is released. A base VPN is not path readiness.
         return prepared
@@ -1485,7 +1486,7 @@ class LoomVpnService : VpnService(), PlatformInterface {
             }
         }
 
-        internal suspend fun acceptConfiguration(profileId: String, persist: () -> ManagedProfile): ManagedProfile =
+        internal suspend fun acceptConfiguration(profileId: String, persist: (AndroidRuntimeConfig?) -> ManagedProfile): ManagedProfile =
             withContext(NonCancellable) {
                 data class AcceptedWork(val service: LoomVpnService?, val profile: ManagedProfile,
                     val owner: RuntimeOwner?, val ready: Boolean, val sameExecution: Boolean, val reconnect: Boolean,
@@ -1494,7 +1495,8 @@ class LoomVpnService : VpnService(), PlatformInterface {
                     val service = runningService
                     val appliesToRunning = service?.runtimeProfileId == profileId
                     val reconnect = service?.connectionWanted(profileId) == true
-                    val (accepted, cleanup) = acceptAuthorityAndStopRuntime(persist, canRetainExecution = { true }) {
+                    val previous = service?.runtimeOwner(profileId)?.source
+                    val (accepted, cleanup) = acceptAuthorityAndStopRuntime({ persist(previous) }, canRetainExecution = { true }) {
                         if (appliesToRunning) checkNotNull(service).closeResources()
                     }
                     if (accepted.isFailure || cleanup.isFailure) {
@@ -1535,7 +1537,7 @@ class LoomVpnService : VpnService(), PlatformInterface {
                 // the Android lifecycle lock. Stop can close this exact Box.
                 val result = runCatching {
                     if (work.sameExecution) RuntimeAuthorizationResult(true, true, work.ready, owner.profile.config)
-                    else service.applyRuntimeAuthorization(owner, work.profile.config)
+                    else service.applyRuntimeAuthorization(owner, checkNotNull(work.profile.nativeConfig))
                 }.getOrNull() ?: RuntimeAuthorizationResult(false, false, false, "")
                 var retained = false
                 configurationLifecycle.withLock {
@@ -1552,7 +1554,7 @@ class LoomVpnService : VpnService(), PlatformInterface {
                         val next = if (work.sameExecution && work.profile.recordID == owner.profile.recordID) owner.profile
                             else work.profile.copy(config = result.config)
                         service.activeManagedProfile = next
-                        service.activeSourceConfig = work.profile.config
+                        service.activeSourceConfig = checkNotNull(work.profile.nativeConfig)
                         service.runtimePermissionCurrent = true
                         VpnRuntime.transform { it.copy(viewDigest = next.viewDigest, deviceName = next.deviceName,
                             detail = "权限已确认；正在准备所需路径") }

@@ -7,6 +7,8 @@ import android.util.Log
 import io.github.scisaga.loom.profiles.ProfileByteStore
 import io.github.scisaga.loom.profiles.ProfileStorage
 import io.github.scisaga.loom.security.EncryptedStore
+import io.github.scisaga.loomcore.AndroidProfileRender
+import io.github.scisaga.loomcore.AndroidRuntimeConfig
 import io.github.scisaga.loomcore.Loomcore
 import org.json.JSONArray
 import org.json.JSONObject
@@ -36,8 +38,9 @@ data class ManagedProfile(
     val serviceCatalog: String = "[]",
     val policyCatalog: String = "[]",
     val serviceScopes: String = "[]",
+    internal val nativeConfig: AndroidRuntimeConfig? = null,
 ) {
-    internal val selectorConfig by lazy { SelectorConfig(config) }
+    internal val selectorConfig by lazy { SelectorConfig(config, nativeConfig) }
     internal val routeCatalog = RouteCatalog(serviceCatalog, policyCatalog, routes, businessProbeTargets)
     internal val selectorScopes by lazy { JSONArray(serviceScopes).let { array -> List(array.length(), array::getString) } }
 
@@ -65,6 +68,7 @@ internal class ManagedProfileStore internal constructor(
     private val advanceReportSequence: (ByteArray) -> ByteArray = Loomcore::reserveAndroidReportSequence,
     private val preferenceProjection: (ByteArray) -> ByteArray = Loomcore::androidPreference,
     internal val rangeDirectory: String = "",
+    private val refresh: (ByteArray, AndroidRuntimeConfig) -> ManagedProfile? = { body, _ -> project(body) },
 ) {
     constructor(context: Context, profileId: String) : this(
         object : ProfileByteStore {
@@ -89,7 +93,7 @@ internal class ManagedProfileStore internal constructor(
         { body -> JSONObject(Loomcore.androidEnrollmentState(body).decodeToString()).getString("view_digest") },
         { body ->
             val status = JSONObject(Loomcore.androidEnrollmentState(body).decodeToString())
-            if (status.getBoolean("ready")) decodeAndroidProfile(Loomcore.androidDeviceProfileWithRanges(body, internetRangeDirectory(context, profileId))) else null
+            if (status.getBoolean("ready")) decodeAndroidProfile(Loomcore.androidDeviceProfileWithRanges(body, internetRangeDirectory(context, profileId), null)) else null
         },
         { body -> JSONObject(Loomcore.androidEnrollmentState(body).decodeToString()).getBoolean("possible_permission_restoration") },
         replacePolicy = { original, replacement, preference ->
@@ -99,6 +103,12 @@ internal class ManagedProfileStore internal constructor(
             Loomcore.acceptAndroidCertifiedViewWithRanges(original, replacement, internetRangeDirectory(context, profileId))
         },
         rangeDirectory = internetRangeDirectory(context, profileId),
+        refresh = { body, previous ->
+            val status = JSONObject(Loomcore.androidEnrollmentState(body).decodeToString())
+            if (status.getBoolean("ready")) decodeAndroidProfile(
+                Loomcore.androidDeviceProfileWithRanges(body, internetRangeDirectory(context, profileId), previous)
+            ) else null
+        },
     )
 
     private val stateKey = ProfileStorage.state(profileId)
@@ -269,18 +279,18 @@ internal class ManagedProfileStore internal constructor(
         }
     }
 
-    fun acceptCertified(body: ByteArray): ManagedProfile = synchronized(stateLock) {
+    fun acceptCertified(body: ByteArray, previous: AndroidRuntimeConfig? = null): ManagedProfile = synchronized(stateLock) {
         certifiedViewDigest(body)
         saveState(body)
         // Removing access can legitimately remove RuntimeProfile. Authentication
         // remains durable even when this host has nothing it can execute.
-        checkNotNull(loadCurrent()) { "认证配置已保存；没有可执行的 access 配置" }
+        checkNotNull(loadCurrent(previous)) { "认证配置已保存；没有可执行的 access 配置" }
     }
 
-    fun loadCurrent(): ManagedProfile? = synchronized(stateLock) {
+    fun loadCurrent(previous: AndroidRuntimeConfig? = null): ManagedProfile? = synchronized(stateLock) {
         val body = state() ?: return@synchronized null
         if (!profileRead) {
-            cachedProfile = project(body)
+            cachedProfile = if (previous == null) project(body) else refresh(body, previous)
             profileRead = true
         }
         cachedProfile
@@ -288,10 +298,17 @@ internal class ManagedProfileStore internal constructor(
 
     // Caller holds the VPN lifecycle lock; network I/O must not run while
     // holding the encrypted identity store lock or during a UI projection.
-    fun prepareRuntime(interfaceAddresses: ByteArray): ManagedProfile {
-        val body = checkNotNull(state()) { "设备身份不存在" }
-        val profile = decodeAndroidProfile(Loomcore.prepareAndroidDeviceProfileWithRanges(body, interfaceAddresses, rangeDirectory))
-        check(acceptedViewDigest() == profile.viewDigest) { "准备运行时认证配置已变化" }
+    fun prepareRuntime(interfaceAddresses: () -> ByteArray): ManagedProfile {
+        val current = checkNotNull(loadCurrent()) { "设备身份不存在" }
+        val profile = if (current.requiresUnderlayReadback) {
+            val body = checkNotNull(state()) { "设备身份不存在" }
+            decodeAndroidProfile(Loomcore.prepareAndroidDeviceProfileWithRanges(
+                body, interfaceAddresses(), rangeDirectory, current.nativeConfig
+            ))
+        } else current
+        check(acceptedViewDigest() == profile.viewDigest && current.viewDigest == profile.viewDigest) {
+            "准备运行时认证配置已变化"
+        }
         return profile
     }
 
@@ -381,8 +398,8 @@ internal class ManagedProfileStore internal constructor(
     }
 }
 
-private fun decodeAndroidProfile(body: ByteArray): ManagedProfile {
-    val root = JSONObject(body.decodeToString())
+private fun decodeAndroidProfile(render: AndroidProfileRender): ManagedProfile {
+    val root = JSONObject(render.details().decodeToString())
     check(root.getInt("schema") == 3) { "运行投影 schema 无效" }
     val config = root.getString("config")
     return ManagedProfile(
@@ -391,6 +408,7 @@ private fun decodeAndroidProfile(body: ByteArray): ManagedProfile {
         viewDigest = root.getString("view_digest"),
         factFrontier = root.getJSONArray("fact_frontier").toString(),
         config = config,
+        nativeConfig = checkNotNull(render.runtimeConfig()),
         hasWebsite = root.getBoolean("has_website"),
         possiblePermissionRestoration = root.getBoolean("possible_permission_restoration"),
         routes = root.getJSONArray("routes").toString(),

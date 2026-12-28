@@ -14,6 +14,7 @@ import (
 	"math"
 	"net/netip"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -132,97 +133,123 @@ func AndroidEnrollmentState(body []byte) ([]byte, error) {
 	}
 	return json.Marshal(value)
 }
-func AndroidDeviceProfile(body []byte) ([]byte, error) {
-	return AndroidDeviceProfileWithRanges(body, "")
+
+// AndroidProfileRender returns the small UI/host projection alongside its
+// immutable Go execution input. Only the native startup path needs to send
+// the complete rule table through JNI.
+type AndroidProfileRender struct {
+	details []byte
+	config  *AndroidRuntimeConfig
 }
 
-func AndroidDeviceProfileWithRanges(body []byte, rangeDirectory string) ([]byte, error) {
+// AndroidRuntimeConfig belongs to the render that produced it. Holding this
+// value neither confirms a native installation nor grants any permission.
+type AndroidRuntimeConfig struct {
+	runtime         *clientadapter.RuntimeConfig
+	sourceExecution string
+}
+
+func (p *AndroidProfileRender) Details() []byte                      { return slices.Clone(p.details) }
+func (p *AndroidProfileRender) RuntimeConfig() *AndroidRuntimeConfig { return p.config }
+
+func androidProfileBytes(render *AndroidProfileRender, err error) ([]byte, error) {
+	if err != nil {
+		return nil, err
+	}
+	return render.details, nil
+}
+
+func AndroidDeviceProfile(body []byte) ([]byte, error) {
+	return androidProfileBytes(AndroidDeviceProfileWithRanges(body, "", nil))
+}
+
+// AndroidDeviceProfileWithRanges projects freshly authenticated state. Only
+// the current VPN owner may supply its original unprepared source. On
+// a match the host supplies that exact runtime and host projection.
+func AndroidDeviceProfileWithRanges(body []byte, rangeDirectory string, previous *AndroidRuntimeConfig) (*AndroidProfileRender, error) {
 	state, err := decodeState(body)
 	if err != nil {
 		return nil, err
 	}
-	return androidDeviceProfileWithRanges(state, deviceclient.InternetRangeFiles(rangeDirectory))
+	return androidDeviceProfileWithRanges(state, deviceclient.InternetRangeFiles(rangeDirectory), previous, nil)
 }
 
 // PrepareAndroidDeviceProfile is the operational entry before VPN capture.
 // UI reads use AndroidDeviceProfile and remain pure; only this entry resolves
 // certified website underlay names through the protected Android sockets.
 func PrepareAndroidDeviceProfile(body, interfaceAddresses []byte) ([]byte, error) {
-	return PrepareAndroidDeviceProfileWithRanges(body, interfaceAddresses, "")
+	return androidProfileBytes(PrepareAndroidDeviceProfileWithRanges(body, interfaceAddresses, "", nil))
 }
 
-func PrepareAndroidDeviceProfileWithRanges(body, interfaceAddresses []byte, rangeDirectory string) ([]byte, error) {
+func PrepareAndroidDeviceProfileWithRanges(body, interfaceAddresses []byte, rangeDirectory string, previous *AndroidRuntimeConfig) (*AndroidProfileRender, error) {
 	state, err := decodeState(body)
 	if err != nil {
 		return nil, err
 	}
-	if state.LKG == nil {
-		return nil, errors.New("device has no accepted LKG")
-	}
-	ctx, cancel := context.WithTimeout(androidNetworkContext(), 15*time.Second)
-	defer cancel()
-	addresses, err := deviceclient.WebsiteAddresses(ctx, state.LKG.View.WebEndpoints, state.LKG.View.DNSServers)
-	if err != nil {
-		return nil, err
-	}
-	website, err := clientadapter.WebsiteAccessFor(state.LKG.View, addresses)
-	if err != nil {
-		return nil, err
-	}
-	body, err = androidDeviceProfileWithRanges(state, deviceclient.InternetRangeFiles(rangeDirectory), website)
-	if err != nil {
-		return nil, err
-	}
-	var profile androidProfile
-	if err := json.Unmarshal(body, &profile); err != nil {
-		return nil, err
-	}
-	connected, _ := androidConnectedUnderlayPrefixes(interfaceAddresses)
-	profile.Config, err = clientadapter.WithLocalNetworkBoundary(profile.Config, connected)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(profile)
+	return androidDeviceProfileWithRanges(state, deviceclient.InternetRangeFiles(rangeDirectory), previous, &interfaceAddresses)
 }
 
-func androidDeviceProfile(state deviceclient.State, websites ...clientadapter.WebsiteAccess) ([]byte, error) {
-	return androidDeviceProfileWithRanges(state, "", websites...)
+func androidDeviceProfile(state deviceclient.State) ([]byte, error) {
+	return androidProfileBytes(androidDeviceProfileWithRanges(state, "", nil, nil))
 }
 
-func androidDeviceProfileWithRanges(state deviceclient.State, files deviceclient.InternetRangeFiles, websites ...clientadapter.WebsiteAccess) ([]byte, error) {
+// Android renders policy IDs and permissions into its access selectors.
+// Names belong to the fresh UI catalog. Never change the authenticated slice
+// or the execution comparison used by other platforms and range migration.
+func androidExecutionDigest(view control.DeviceView) (string, error) {
+	view.Policies = slices.Clone(view.Policies)
+	for i := range view.Policies {
+		view.Policies[i].Name = view.Policies[i].ID
+	}
+	return control.RuntimeExecutionDigest(view)
+}
+
+func androidDeviceProfileWithRanges(state deviceclient.State, files deviceclient.InternetRangeFiles, previous *AndroidRuntimeConfig, interfaceAddresses *[]byte) (*AndroidProfileRender, error) {
 	if state.LKG == nil {
 		return nil, errors.New("device has no accepted LKG")
 	}
 	view := state.LKG.View
-	// A local management secret is not a Service credential and never travels
-	// in DeviceView. It has a separate purpose and is bound to this device key.
-	secret := androidLocalRuntimeSecret(state)
 	routes, err := clientadapter.AccessCandidates(view, clientmodel.MeasurementPolicies(androidPreference(state), view))
 	if err != nil {
 		return nil, err
 	}
-	ranges, err := files.Content(view)
+	ranges, err := files.VerifiedContent(view)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := clientadapter.ManagedRuntimeWithRanges(view, secret, ranges, websites...)
+	execution, err := androidExecutionDigest(view)
 	if err != nil {
 		return nil, err
 	}
-	config, err := androidHostConfig(view, raw, secret, websites...)
-	if err != nil {
-		return nil, err
+	// Only a verified unprepared source can be reused. Always authenticate
+	// the current state and recheck the actual range files above. An underlay
+	// change can share table storage but cannot reuse prepared network guards.
+	var prior *clientadapter.RuntimeConfig
+	if previous.valid() && previous.sourceExecution != "" {
+		prior = previous.runtime
+	}
+	config := previous
+	if prior == nil || previous.sourceExecution != execution || interfaceAddresses != nil {
+		source, err := androidRuntimeConfig(view, androidLocalRuntimeSecret(state), ranges, prior, interfaceAddresses)
+		if err != nil {
+			return nil, err
+		}
+		config = &AndroidRuntimeConfig{runtime: source}
+		if interfaceAddresses == nil {
+			config.sourceExecution = execution
+		}
 	}
 	identity, err := clientadapter.ResourceCacheIdentity(*state.LKG)
 	if err != nil {
 		return nil, err
 	}
 	services, policies := clientmodel.PolicyOptions(view)
-	execution, err := control.RuntimeExecutionDigest(view)
+	render := &AndroidProfileRender{config: config}
+	render.details, err = json.Marshal(androidProfile{ExecutionDigest: execution, Services: services, Policies: policies, Scopes: clientmodel.SelectorScopes(view), PossiblePermissionRestoration: deviceclient.PossiblePermissionRestoration(state), HasWebsite: len(view.WebEndpoints) > 0, Schema: 3, NodeID: view.DeviceID, Name: view.Name, ViewDigest: state.LKG.ViewDigest, FactFrontier: state.LKG.FactFrontier, Config: config.runtime.Host(), Routes: routes, RecordID: state.LKG.ViewDigest, DNS: append([]string{}, view.DNSServers...), BusinessProbeTargets: serviceProbeTargets(view), ResourceCacheIdentity: identity})
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(androidProfile{ExecutionDigest: execution, Services: services, Policies: policies, Scopes: clientmodel.SelectorScopes(view), PossiblePermissionRestoration: deviceclient.PossiblePermissionRestoration(state), HasWebsite: len(view.WebEndpoints) > 0, Schema: 3, NodeID: view.DeviceID, Name: view.Name, ViewDigest: state.LKG.ViewDigest, FactFrontier: state.LKG.FactFrontier, Config: config, Routes: routes, RecordID: state.LKG.ViewDigest, DNS: append([]string{}, view.DNSServers...), BusinessProbeTargets: serviceProbeTargets(view), ResourceCacheIdentity: identity})
+	return render, nil
 }
 func androidLocalRuntimeSecret(state deviceclient.State) string {
 	key, _ := base64.RawURLEncoding.DecodeString(state.PrivateKey)
@@ -231,12 +258,31 @@ func androidLocalRuntimeSecret(state deviceclient.State) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-func androidRuntimeConfig(view control.DeviceView, secret string, websites ...clientadapter.WebsiteAccess) (string, error) {
-	raw, err := clientadapter.ManagedRuntimeConfig(view, secret, websites...)
-	if err != nil {
-		return "", err
+// A pointer distinguishes source rendering from preparation even if a host
+// interface readback is missing. Missing prefixes still enforce isolation.
+func androidRuntimeConfig(view control.DeviceView, secret string, ranges map[string]control.VerifiedInternetRange, previous *clientadapter.RuntimeConfig, interfaceAddresses *[]byte) (*clientadapter.RuntimeConfig, error) {
+	var websites []clientadapter.WebsiteAccess
+	if interfaceAddresses != nil {
+		ctx, cancel := context.WithTimeout(androidNetworkContext(), 15*time.Second)
+		defer cancel()
+		addresses, err := deviceclient.WebsiteAddresses(ctx, view.WebEndpoints, view.DNSServers)
+		if err != nil {
+			return nil, err
+		}
+		website, err := clientadapter.WebsiteAccessFor(view, addresses)
+		if err != nil {
+			return nil, err
+		}
+		websites = []clientadapter.WebsiteAccess{website}
 	}
-	return androidHostConfig(view, raw, secret, websites...)
+	return clientadapter.ManagedRuntimeForHost(view, secret, ranges, previous, func(raw string) (string, error) {
+		host, err := androidHostConfig(view, raw, websites...)
+		if err != nil || interfaceAddresses == nil {
+			return host, err
+		}
+		connected, _ := androidConnectedUnderlayPrefixes(*interfaceAddresses)
+		return clientadapter.WithLocalNetworkBoundary(host, connected)
+	}, websites...)
 }
 
 // Android and gVisor terminate TCP on the same device. A larger local
@@ -244,14 +290,14 @@ func androidRuntimeConfig(view control.DeviceView, secret string, websites ...cl
 // socket used to carry the independent WireGuard or Hy2 connection.
 const androidTunMTU = 16 << 10
 
-func androidHostConfig(view control.DeviceView, raw, secret string, websites ...clientadapter.WebsiteAccess) (string, error) {
+func androidHostConfig(view control.DeviceView, raw string, websites ...clientadapter.WebsiteAccess) (string, error) {
 	var err error
 	raw, err = clientadapter.WithBlockedSelectors(raw)
 	if err != nil {
 		return "", err
 	}
-	var document map[string]any
-	if err := json.Unmarshal([]byte(raw), &document); err != nil {
+	document, err := clientadapter.RuntimeDocument(raw)
+	if err != nil {
 		return "", err
 	}
 	// An omitted level enables native trace logging. Android's normal runtime

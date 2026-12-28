@@ -9,6 +9,7 @@ import io.github.scisaga.loom.enrollment.privateCall
 import org.json.JSONObject
 import org.json.JSONArray
 import io.github.scisaga.loomcore.AndroidDeviceRequest
+import io.github.scisaga.loomcore.AndroidRuntimeConfig
 import io.github.scisaga.loomcore.Loomcore
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -42,7 +43,7 @@ internal class SelectorCallScopes {
 }
 
 /** The immutable parameters of this exact prepared runtime configuration. */
-internal class SelectorConfig(val source: String) {
+internal class SelectorConfig(val source: String, val nativeConfig: AndroidRuntimeConfig? = null) {
     val secret: String
 
     init {
@@ -157,7 +158,7 @@ internal class SelectorClient(
             .put("candidate_id", target.candidate).put("revision", "")
             .put("targets", JSONObject(target.targets)).put("choices", JSONObject(target.choices))
             .toString().encodeToByteArray()
-        val pending = Loomcore.newAndroidSelectionResourcesRequest(config.source, body)
+        val pending = Loomcore.newAndroidSelectionResourcesRequest(checkNotNull(config.nativeConfig), config.source, body)
         synchronized(socketLock) {
             if (cancelled) { pending.cancel(); throw SelectionSuperseded() }
             check(activeSocket == null && resourceRequest == null) { "selector 客户端不允许并发资源准备" }

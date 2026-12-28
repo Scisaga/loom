@@ -3,40 +3,35 @@ package loomcore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"loom/internal/clientadapter"
 	"loom/internal/clientmodel"
 	"time"
 )
 
-// ApplyAndroidRuntimeAuthorization confirms accepted permission separately from
-// the current resource construction descriptions. Call only after the identity write is durable.
-func ApplyAndroidRuntimeAuthorization(beforeSource, afterSource, running string) (string, error) {
-	ctx, cancel := context.WithTimeout(androidNetworkContext(), 5*time.Second)
-	defer cancel()
-	result, err := clientadapter.ApplyRuntimeAuthorization(ctx, beforeSource, afterSource, running)
-	if err != nil {
-		return "", err
-	}
-	body, err := json.Marshal(result)
-	return string(body), err
-}
+func (c *AndroidRuntimeConfig) valid() bool { return c != nil && c.runtime != nil }
+
+var errMissingRuntime = errors.New("missing Android runtime projection")
 
 // NewAndroidRuntimeResourcesRequest owns cancellable description installation. It
 // runs outside the host configuration lock and never accepts authority itself.
-func NewAndroidRuntimeResourcesRequest(source, running string) (*AndroidDeviceRequest, error) {
-	selector, err := clientadapter.NewHTTPSelector(running)
+func NewAndroidRuntimeResourcesRequest(source *AndroidRuntimeConfig, running string) (*AndroidDeviceRequest, error) {
+	if !source.valid() {
+		return nil, errMissingRuntime
+	}
+	selector, err := clientadapter.NewHostSelector(running)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(androidNetworkContext(), 8*time.Second)
 	return &AndroidDeviceRequest{ctx: ctx, cancel: cancel, run: func(ctx context.Context) ([]byte, error) {
-		ready, err := selector.ReconcileRuntimeResources(ctx, source)
+		ready, err := selector.ReconcileRuntimeResources(ctx, source.runtime.Host())
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		// Description installation cannot undo the already confirmed permissions.
 		// Its failure remains unknown and is retried from the current source.
-		current := selector.ConfirmRuntimePermissions(ctx, source) == nil
+		current := source.runtime.Confirm(ctx, selector, source.runtime.Host()) == nil
 		result := clientadapter.RuntimeApplication{Supported: true, PermissionCurrent: current, ResourcesReady: err == nil && ready, Config: running}
 		return json.Marshal(result)
 	}}, nil
@@ -44,11 +39,17 @@ func NewAndroidRuntimeResourcesRequest(source, running string) (*AndroidDeviceRe
 
 // AndroidNativeResourceBase is a pure execution projection. The accepted
 // profile retains its full description; this value alone starts native objects.
-func AndroidNativeResourceBase(config string) (string, error) {
-	return clientadapter.NativeResourceBase(config)
+func AndroidNativeResourceBase(config *AndroidRuntimeConfig) (string, error) {
+	if !config.valid() {
+		return "", errMissingRuntime
+	}
+	return config.runtime.NativeResourceBase()
 }
 
-func NewAndroidSelectionResourcesRequest(source string, body []byte) (*AndroidDeviceRequest, error) {
+func NewAndroidSelectionResourcesRequest(source *AndroidRuntimeConfig, host string, body []byte) (*AndroidDeviceRequest, error) {
+	if !source.valid() {
+		return nil, errMissingRuntime
+	}
 	var desired clientmodel.Selection
 	if err := decodeStrictJSON(body, 1<<20, &desired); err != nil {
 		return nil, err
@@ -56,7 +57,7 @@ func NewAndroidSelectionResourcesRequest(source string, body []byte) (*AndroidDe
 	if err := clientmodel.ValidateAccessSelection(desired); err != nil {
 		return nil, err
 	}
-	selector, err := clientadapter.NewHTTPSelector(source)
+	selector, err := clientadapter.NewHostSelector(host)
 	if err != nil {
 		return nil, err
 	}
@@ -66,17 +67,20 @@ func NewAndroidSelectionResourcesRequest(source string, body []byte) (*AndroidDe
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		current := selector.ConfirmRuntimePermissions(ctx, source) == nil
+		current := source.runtime.Confirm(ctx, selector, host) == nil
 		return json.Marshal(map[string]bool{"supported": true, "permission_current": current, "resources_ready": err == nil && ready})
 	}}, nil
 }
 
 // NewAndroidRuntimeAuthorizationRequest gives the host real cancellation and
 // join for its serialized permission call, without accepting identity itself.
-func NewAndroidRuntimeAuthorizationRequest(beforeSource, afterSource, running string) (*AndroidDeviceRequest, error) {
+func NewAndroidRuntimeAuthorizationRequest(beforeSource, afterSource *AndroidRuntimeConfig, running string) (*AndroidDeviceRequest, error) {
+	if !beforeSource.valid() || !afterSource.valid() {
+		return nil, errMissingRuntime
+	}
 	ctx, cancel := context.WithTimeout(androidNetworkContext(), 5*time.Second)
 	return &AndroidDeviceRequest{ctx: ctx, cancel: cancel, run: func(ctx context.Context) ([]byte, error) {
-		result, err := clientadapter.ApplyRuntimeAuthorization(ctx, beforeSource, afterSource, running)
+		result, err := afterSource.runtime.Apply(ctx, beforeSource.runtime, running)
 		if err != nil {
 			return nil, err
 		}
