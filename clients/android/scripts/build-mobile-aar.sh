@@ -85,7 +85,7 @@ shared_body = shared.read_bytes()
 if provenance["patch_sha256"] != hashlib.sha256(shared_body).hexdigest():
     raise ValueError("Android source must derive from the verified common patch")
 provenance["patch_sha256"] = hashlib.sha256(shared_body + android.read_bytes()).hexdigest()
-provenance["artifact_version"] = "1.11.4-loom.108"
+provenance["artifact_version"] = "1.11.4-loom.109"
 record.write_text(json.dumps(provenance, sort_keys=True))
 PY
 sing_box_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["artifact_version"])' "$source_dir/.loom-source-provenance.json")

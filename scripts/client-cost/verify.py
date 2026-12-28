@@ -77,6 +77,12 @@ GO = {
         ),
         "github.com/sagernet/sing-box/common/nodeservice": (
             "TestScreenOffDrainsOnlyAdmittedStreams",
+            "TestGatewayHeartbeatCarriesReceiverAndBoundsSilentRead",
+            "TestGatewayNeedsIndependentTimeoutBeforeSuppressingPing",
+            "TestGatewayDetectsOneWayLossAfterAttach",
+        ),
+        "github.com/sagernet/sing-box/transport/wireguard": (
+            "TestOnlyWGNodeAttachmentBoundsUnacknowledgedReplies",
         ),
         "github.com/sagernet/sing-tun": (
             "TestFilteredReaderStopsBeforeDescriptorRelease",

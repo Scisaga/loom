@@ -842,3 +842,312 @@ index 00cc056..0174767 100644
  	switch stage {
  	case adapter.StartStateStart:
  		if C.IsAndroid && t.platformInterface == nil {
+diff --git a/common/nodeservice/gateway_reader.go b/common/nodeservice/gateway_reader.go
+new file mode 100644
+--- /dev/null
++++ b/common/nodeservice/gateway_reader.go
+@@ -0,0 +1,39 @@
++package nodeservice
++
++import (
++	"net"
++	"time"
++
++	"github.com/hashicorp/yamux"
++)
++
++// The gateway sends a ping on attach and on every keepalive interval.
++// Reply normally, retaining an independent bound on silent reads. Only the
++// session's single receive loop reads this connection.
++type gatewayReader struct {
++	net.Conn
++	silence time.Duration
++	renew   time.Time
++}
++
++func (c *gatewayReader) Read(p []byte) (int, error) {
++	now := time.Now()
++	if !now.Before(c.renew) {
++		if err := c.SetReadDeadline(now.Add(c.silence)); err != nil {
++			return 0, err
++		}
++		// Don't reset the transport timer for every chunk of a busy transfer.
++		c.renew = now.Add(time.Second)
++	}
++	return c.Conn.Read(p)
++}
++
++func watchGateway(conn net.Conn, config *yamux.Config) net.Conn {
++	silence := config.KeepAliveInterval + config.ConnectionWriteTimeout
++	now := time.Now()
++	if conn.SetReadDeadline(now.Add(silence)) != nil {
++		return conn
++	}
++	config.EnableKeepAlive = false
++	return &gatewayReader{Conn: conn, silence: silence, renew: now.Add(time.Second)}
++}
+diff --git a/common/nodeservice/gateway_reader_test.go b/common/nodeservice/gateway_reader_test.go
+new file mode 100644
+--- /dev/null
++++ b/common/nodeservice/gateway_reader_test.go
+@@ -0,0 +1,119 @@
++package nodeservice
++
++import (
++	"errors"
++	"net"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/hashicorp/yamux"
++)
++
++// Yamux pools timers across sessions. Exercise real timers and net.Pipe.
++func TestGatewayHeartbeatCarriesReceiverAndBoundsSilentRead(t *testing.T) {
++
++	a, b := net.Pipe()
++	defer a.Close()
++	defer b.Close()
++	config := muxConfig()
++	config.KeepAliveInterval = 200 * time.Millisecond
++	config.ConnectionWriteTimeout = 2 * time.Second
++	conn := watchGateway(a, config)
++	if config.EnableKeepAlive {
++		t.Fatal("duplicate receiver keepalive")
++	}
++	client, err := yamux.Client(conn, config)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer client.Close()
++	peer := muxConfig()
++	peer.EnableKeepAlive = false
++	server, err := yamux.Server(b, peer)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer server.Close()
++	for range 14 {
++		if _, err := server.Ping(); err != nil {
++			t.Fatal(err)
++		}
++		time.Sleep(config.KeepAliveInterval)
++	}
++	if client.IsClosed() {
++		t.Fatal("live gateway closed")
++	}
++	select {
++	case <-client.CloseChan():
++	case <-time.After(2 * config.ConnectionWriteTimeout):
++		t.Fatal("deadline did not interrupt a blocked read")
++	}
++	if !client.IsClosed() {
++		t.Fatal("silent gateway retained")
++	}
++}
++
++type noGatewayDeadline struct{ net.Conn }
++
++func (noGatewayDeadline) SetReadDeadline(time.Time) error { return errors.New("deadline unavailable") }
++
++func TestGatewayNeedsIndependentTimeoutBeforeSuppressingPing(t *testing.T) {
++	cfg := muxConfig()
++	c := noGatewayDeadline{}
++	if watchGateway(c, cfg) != c || !cfg.EnableKeepAlive {
++		t.Fatal("unbounded gateway connection")
++	}
++}
++
++// An acknowledged local write is not proof that the gateway received it.
++// Simulate a silent return path after one healthy, authenticated session.
++type loseReply struct {
++	net.Conn
++	lost atomic.Bool
++}
++
++func (c *loseReply) Write(b []byte) (int, error) {
++	if c.lost.Load() {
++		return len(b), nil
++	}
++	return c.Conn.Write(b)
++}
++func TestGatewayDetectsOneWayLossAfterAttach(t *testing.T) {
++
++	a, b := net.Pipe()
++	defer a.Close()
++	defer b.Close()
++	out := &loseReply{Conn: a}
++	cfg := muxConfig()
++	cfg.KeepAliveInterval = 200 * time.Millisecond
++	cfg.ConnectionWriteTimeout = 2 * time.Second
++	client, err := yamux.Client(watchGateway(out, cfg), cfg)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer client.Close()
++	peer := muxConfig()
++	peer.KeepAliveInterval = 100 * time.Millisecond
++	peer.ConnectionWriteTimeout = time.Second
++	server, err := yamux.Server(b, peer)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer server.Close()
++	if _, err = server.Ping(); err != nil {
++		t.Fatal(err)
++	}
++	out.lost.Store(true)
++	timeout := time.After(4 * time.Second)
++	for _, session := range []*yamux.Session{server, client} {
++		select {
++		case <-session.CloseChan():
++		case <-timeout:
++			t.Fatal("lost gateway reply never closed session")
++		}
++	}
++	if !server.IsClosed() || !client.IsClosed() {
++		t.Fatal("one-way failure kept an attachment alive")
++	}
++}
+diff --git a/common/nodeservice/hub.go b/common/nodeservice/hub.go
+--- a/common/nodeservice/hub.go
++++ b/common/nodeservice/hub.go
+@@ -18,6 +18,7 @@
+ 	"github.com/hashicorp/yamux"
+ 	P "github.com/sagernet/sing-box/common/loomprotocol"
+ 	"github.com/sagernet/sing-box/common/sourcepool"
++	C "github.com/sagernet/sing-box/constant"
+ 	"github.com/sagernet/sing-box/option"
+ 	M "github.com/sagernet/sing/common/metadata"
+ 	N "github.com/sagernet/sing/common/network"
+@@ -277,7 +278,7 @@
+ 			conn, err := lease.Outbound().DialContext(attach, N.NetworkTCP, M.ParseSocksaddr("node-attachment.loom:1"))
+ 			cancel()
+ 			if err == nil {
+-				h.runSession(lease.Context(), conn, services, attempt)
++				h.runSession(lease.Context(), conn, services, attempt, lease.Outbound().Type() == C.TypeDirect)
+ 				lease.Release()
+ 				break
+ 			}
+@@ -293,9 +294,15 @@
+ 	}
+ }
+ 
+-func (h *Hub) runSession(ctx context.Context, conn net.Conn, services map[string]option.NodeServiceDelivery, attempt *receiveAttempt) {
++func (h *Hub) runSession(ctx context.Context, conn net.Conn, services map[string]option.NodeServiceDelivery, attempt *receiveAttempt, wireGuard bool) {
+ 	defer conn.Close()
+-	session, err := yamux.Client(conn, muxConfig())
++	// Only authenticated direct senders from this pool use the shared WG
++	// endpoint. Keep the independent Hy2 session behavior unchanged.
++	config := muxConfig()
++	if wireGuard {
++		conn = watchGateway(conn, config)
++	}
++	session, err := yamux.Client(conn, config)
+ 	if err != nil {
+ 		return
+ 	}
+diff --git a/transport/wireguard/device_stack_gonet.go b/transport/wireguard/device_stack_gonet.go
+--- a/transport/wireguard/device_stack_gonet.go
++++ b/transport/wireguard/device_stack_gonet.go
+@@ -15,6 +15,7 @@
+ 	"github.com/sagernet/gvisor/pkg/tcpip/stack"
+ 	"github.com/sagernet/gvisor/pkg/tcpip/transport/tcp"
+ 	"github.com/sagernet/gvisor/pkg/waiter"
++	P "github.com/sagernet/sing-box/common/loomprotocol"
+ 	"github.com/sagernet/sing-tun"
+ 	M "github.com/sagernet/sing/common/metadata"
+ )
+@@ -68,12 +69,38 @@
+ 		}
+ 	}
+ 
++	if err := configureWGKeepalive(ctx, ep); err != nil {
++		ep.Close()
++		return nil, err
++	}
++	return gonet.NewTCPConn(&wq, ep), nil
++}
++
++func configureWGKeepalive(ctx context.Context, ep tcpip.Endpoint) error {
+ 	// sing-box added: set keepalive
+ 	ep.SocketOptions().SetKeepAlive(true)
+ 	keepAliveIdle := tcpip.KeepaliveIdleOption(15 * time.Second)
+-	ep.SetSockOpt(&keepAliveIdle)
++	if P.IsNodeAttach(ctx) {
++		// Leave room for one measured round trip before the WG no-reply
++		// timer. Application sockets keep their original idle settings.
++		var info tcpip.TCPInfoOption
++		if err := ep.GetSockOpt(&info); err == nil && info.RTT > 0 {
++			keepAliveIdle -= tcpip.KeepaliveIdleOption(min(info.RTT, time.Second))
++		}
++		// Silence is bounded separately at the receiver. A broken reverse
++		// path must also release unacknowledged heartbeat responses.
++		bound := tcpip.TCPUserTimeoutOption(8 * time.Second)
++		if err := ep.SetSockOpt(&bound); err != nil {
++			return errors.New(err.String())
++		}
++	}
++	if err := ep.SetSockOpt(&keepAliveIdle); err != nil {
++		return errors.New(err.String())
++	}
+ 	keepAliveInterval := tcpip.KeepaliveIntervalOption(15 * time.Second)
+-	ep.SetSockOpt(&keepAliveInterval)
++	if err := ep.SetSockOpt(&keepAliveInterval); err != nil {
++		return errors.New(err.String())
++	}
+ 
+-	return gonet.NewTCPConn(&wq, ep), nil
++	return nil
+ }
+diff --git a/transport/wireguard/device_stack_gonet_test.go b/transport/wireguard/device_stack_gonet_test.go
+new file mode 100644
+--- /dev/null
++++ b/transport/wireguard/device_stack_gonet_test.go
+@@ -0,0 +1,45 @@
++//go:build with_gvisor
++
++package wireguard
++
++import (
++	"context"
++	"testing"
++	"time"
++
++	"github.com/sagernet/gvisor/pkg/tcpip"
++	"github.com/sagernet/gvisor/pkg/tcpip/network/ipv4"
++	"github.com/sagernet/gvisor/pkg/tcpip/stack"
++	"github.com/sagernet/gvisor/pkg/tcpip/transport/tcp"
++	"github.com/sagernet/gvisor/pkg/waiter"
++	P "github.com/sagernet/sing-box/common/loomprotocol"
++)
++
++func TestOnlyWGNodeAttachmentBoundsUnacknowledgedReplies(t *testing.T) {
++	s := stack.New(stack.Options{NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol}, TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol}})
++	defer s.Destroy()
++	for _, attach := range []bool{false, true} {
++		var q waiter.Queue
++		ep, failure := s.NewEndpoint(tcp.ProtocolNumber, ipv4.ProtocolNumber, &q)
++		if failure != nil {
++			t.Fatal(failure)
++		}
++		defer ep.Close()
++		ctx := context.Background()
++		var want tcpip.TCPUserTimeoutOption
++		if err := ep.GetSockOpt(&want); err != nil {
++			t.Fatal(err)
++		}
++		if attach {
++			ctx = P.WithNodeAttach(ctx)
++			want = tcpip.TCPUserTimeoutOption(8 * time.Second)
++		}
++		if err := configureWGKeepalive(ctx, ep); err != nil {
++			t.Fatal(err)
++		}
++		var got tcpip.TCPUserTimeoutOption
++		if err := ep.GetSockOpt(&got); err != nil || got != want {
++			t.Fatalf("attach %t got %v want %v error %v", attach, got, want, err)
++		}
++	}
++}
