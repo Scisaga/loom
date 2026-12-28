@@ -110,7 +110,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
-import java.time.Duration
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.io.ByteArrayOutputStream
@@ -442,17 +441,6 @@ private fun LoomHomeRoute(
             }
         }
     }
-    var evidenceTime by remember { mutableStateOf(Instant.now()) }
-    LaunchedEffect(activeRoute.businessEvidence, route.businessEvidence, selectedTab) {
-        val rows = activeRoute.businessEvidence + route.businessEvidence
-        while (true) {
-            val now = Instant.now()
-            evidenceTime = now
-            val next = rows.filter { it.current }.mapNotNull { runCatching { Instant.parse(it.validUntil) }.getOrNull() }
-                .filter { it.isAfter(now) }.minOrNull() ?: break
-            delay(Duration.between(now, next).toMillis().coerceAtLeast(1))
-        }
-    }
     LaunchedEffect(viewedProfileId) {
         if (viewedProfileId.isNotEmpty()) enrollment.initialize(viewedProfileId) else profileSheet = false
     }
@@ -489,7 +477,6 @@ private fun LoomHomeRoute(
                 diagnostics = diagnostics,
                 pathTraffic = { pathTraffic },
                 selectedTab = selectedTab,
-                evidenceTime = evidenceTime,
                 scanning = scanProfileId != null,
                 wideWindow = wideWindow,
                 connectableProfiles = connectableProfiles,
@@ -951,7 +938,7 @@ internal fun CurrentPathCard(
     running: Boolean,
     profileId: String,
     profileName: String,
-    evidenceTime: Instant = Instant.EPOCH,
+    evidenceTime: Instant? = null,
     pathTraffic: () -> PathTrafficSnapshot? = { null },
     onOpenTraffic: (String) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -1107,11 +1094,12 @@ private fun RouteDetail(path: RoutePathStatus, wide: Boolean) {
 internal fun BusinessEvidenceRows(
     values: List<RouteBusinessStatus>,
     running: Boolean,
-    now: Instant,
+    evidenceTime: Instant?,
     wide: Boolean = false,
     diagnostics: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val now = evidenceTime ?: rememberEvidenceTime(values, running)
     val grouped = wide || diagnostics
     Column(modifier.fillMaxWidth().testTag("business-evidence"), verticalArrangement = Arrangement.spacedBy(if (grouped) 8.dp else 10.dp)) {
         Text("业务观测", color = MaterialTheme.colorScheme.onSurface, fontSize = if (grouped) 16.sp else 14.sp,

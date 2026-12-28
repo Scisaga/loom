@@ -115,7 +115,7 @@ internal fun NetworkEvidenceCard(
     profileName: String,
     deviceName: String,
     diagnostics: DiagnosticsUiState,
-    evidenceTime: Instant,
+    evidenceTime: Instant?,
 ) {
     val running = route.running && status.phase == ConnectionPhase.CONNECTED
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -213,7 +213,7 @@ internal fun DiagnosticDetail(label: String, value: String, modifier: Modifier =
 }
 
 @Composable
-private fun DiagnosticObservations(route: RouteStatus, running: Boolean, evidenceTime: Instant, wide: Boolean, modifier: Modifier) {
+private fun DiagnosticObservations(route: RouteStatus, running: Boolean, evidenceTime: Instant?, wide: Boolean, modifier: Modifier) {
     Column(modifier.testTag("diagnostics-observations"), verticalArrangement = Arrangement.spacedBy(if (wide) 16.dp else 10.dp)) {
         BusinessEvidenceRows(route.businessEvidence, running, evidenceTime, wide = wide, diagnostics = true)
         if (wide) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

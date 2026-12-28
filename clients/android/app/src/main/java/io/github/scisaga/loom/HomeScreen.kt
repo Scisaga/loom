@@ -47,7 +47,7 @@ internal data class HomeUiState(
     val activeRoute: RouteStatus,
     val notificationsAllowed: Boolean,
     val selectedTab: HomeTab,
-    val evidenceTime: Instant,
+    val evidenceTime: Instant? = null,
     val diagnostics: DiagnosticsUiState = DiagnosticsUiState(),
     // Only the visible path rows need to recompose on each local readback.
     val pathTraffic: () -> PathTrafficSnapshot? = { null },
