@@ -1,5 +1,7 @@
 package io.github.scisaga.loom.route
 
+import io.github.scisaga.loom.vpn.TunRoute
+import io.github.scisaga.loom.vpn.mappedTunRoutes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -45,9 +47,12 @@ internal class SelectorCallScopes {
 /** The immutable parameters of this exact prepared runtime configuration. */
 internal class SelectorConfig(val source: String, val nativeConfig: AndroidRuntimeConfig? = null) {
     val secret: String
+    val mappedRoutes: List<TunRoute>
 
     init {
-        val api = JSONObject(source).getJSONObject("experimental").getJSONObject("clash_api")
+        val host = JSONObject(source)
+        mappedRoutes = mappedTunRoutes(host)
+        val api = host.getJSONObject("experimental").getJSONObject("clash_api")
         check(api.getString("external_controller") == "127.0.0.1:61800") { "移动 selector 控制端点不是固定回环地址" }
         secret = api.getString("secret")
         check(secret.isNotBlank() && secret.length <= 4096 && secret.all { it.code in 0x21..0x7e }) {

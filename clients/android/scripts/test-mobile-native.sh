@@ -14,5 +14,5 @@ test = "loom_start_test.go"
 print(json.dumps({"Replace": {str(source / "experimental/libbox" / test): str(android / "testdata" / test)}}))
 PY
 GOWORK=off go -C "$source_dir" test -count=1 -json -tags with_gvisor,with_clash_api,http2legacy -overlay "$overlay" \
-    -run '^Test(ScreenOffDrainsOnlyAdmittedStreams|GatewayHeartbeatCarriesReceiverAndBoundsSilentRead|GatewayNeedsIndependentTimeoutBeforeSuppressingPing|GatewayDetectsOneWayLossAfterAttach|OnlyWGNodeAttachmentBoundsUnacknowledgedReplies|FilteredReaderStopsBeforeDescriptorRelease|LoomDNSUsesCapturedLinkAndPrioritizesOnlyMappedRoutes|LoomCaptureRequiresExplicitActivation|LoomCaptureRangesPreserveExclusionsAndOrder|LoomNativeServiceInstallsOnlyTheBoundTable)$' \
+    -run '^Test(QueuedDNSDeliveredOnReaderAttach|ScreenOffDrainsOnlyAdmittedStreams|GatewayHeartbeatCarriesReceiverAndBoundsSilentRead|GatewayNeedsIndependentTimeoutBeforeSuppressingPing|GatewayDetectsOneWayLossAfterAttach|OnlyWGNodeAttachmentBoundsUnacknowledgedReplies|FilteredReaderStopsBeforeDescriptorRelease|LoomDNSUsesCapturedLinkAndPrioritizesOnlyMappedRoutes|LoomCaptureRequiresExplicitActivation|LoomCaptureRangesPreserveExclusionsAndOrder|LoomNativeServiceInstallsOnlyTheBoundTable)$' \
     ./common/nodeservice ./transport/wireguard github.com/sagernet/sing-tun ./experimental/libbox

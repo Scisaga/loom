@@ -709,10 +709,9 @@ new file mode 100644
 +	})
 +}
 diff --git a/experimental/libbox/service.go b/experimental/libbox/service.go
-index 8d42d26..0f8135e 100644
 --- a/experimental/libbox/service.go
 +++ b/experimental/libbox/service.go
-@@ -10,8 +10,13 @@ import (
+@@ -10,8 +10,13 @@
  	"syscall"
  	"time"
  
@@ -726,7 +725,7 @@ index 8d42d26..0f8135e 100644
  	"github.com/sagernet/sing-box/common/process"
  	"github.com/sagernet/sing-box/common/urltest"
  	C "github.com/sagernet/sing-box/constant"
-@@ -43,7 +48,21 @@ type BoxService struct {
+@@ -43,13 +48,46 @@
  	servicePauseFields
  }
  
@@ -748,10 +747,10 @@ index 8d42d26..0f8135e 100644
  	ctx := box.Context(context.Background(), include.InboundRegistry(), include.OutboundRegistry(), include.EndpointRegistry())
  	ctx = filemanager.WithDefault(ctx, sWorkingPath, sTempPath, sUserID, sGroupID)
  	service.MustRegister[deprecated.Manager](ctx, new(deprecatedManager))
-@@ -51,6 +70,25 @@ func NewService(configContent string, platformInterface PlatformInterface) (*Box
+ 	options, err := parseConfig(ctx, configContent)
  	if err != nil {
  		return nil, err
- 	}
++	}
 +	if ranges != nil {
 +		if options.LoomInternetRanges != nil {
 +			return nil, E.New("unexpected duplicate Internet range input")
@@ -770,24 +769,25 @@ index 8d42d26..0f8135e 100644
 +			table[id] = P.InternetRangeManifest{Schema: m.Schema, Rules: rules}
 +		}
 +		options.LoomInternetRanges = &table
-+	}
+ 	}
  	runtimeDebug.FreeOSMemory()
  	ctx, cancel := context.WithCancel(ctx)
- 	urlTestHistoryStorage := urltest.NewHistoryStorage()
-@@ -59,6 +97,9 @@ func NewService(configContent string, platformInterface PlatformInterface) (*Box
+@@ -58,6 +96,9 @@
+ 	platformWrapper := &platformInterfaceWrapper{
  		iif:       platformInterface,
  		useProcFS: platformInterface.UseProcFS(),
- 	}
++	}
 +	if options.DNS != nil {
 +		platformWrapper.fakeIP = options.DNS.FakeIP
-+	}
+ 	}
  	service.MustRegister[platform.Interface](ctx, platformWrapper)
  	instance, err := box.New(box.Options{
- 		Context:           ctx,
-@@ -80,6 +121,48 @@ func NewService(configContent string, platformInterface PlatformInterface) (*Box
+@@ -78,6 +119,63 @@
+ 		pauseManager:          service.FromContext[pause.Manager](ctx),
+ 		clashServer:           service.FromContext[adapter.ClashServer](ctx),
  	}, nil
- }
- 
++}
++
 +func (s *BoxService) SetLoomReceiving(enabled bool) {
 +	if hub := service.FromContext[*nodeservice.Hub](s.ctx); hub != nil {
 +		hub.SetReceiving(enabled)
@@ -818,6 +818,21 @@ index 8d42d26..0f8135e 100644
 +	return s.Start()
 +}
 +
++// OpenLoomTun establishes the selected interface. Leave packets in the
++// kernel until Android has confirmed the routes and the caller rechecks
++// current authorization and selection under the normal lifecycle locks.
++func (s *BoxService) OpenLoomTun() error {
++	if err := s.ctx.Err(); err != nil {
++		return err
++	}
++	for _, inbound := range s.instance.Inbound().Inbounds() {
++		if tun, ok := inbound.(interface{ OpenPlatformTun() error }); ok {
++			return tun.OpenPlatformTun()
++		}
++	}
++	return E.New("missing Android platform TUN")
++}
++
 +func (s *BoxService) StartLoomTun() error {
 +	if err := s.ctx.Err(); err != nil {
 +		return err
@@ -828,12 +843,10 @@ index 8d42d26..0f8135e 100644
 +		}
 +	}
 +	return E.New("missing Android platform TUN")
-+}
-+
+ }
+ 
  func (s *BoxService) Start() error {
- 	if sFixAndroidStack {
- 		var err error
-@@ -123,6 +206,7 @@ var (
+@@ -123,6 +221,7 @@
  )
  
  type platformInterfaceWrapper struct {
@@ -841,7 +854,7 @@ index 8d42d26..0f8135e 100644
  	iif                    PlatformInterface
  	useProcFS              bool
  	networkManager         adapter.NetworkManager
-@@ -157,6 +241,7 @@ func (w *platformInterfaceWrapper) OpenTun(options *tun.Options, platformOptions
+@@ -157,6 +256,7 @@
  	if err != nil {
  		return nil, err
  	}
@@ -935,10 +948,9 @@ index 18b7910..aa10d97 100644
  
  func (o *tunOptions) GetIncludePackage() StringIterator {
 diff --git a/protocol/tun/inbound.go b/protocol/tun/inbound.go
-index 00cc056..0174767 100644
 --- a/protocol/tun/inbound.go
 +++ b/protocol/tun/inbound.go
-@@ -36,11 +36,12 @@ func RegisterInbound(registry *inbound.Registry) {
+@@ -36,11 +36,13 @@
  }
  
  type Inbound struct {
@@ -948,6 +960,7 @@ index 00cc056..0174767 100644
 -	networkManager adapter.NetworkManager
 -	logger         log.ContextLogger
 +	deferredPlatformTun bool
++	platformTunOpened   bool
 +	tag                 string
 +	ctx                 context.Context
 +	router              adapter.Router
@@ -956,7 +969,7 @@ index 00cc056..0174767 100644
  	//nolint:staticcheck
  	inboundOptions              option.InboundOptions
  	tunOptions                  tun.Options
-@@ -296,7 +297,29 @@ func (t *Inbound) Tag() string {
+@@ -296,7 +298,38 @@
  	return t.tag
  }
  
@@ -968,7 +981,7 @@ index 00cc056..0174767 100644
 +	return nil
 +}
 +
-+func (t *Inbound) StartPlatformTun() error {
++func (t *Inbound) OpenPlatformTun() error {
 +	if !t.deferredPlatformTun {
 +		return E.New("platform TUN was not prepared")
 +	}
@@ -976,6 +989,15 @@ index 00cc056..0174767 100644
 +	if err := t.Start(adapter.StartStateStart); err != nil {
 +		return err
 +	}
++	t.platformTunOpened = true
++	return nil
++}
++
++func (t *Inbound) StartPlatformTun() error {
++	if !t.platformTunOpened {
++		return E.New("platform TUN was not opened")
++	}
++	t.platformTunOpened = false
 +	return t.Start(adapter.StartStatePostStart)
 +}
 +
@@ -1293,5 +1315,130 @@ new file mode 100644
 +		if err := ep.GetSockOpt(&got); err != nil || got != want {
 +			t.Fatalf("attach %t got %v want %v error %v", attach, got, want, err)
 +		}
++	}
++}
+diff --git a/.loom-sing-tun/stack_gvisor.go b/.loom-sing-tun/stack_gvisor.go
+--- a/.loom-sing-tun/stack_gvisor.go
++++ b/.loom-sing-tun/stack_gvisor.go
+@@ -60,13 +60,30 @@
+ 	return gStack, nil
+ }
+ 
++// CreateNIC calls Attach before enabling the NIC. The platform descriptor
++// can already have packets queued. Start its reader only after the stack,
++// routes and both transport handlers are ready to consume the first packet.
++type pendingReader struct {
++	stack.LinkEndpoint
++	dispatcher stack.NetworkDispatcher
++}
++
++func (link *pendingReader) Attach(dispatcher stack.NetworkDispatcher) {
++	if dispatcher == nil {
++		link.LinkEndpoint.Attach(nil)
++		return
++	}
++	link.dispatcher = dispatcher
++}
++
+ func (t *GVisor) Start() error {
+ 	linkEndpoint, err := t.tun.NewEndpoint()
+ 	if err != nil {
+ 		return err
+ 	}
+ 	linkEndpoint = &LinkEndpointFilter{linkEndpoint, t.broadcastAddr, t.tun}
+-	ipStack, err := NewGVisorStack(linkEndpoint)
++	pending := &pendingReader{LinkEndpoint: linkEndpoint}
++	ipStack, err := NewGVisorStack(pending)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -74,6 +91,8 @@
+ 	ipStack.SetTransportProtocolHandler(udp.ProtocolNumber, NewUDPForwarder(t.ctx, ipStack, t.handler, t.udpTimeout).HandlePacket)
+ 	t.stack = ipStack
+ 	t.endpoint = linkEndpoint
++	linkEndpoint.Attach(pending.dispatcher)
++	pending.dispatcher = nil
+ 	return nil
+ }
+ 
+diff --git a/.loom-sing-tun/stack_gvisor_initial_test.go b/.loom-sing-tun/stack_gvisor_initial_test.go
+new file mode 100644
+--- /dev/null
++++ b/.loom-sing-tun/stack_gvisor_initial_test.go
+@@ -0,0 +1,76 @@
++//go:build with_gvisor
++
++package tun
++
++import (
++	"testing"
++	"time"
++
++	"github.com/sagernet/gvisor/pkg/buffer"
++	"github.com/sagernet/gvisor/pkg/tcpip"
++	"github.com/sagernet/gvisor/pkg/tcpip/header"
++	"github.com/sagernet/gvisor/pkg/tcpip/link/channel"
++	"github.com/sagernet/gvisor/pkg/tcpip/network/ipv4"
++	"github.com/sagernet/gvisor/pkg/tcpip/stack"
++	M "github.com/sagernet/sing/common/metadata"
++)
++
++type queuedTun struct {
++	GVisorTun
++	link *queuedEndpoint
++}
++
++func (q *queuedTun) NewEndpoint() (stack.LinkEndpoint, error) { return q.link, nil }
++
++type queuedEndpoint struct {
++	*channel.Endpoint
++	deliveries int
++}
++
++func (q *queuedEndpoint) Attach(d stack.NetworkDispatcher) {
++	q.Endpoint.Attach(d)
++	if d == nil {
++		return
++	}
++	// A datagram can be waiting on the platform FD before Attach returns.
++	q.deliveries++
++	raw := make([]byte, header.IPv4MinimumSize+header.UDPMinimumSize+12)
++	ip := header.IPv4(raw)
++	ip.Encode(&header.IPv4Fields{TotalLength: uint16(len(raw)), TTL: 64, Protocol: uint8(header.UDPProtocolNumber),
++		SrcAddr: tcpip.AddrFrom4([4]byte{192, 0, 2, 1}), DstAddr: tcpip.AddrFrom4([4]byte{192, 0, 2, 2})})
++	ip.SetChecksum(^ip.CalculateChecksum())
++	header.UDP(raw[header.IPv4MinimumSize:]).Encode(&header.UDPFields{SrcPort: 4242, DstPort: 53, Length: header.UDPMinimumSize + 12})
++	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(raw)})
++	pkt.RXChecksumValidated = true
++	q.InjectInbound(ipv4.ProtocolNumber, pkt)
++	pkt.DecRef()
++}
++
++type firstPacketHandler struct {
++	Handler
++	packets chan uint16
++}
++
++func (h *firstPacketHandler) PrepareConnection(network string, source, destination M.Socksaddr) error {
++	h.packets <- destination.Port
++	return ErrDrop
++}
++
++func TestQueuedDNSDeliveredOnReaderAttach(t *testing.T) {
++	link := &queuedEndpoint{Endpoint: channel.New(2, 1500, "")}
++	defer link.Close()
++	handler := &firstPacketHandler{packets: make(chan uint16, 2)}
++	g := &GVisor{ctx: t.Context(), tun: &queuedTun{link: link}, handler: handler, udpTimeout: time.Minute}
++	if err := g.Start(); err != nil {
++		t.Fatal(err)
++	}
++	defer g.Close()
++	select {
++	case port := <-handler.packets:
++		if port != 53 || len(handler.packets) != 0 || link.deliveries != 1 {
++			t.Fatal("unexpected initial delivery")
++		}
++	case <-time.After(time.Second):
++		t.Fatal("reader started before the UDP forwarder was installed")
 +	}
 +}

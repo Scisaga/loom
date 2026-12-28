@@ -142,6 +142,7 @@ class LoomVpnService : VpnService(), PlatformInterface {
     private val connectivity by lazy { getSystemService<ConnectivityManager>()!! }
     @Volatile private var boxService: BoxService? = null
     @Volatile private var tunnel: ParcelFileDescriptor? = null
+    @Volatile private var tunRoutesJob: Job? = null
     private var reportJob: Job? = null
     @Volatile private var runtimeReportWakeups: Channel<Unit>? = null
     @Volatile private var nativeObservationWakeups: Channel<Unit>? = null
@@ -294,25 +295,32 @@ class LoomVpnService : VpnService(), PlatformInterface {
     }
 
     private suspend fun confirmFirstSelection(owner: RuntimeOwner, isCurrent: () -> Boolean = { true }) {
+        // The existing waiter will recheck the current owner and preference.
+        if (tunRoutesJob != null) return
         try {
             confirmInitialSelection(
                 lifecycle,
-                ready = { RouteManager.get(this).hasInitialSelection(owner.profileID, owner.profile) },
+                ready = { RouteManager.get(this).canConfirmInitialSelection(owner.profileID, owner.profile) },
                 isCurrent = {
-                    isCurrent() && ownsRuntime(owner) && activeManagedProfile === owner.profile && runtimePermissionCurrent &&
+                    tunRoutesJob == null && isCurrent() && ownsRuntime(owner) && activeManagedProfile === owner.profile && runtimePermissionCurrent &&
                         VpnRuntime.status.value.let { it.phase == ConnectionPhase.STARTING && it.requestedProfileId == owner.profileID }
                 },
                 connected = {
                     RouteManager.get(this).confirmInitialSelection(owner.profileID, owner.profile) capture@{
                         if (!ownsRuntime(owner) || !runtimePermissionCurrent) return@capture
                         try {
+                            if (tunnel == null) {
+                                val routes = owner.profile.selectorConfig.mappedRoutes
+                                owner.box.openLoomTun()
+                                val descriptor = checkNotNull(tunnel) { "未建立 VPN 接口" }
+                                if (routes.isNotEmpty()) {
+                                    tunRoutesJob = scope.launch { confirmTunRoutes(owner, descriptor, routes) }
+                                    return@capture
+                                }
+                            }
                             owner.box.startLoomTun()
-                            check(tunnel != null) { "未建立 VPN 接口" }
                         } catch (error: Throwable) {
-                            Log.e(TAG, "start platform TUN", error)
-                            runtimePermissionCurrent = false
-                            VpnRuntime.transform { it.copy(phase = ConnectionPhase.ERROR, detail = "VPN 接口建立失败；正在停止") }
-                            scope.launch { stopTunnel(preserveFailure = true, expectedRuntime = owner) }
+                            failTunStart(owner, error)
                             return@capture
                         }
                         connected(owner.profileID, owner.profile,
@@ -325,6 +333,30 @@ class LoomVpnService : VpnService(), PlatformInterface {
         } catch (error: Throwable) {
             Log.w(TAG, "首条选择尚未确认；等待实际回读")
         }
+    }
+
+    private fun failTunStart(owner: RuntimeOwner, error: Throwable) {
+        Log.e(TAG, "start platform TUN", error)
+        runtimePermissionCurrent = false
+        VpnRuntime.transform { it.copy(phase = ConnectionPhase.ERROR, detail = "VPN 接口建立失败；正在停止") }
+        scope.launch { stopTunnel(preserveFailure = true, expectedRuntime = owner) }
+    }
+
+    private suspend fun confirmTunRoutes(owner: RuntimeOwner, descriptor: ParcelFileDescriptor, routes: List<TunRoute>) {
+        // Android can expose the VPN before netd installs its mapping routes.
+        // Hold no lifecycle or selection lock while the kernel queues packets.
+        val result = runCatching { check(awaitTunRoutes(routes, TunRoute::installed)) { "VPN 映射路由未就绪" } }
+        currentCoroutineContext().ensureActive()
+        val current = lifecycle.withLock {
+            if (sessionID != owner.session || boxService !== owner.box || tunnel !== descriptor) return
+            tunRoutesJob = null
+            val active = runtimeOwner(owner.profileID) ?: return
+            result.exceptionOrNull()?.let { failTunStart(active, it); return }
+            active
+        }
+        // A concurrent update may have replaced the profile or withdrawn
+        // permission. Re-enter the normal checks against the current readback.
+        confirmFirstSelection(current)
     }
 
     override fun onCreate() {
@@ -810,6 +842,8 @@ class LoomVpnService : VpnService(), PlatformInterface {
     private suspend fun closeResources() {
         val stoppedProfileId = runtimeProfileId
         sessionID++
+        tunRoutesJob?.cancel()
+        tunRoutesJob = null
         runtimeResourcesReady = false
         runtimePermissionCurrent = false
         permissionRequest?.cancel()

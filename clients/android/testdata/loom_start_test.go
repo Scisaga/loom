@@ -109,11 +109,17 @@ func TestLoomCaptureRequiresExplicitActivation(t *testing.T) {
 		if platform.opens != 0 {
 			t.Fatal("captured before readback")
 		}
+		if err := s.StartLoomTun(); err == nil || platform.opens != 0 {
+			t.Fatal("reader started before platform ownership")
+		}
 		if activate {
-			if err := s.StartLoomTun(); err == nil || platform.opens != 1 {
+			if err := s.OpenLoomTun(); err == nil || platform.opens != 1 {
 				t.Fatal("missing platform refusal", err)
 			}
-			if err := s.StartLoomTun(); err == nil || platform.opens != 1 {
+			if err := s.StartLoomTun(); err == nil {
+				t.Fatal("reader started after platform refusal")
+			}
+			if err := s.OpenLoomTun(); err == nil || platform.opens != 1 {
 				t.Fatal("activation replayed")
 			}
 		}

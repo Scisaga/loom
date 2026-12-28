@@ -752,14 +752,18 @@ class RouteManager private constructor(context: Context) {
             accessScopeExpected = "access" in profile.selectorScopes) == true
     }
 
-    internal suspend fun hasInitialSelection(profileId: String, profile: ManagedProfile): Boolean = operation.withLock {
-        hasInitialSelectionLocked(profileId, profile)
+    // Wait behind an in-flight selector change without holding the VPN lock.
+    // This is only a scheduling hint. Reading and decrypting the preference
+    // here would have to be repeated after acquiring the lifecycle lock.
+    internal suspend fun canConfirmInitialSelection(profileId: String, profile: ManagedProfile): Boolean = operation.withLock {
+        val current = runtime(profileId)
+        current.runningProfile === profile && current.application != null
     }
 
     // Called under the VPN lifecycle lock. Recheck and publish under operation
     // too, so a concurrent Policy change cannot consume an older ready result.
-    // This consumes cached readback and local preference, without selector or
-    // measurement network I/O.
+    // Read the current protected preference and match the actual selector
+    // readback on every activation. No selector or measurement network I/O.
     internal suspend fun confirmInitialSelection(profileId: String, profile: ManagedProfile, connected: () -> Unit) = operation.withLock {
         if (hasInitialSelectionLocked(profileId, profile)) connected()
     }

@@ -135,6 +135,7 @@ GO = {
         ),
         "github.com/sagernet/sing-tun": (
             "TestFilteredReaderStopsBeforeDescriptorRelease",
+            "TestQueuedDNSDeliveredOnReaderAttach",
         ),
     },
     "native": {
@@ -186,8 +187,17 @@ GO = {
     },
 }
 ANDROID = {
+    "io.github.scisaga.loom.vpn.TunRoutesTest": (
+        "bothFamiliesMustBeReadyInTheSameCheck",
+        "aStoppedOrTimedOutTunnelCannotResumeReading",
+    ),
     "io.github.scisaga.loom.vpn.LoomVpnServicePolicyTest": (
         "captureUsesOnlyTheOrderedNativePrefixes",
+    ),
+    "io.github.scisaga.loom.route.SelectorReadbackTest": (
+        "appliedRejectCannotCompleteStartupForSelectedInternetPolicy",
+        "firstDefaultPathNeedsItsFullPolicyReadbackButNoBusinessSamplesOrOtherCandidates",
+        "waitingInternetPreferenceAndIndependentLanDoNotRequireAnInternetPath",
     ),
     "io.github.scisaga.loom.BusinessEvidenceTimeTest": (
         "stoppedRowsSkipDeadlinesAndResumeWithTheCurrentTime",
