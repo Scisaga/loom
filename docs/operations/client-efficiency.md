@@ -168,6 +168,20 @@ Git 忽略的部署材料、测量、签名包和构建输入须另行原位保�
 `python3 scripts/client-cost/verify.py instrumented "$log"` 核对。写入后只丢失一个范围的回读时，
 该范围暂不签报，其他范围保持确认，成功重读后恢复完整报告。
 
+### Android 刚接管时的首个请求
+
+在双栈隔离模拟器中，以系统首次报告 VPN 为请求起点。独立应用立即解析测试域名并请求正文。
+采集器只记录该域名的 A 和 AAAA 事件及专用业务端口的 TCP 建连。计时应用和抓包使用相同的开机时钟，
+前者记录毫秒，后者记录微秒。系统重试 DNS 时，应用层仍可能只有一次请求。
+
+每种规则规模分别在原始实验目录运行
+`python3 scripts/client-cost/verify.py android-early "$run" --candidate "$label"`。
+目录中保留 `<label>.apk.sha`、`series/origin-requests.log` 和从一开始连续编号的
+`series/first<序号>-<label>-{ungated.json,accepted.json,timeline}`。先用工作负载核实正文与实际运行的签名报告。
+检查器复核至少四次候选请求、安装包摘要、首发查询和配对回答、首次建连及源站单次交付。
+缺包、重试或经过其他接口时保留失败，不能仅以 HTTP 成功核销 `early-request`。
+另核对基线和候选的正反序、同场条件及全部计时。此检查不判定启动速度。
+
 ### 签发前检查
 
 从仓库根按提交和目标生成审核表，Windows 将示例中的 `android` 换成 `windows`。只在首次建表时运行生成步骤。

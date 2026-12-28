@@ -5,6 +5,7 @@ import argparse
 from collections import defaultdict
 import json
 from pathlib import Path
+import re
 import sys
 from xml.etree import ElementTree
 
@@ -346,12 +347,103 @@ def verify_instrumented(lines):
     return len(required)
 
 
+def verify_early_packets(sample, lines):
+    """Check the isolated dual-stack workload from the first system VPN event.
+
+    The observer filters DNS by the demo name and TCP by the workload's port.
+    Both clocks measure time since boot, in microseconds and milliseconds.
+    """
+    if (sample["mode"] != "early" or sample["verified"] is not True
+            or sample["tries"] != 1 or sample["error"] or sample["bytes"] <= 0
+            or not 0 < sample["vpn"] <= sample["start"] < sample["ui"]
+            or not sample["start"] <= sample["dns"] <= sample["first"] <= sample["done"]):
+        raise ValueError("missing early response or failed application attempt")
+    questions, answers = {}, set()
+    tunnel = None
+    syn = False
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 4 or parts[3] not in ("demo", "fake4", "fake6"):
+            continue
+        stamp, interface, event, target, *fields = parts
+        elapsed = int(stamp) // 1000 - sample["t"]
+        if not sample["start"] <= elapsed <= sample["done"]:
+            raise ValueError("packet outside the recorded request")
+        if not re.fullmatch(r"tun[0-9]+", interface) or (tunnel and tunnel != interface):
+            raise ValueError("first request left the VPN")
+        tunnel = interface
+        if target != "demo":
+            if (event != "syn" or fields or syn or len(answers) != 2
+                    or not sample["dns"] <= elapsed <= sample["first"]):
+                raise ValueError("early or repeated TCP connection")
+            syn = True
+            continue
+        if len(fields) != 3 or not re.fullmatch(r"id=[0-9]+", fields[0]) or fields[2] not in ("v=4", "v=6"):
+            raise ValueError("invalid DNS packet")
+        kind = fields[1]
+        if kind not in ("type=1", "type=28") or elapsed > sample["dns"]:
+            raise ValueError("unexpected DNS question or timing")
+        if event == "query" and kind not in questions:
+            questions[kind] = (fields, elapsed)
+        elif event == "answer" and kind in questions and kind not in answers:
+            request, at = questions[kind]
+            if request != fields or elapsed < at:
+                raise ValueError("unmatched DNS answer")
+            answers.add(kind)
+        else:
+            raise ValueError("unmatched or repeated DNS packet")
+    if not syn:
+        raise ValueError("missing first TCP connection")
+
+
+def verify_early_requests(directory, candidate):
+    """Check the candidate in the isolated first-request series."""
+    if not candidate or not re.fullmatch(r"[a-zA-Z0-9_-]+", candidate):
+        raise ValueError("missing or invalid candidate label")
+    apk = (directory / (candidate + ".apk.sha")).read_text().split()[0]
+    if not re.fullmatch(r"[a-f0-9]{64}", apk):
+        raise ValueError("invalid candidate digest")
+    series = directory / "series"
+    origin = (series / "origin-requests.log").read_text()
+    labels = set()
+    for suffix in ("-ungated.json", "-accepted.json", "-timeline"):
+        labels.update(p.name.removesuffix(suffix) for p in series.glob("first[0-9]*-" + candidate + suffix))
+    if len(labels) < 4 or labels != {f"first{i}-{candidate}" for i in range(1, len(labels) + 1)}:
+        raise ValueError("missing early request samples")
+    previous = -1
+    failures = []
+    for i in range(1, len(labels) + 1):
+        label = f"first{i}-{candidate}"
+        raw = json.loads((series / (label + "-ungated.json")).read_bytes())
+        sample = json.loads((series / (label + "-accepted.json")).read_bytes())
+        if (sample["sample"] != label or sample["flavor"] != candidate or sample["apk"] != apk
+                or raw["sample"] != label or raw["apk"] != apk or raw["t"] <= previous
+                or any(sample.get(k) != v for k, v in raw.items())):
+            raise ValueError(f"{label} inconsistent application evidence")
+        previous = sample["t"]
+        if re.findall(r"GET /first-" + re.escape(label) + r"(\?\S*)? ", origin) != ["?try=1"]:
+            raise ValueError(f"{label} missing or repeated delivery")
+        with (series / (label + "-timeline")).open() as trace:
+            try:
+                verify_early_packets(dict(raw, verified=sample["verified"]), trace)
+            except ValueError as error:
+                failures.append(f"{label} {error}")
+    if failures:
+        raise ValueError(", ".join(failures))
+    return len(labels)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=(*GO, "android", "instrumented"))
+    parser.add_argument("suite", choices=(*GO, "android", "instrumented", "android-early"))
+    parser.add_argument("--candidate", help="tested APK label for android-early")
     parser.add_argument("results", nargs="?", type=Path, help="JUnit XML directory, instrumentation output or go test -json log")
     args = parser.parse_args()
-    if args.suite == "android":
+    if args.suite == "android-early":
+        if not args.results or not args.candidate:
+            parser.error("android-early requires the run directory and --candidate")
+        count = verify_early_requests(args.results, args.candidate)
+    elif args.suite == "android":
         if not args.results:
             parser.error("Android requires the test result directory")
         count = verify_android(args.results)

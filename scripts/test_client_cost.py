@@ -162,6 +162,64 @@ class ClientCostTests(unittest.TestCase):
                 verify.verify_android(root)
 
 
+class EarlyRequestTests(unittest.TestCase):
+    def setUp(self):
+        self.sample = dict(mode="early", verified=True, tries=1, error="", bytes=10,
+                           t=100, vpn=10, start=11, ui=20, dns=16, first=30, done=40)
+        self.trace = [
+            "112000 tun0 query demo id=10 type=28 v=6",
+            "113000 tun0 query demo id=20 type=1 v=6",
+            "114000 tun0 answer demo id=20 type=1 v=6",
+            "115000 tun0 answer demo id=10 type=28 v=6",
+            "117000 tun0 syn fake4",
+        ]
+
+    def test_eventual_body_does_not_hide_first_packet_failures(self):
+        verify.verify_early_packets(self.sample, self.trace)
+        a, b, c, d, syn = self.trace
+        for trace in ([a.replace("tun0", "wlan0"), *self.trace], [a, a, b, c, d, syn],
+                      [a, b, c, syn], [a, b, c, d.replace("10", "19"), syn],
+                      [a, b, c, d, syn.replace("tun0", "wlan0")], [*self.trace, syn],
+                      [a, b, c, d], [a, b, c, d, syn.replace("117000", "107000")]):
+            with self.subTest(trace=trace), self.assertRaises(ValueError):
+                verify.verify_early_packets(self.sample, trace)
+        for change in (dict(tries=2), dict(start=20), dict(mode="on-ui"), dict(verified=False)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                verify.verify_early_packets(dict(self.sample, **change), self.trace)
+
+    def test_requires_original_series_matching_apk_and_one_delivery(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            series = root / "series"
+            series.mkdir()
+            apk = hashlib.sha256(b"demo").hexdigest()
+            (root / "demo.apk.sha").write_text(apk)
+            origin = series / "origin-requests.log"
+            for index in range(1, 5):
+                label = f"first{index}-demo"
+                raw = dict(self.sample, t=index * 100, sample=label, apk=apk, flavor="demo")
+                del raw["verified"]
+                (series / (label + "-ungated.json")).write_text(json.dumps(raw))
+                receipt = series / (label + "-accepted.json")
+                receipt.write_text(json.dumps(dict(raw, verified=True)))
+                packet_log = series / (label + "-timeline")
+                packet_log.write_text("\n".join(str(index) + line[1:] for line in self.trace))
+                with origin.open("a") as stream:
+                    stream.write(f"GET /first-{label}?try=1 HTTP/1.1\n")
+            self.assertEqual(verify.verify_early_requests(root, "demo"), 4)
+            for path, replacement in ((origin, origin.read_text() * 2), (packet_log, ""),
+                                      (receipt, json.dumps(dict(raw, apk="other", verified=True)))):
+                original = path.read_text()
+                path.write_text(replacement)
+                with self.assertRaises(ValueError):
+                    verify.verify_early_requests(root, "demo")
+                path.write_text(original)
+            for suffix in ("-timeline", "-accepted.json", "-ungated.json"):
+                (series / (label + suffix)).unlink()
+            with self.assertRaisesRegex(ValueError, "missing early"):
+                verify.verify_early_requests(root, "demo")
+
+
 class ReleaseTests(unittest.TestCase):
     def test_uncommitted_platform_and_review_inputs_block_signing(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(release, "ROOT", Path(tmp)):
