@@ -9,7 +9,6 @@ import (
 
 	"loom/internal/clientadapter"
 	"loom/internal/control"
-	"loom/protocol"
 )
 
 var (
@@ -40,10 +39,25 @@ const (
 type WindowsRuntimeConfig struct {
 	body    []byte
 	profile WindowsRuntimeProfile
+	source  *clientadapter.RuntimeConfig
+	host    []byte
 }
 
 func (c WindowsRuntimeConfig) Bytes() []byte { return bytes.Clone(c.body) }
-func (c WindowsRuntimeConfig) Clear()        { clear(c.body) }
+func (c *WindowsRuntimeConfig) Clear() {
+	clear(c.body)
+	clear(c.host)
+	c.source = nil
+}
+
+// LocalInput retains the original authorization and the prepared local
+// capture. Never pass either as the supervised process configuration.
+func (c WindowsRuntimeConfig) LocalInput() (*clientadapter.RuntimeConfig, []byte, error) {
+	if c.source == nil || len(c.host) == 0 {
+		return nil, nil, errors.New("missing Windows source or capture")
+	}
+	return c.source, bytes.Clone(c.host), nil
+}
 
 // NativeResourceBase derives the process input from this already certified
 // projection. Its full sender descriptions remain available to the caller for
@@ -73,7 +87,7 @@ func (c WindowsRuntimeConfig) validate() error {
 // not decode a platform-specific copy of Service, Policy or native transport.
 // External execution inputs are supplied by the caller, keeping this pure.
 func DeriveWindowsRuntimeConfig(view control.DeviceView, profile WindowsRuntimeProfile, secret string,
-	website clientadapter.WebsiteAccess, connected *[]string, ranges ...map[string]protocol.InternetRangeManifest) (WindowsRuntimeConfig, error) {
+	website clientadapter.WebsiteAccess, connected *[]string, ranges ...map[string]control.VerifiedInternetRange) (WindowsRuntimeConfig, error) {
 	if view.Platform != "windows" {
 		return WindowsRuntimeConfig{}, errors.New("Windows capture requires a Windows device View")
 	}
@@ -84,19 +98,26 @@ func DeriveWindowsRuntimeConfig(view control.DeviceView, profile WindowsRuntimeP
 	if err != nil || !reflect.DeepEqual(wantWebsite, website) {
 		return WindowsRuntimeConfig{}, errors.New("Windows website input differs from the certified entry")
 	}
-	source, err := clientadapter.AccessRuntimeSource(view, secret, ranges...)
+	var content map[string]control.VerifiedInternetRange
+	if len(ranges) > 1 {
+		return WindowsRuntimeConfig{}, errors.New("multiple Windows range inputs")
+	}
+	if len(ranges) == 1 {
+		content = ranges[0]
+	}
+	source, err := clientadapter.AccessRuntimeForHost(view, secret, content, nil, clientadapter.WithBlockedSelectors)
 	if err != nil {
 		return WindowsRuntimeConfig{}, err
 	}
-	source, err = clientadapter.WithBlockedSelectors(source)
+	host, err := deriveWindowsCapture(source.Host(), profile, view.DNSServers, view.NodeServiceDNS(view.PolicyIDs), website, connected, secret)
 	if err != nil {
 		return WindowsRuntimeConfig{}, err
 	}
-	body, err := deriveWindowsCapture(source, profile, view.DNSServers, view.NodeServiceDNS(view.PolicyIDs), website, connected, secret)
+	body, err := source.WithRangeTable(string(host))
 	if err != nil {
 		return WindowsRuntimeConfig{}, err
 	}
-	return WindowsRuntimeConfig{body: body, profile: profile}, nil
+	return WindowsRuntimeConfig{body: []byte(body), profile: profile, source: source, host: host}, nil
 }
 
 // Only the constructor supplies business input. Capture transformations

@@ -580,7 +580,7 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 	if err != nil {
 		return err
 	}
-	ranges, err := store.InternetRangeFiles().Content(lkg.View)
+	ranges, err := store.InternetRangeFiles().VerifiedContent(lkg.View)
 	if err != nil {
 		return err
 	}
@@ -588,9 +588,14 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 	if err != nil {
 		return err
 	}
-	defer projection.Clear()
-	config := projection.Bytes()
+	source, config, err := projection.LocalInput()
+	if err != nil {
+		projection.Clear()
+		return err
+	}
+	defer func() { clear(config) }()
 	nativeProjection, err := projection.NativeResourceBase()
+	projection.Clear()
 	if err != nil {
 		return err
 	}
@@ -604,7 +609,6 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 			return errWindowsRuntimeInputsChanged
 		}
 	}
-	defer func() { clear(config) }()
 	generationContext, stopGeneration := context.WithCancel(ctx)
 	defer stopGeneration()
 	ctx = generationContext
@@ -637,7 +641,7 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 			}
 		}
 	}()
-	selector, err := clientadapter.NewHTTPSelector(string(config))
+	selector, err := clientadapter.NewHostSelector(string(config))
 	if err != nil {
 		return err
 	}
@@ -652,7 +656,7 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 	if err := clientadapter.WaitSelector(ctx, selector, scopes); err != nil {
 		return err
 	}
-	authorization, err := selector.ApplyRuntimeAuthorization(ctx, string(config), string(config), string(config))
+	authorization, err := source.Apply(ctx, source, string(config))
 	if err != nil || !authorization.Supported || !authorization.PermissionCurrent {
 		return errors.Join(err, errors.New("Windows runtime authorization was not confirmed"))
 	}
@@ -969,27 +973,15 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 			if !reflect.DeepEqual(lkg.View.WebEndpoints, nextLKG.View.WebEndpoints) {
 				return errWindowsRuntimeInputsChanged
 			}
-			source, err := clientadapter.AccessRuntimeSource(lkg.View, selectorSecret, ranges)
+			nextRanges, err := store.InternetRangeFiles().VerifiedContent(nextLKG.View)
 			if err != nil {
 				return err
 			}
-			source, err = clientadapter.WithBlockedSelectors(source)
+			nextSource, err := clientadapter.AccessRuntimeForHost(nextLKG.View, selectorSecret, nextRanges, source, clientadapter.WithBlockedSelectors)
 			if err != nil {
 				return err
 			}
-			nextRanges, err := store.InternetRangeFiles().Content(nextLKG.View)
-			if err != nil {
-				return err
-			}
-			nextSource, err := clientadapter.AccessRuntimeSource(nextLKG.View, selectorSecret, nextRanges)
-			if err != nil {
-				return err
-			}
-			nextSource, err = clientadapter.WithBlockedSelectors(nextSource)
-			if err != nil {
-				return err
-			}
-			application, err := selector.ApplyRuntimeAuthorization(ctx, source, nextSource, string(config))
+			application, err := nextSource.Apply(ctx, source, string(config))
 			if err != nil {
 				return err
 			}
@@ -1000,11 +992,11 @@ func runWindowsGeneration(ctx context.Context, root string, store *deviceclient.
 				return errors.New("Windows accepted authorization was not confirmed")
 			}
 			permissionCurrent = true
-			// Keep the complete current source template in RAM. Only the
-			// constructor input given to the supervised child is stripped.
+			// Advance the bound table and prepared capture together only
+			// after the native permission and range readbacks succeeded.
 			clear(config)
 			config = []byte(application.Config)
-			ranges = nextRanges
+			source = nextSource
 			resourcesReady = false
 		}
 		lkg = nextLKG
@@ -1160,7 +1152,7 @@ func waitWindowsRangeContent(ctx context.Context, store *deviceclient.ProtectedS
 		if _, err := refreshWindowsCertifiedView(ctx, store, deviceclient.Fetch); err != nil {
 			return err
 		}
-		if _, err := store.InternetRangeFiles().Content(store.LKG().View); err == nil {
+		if _, err := store.InternetRangeFiles().VerifiedContent(store.LKG().View); err == nil {
 			return nil
 		}
 		timer := time.NewTimer(5 * time.Second)
