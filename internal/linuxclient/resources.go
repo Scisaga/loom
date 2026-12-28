@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/sagernet/quic-go"
 	"github.com/sagernet/quic-go/http3"
+	"loom/internal/clientadapter"
 	"loom/internal/control"
 	"loom/internal/localconfig"
 )
@@ -264,10 +266,11 @@ func appendHY2Runtime(config string, view control.DeviceView, executions []resou
 	if len(executions) == 0 {
 		return config, nil
 	}
-	var document map[string]any
-	if err := json.Unmarshal([]byte(config), &document); err != nil {
+	document, err := clientadapter.RuntimeDocument(config)
+	if err != nil {
 		return "", err
 	}
+	managed := map[string]bool{}
 	inbounds, _ := document["inbounds"].([]any)
 
 	for _, execution := range executions {
@@ -277,7 +280,8 @@ func appendHY2Runtime(config string, view control.DeviceView, executions []resou
 		resource, input := execution.resource, execution.input
 		host, port, _ := net.SplitHostPort(input.Listen)
 		number, _ := strconv.Atoi(port)
-		tag := "resource:" + resource.ID
+		tag := control.ResourceInboundTag(resource.ID)
+		managed[tag] = true
 		users := []any{}
 		for _, permission := range view.TransportCredentials {
 			if permission.ResourceID != resource.ID {
@@ -298,6 +302,21 @@ func appendHY2Runtime(config string, view control.DeviceView, executions []resou
 			"tls": map[string]any{"enabled": true, "certificate_path": input.CertificateFile, "key_path": input.KeyFile}})
 	}
 	document["inbounds"] = inbounds
+	// Managed Hy2 rejects raw traffic before ordinary routing, including
+	// sockets added later. Remove only its redundant per-socket rejection.
+	if route, ok := document["route"].(map[string]any); ok && len(managed) != 0 {
+		if rules, ok := route["rules"].([]any); ok {
+			route["rules"] = slices.DeleteFunc(rules, func(value any) bool {
+				rule, _ := value.(map[string]any)
+				tags, _ := rule["inbound"].([]any)
+				if len(rule) != 2 || rule["outbound"] != "reject" || len(tags) != 1 {
+					return false
+				}
+				tag, _ := tags[0].(string)
+				return managed[tag]
+			})
+		}
+	}
 	body, err := json.Marshal(document)
 	return string(body), err
 }

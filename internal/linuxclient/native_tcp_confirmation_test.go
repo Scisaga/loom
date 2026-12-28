@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -132,11 +133,16 @@ func testNativeMixedTwoHopConnectWaitsForTarget(t *testing.T, finalTransport str
 	if err := atomicJSON(input, inputs); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 	var source control.DeviceView
-	var sourceConfig string
+	var sourceConfig, exitConfig string
+	exitAPI := "127.0.0.2:61800"
 	for _, id := range []string{"demo-exit", "demo-entry", "demo-access"} {
+		if id == "demo-exit" && finalTransport == "hysteria2" {
+			_, exitConfig = startNativeTCPFixtureNode(t, ctx, p, id, input, executable, keys[id], at, true, exitAPI)
+			continue
+		}
 		view, config := startNativeTCPFixtureNode(t, ctx, p, id, input, executable, keys[id], at, id == "demo-access")
 		if id == "demo-access" {
 			source, sourceConfig = view, config
@@ -212,14 +218,6 @@ func testNativeMixedTwoHopConnectWaitsForTarget(t *testing.T, finalTransport str
 			}()
 		}
 	}()
-	closed, err := net.Listen("tcp", net.JoinHostPort(business.String(), "0"))
-	if err != nil {
-		t.Fatal("could not reserve the unavailable target")
-	}
-	closedTarget := namedTarget(closed.Addr())
-	if err := closed.Close(); err != nil {
-		t.Fatal(err)
-	}
 	dialer, err := proxy.SOCKS5("tcp", "127.0.0.1:1080", nil, &net.Dialer{Timeout: time.Second})
 	if err != nil {
 		t.Fatal("could not construct the ordinary Mixed SOCKS5 caller")
@@ -230,12 +228,17 @@ func testNativeMixedTwoHopConnectWaitsForTarget(t *testing.T, finalTransport str
 	}
 	connect := func(target string) (net.Conn, *bufio.Reader, bool) {
 		t.Helper()
-		dialContext, cancel := context.WithTimeout(ctx, 3*time.Second)
+		// The native path has an eight-second setup budget. A client-side
+		// timeout cannot count as a confirmed refusal at the final target.
+		dialContext, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		conn, err := contextDialer.DialContext(dialContext, "tcp", target)
 		if err != nil {
 			if conn != nil {
 				conn.Close()
+			}
+			if dialContext.Err() != nil {
+				t.Fatal("caller expired before native confirmation")
 			}
 			return nil, nil, false
 		}
@@ -243,6 +246,16 @@ func testNativeMixedTwoHopConnectWaitsForTarget(t *testing.T, finalTransport str
 		return conn, bufio.NewReader(conn), true
 	}
 	for _, candidate := range execution.Routes {
+		// Each selection must observe its own fresh target failure.
+		closed, err := net.Listen("tcp", net.JoinHostPort(business.String(), "0"))
+		if err != nil {
+			t.Fatal("could not reserve the unavailable target")
+		}
+		closedTarget := namedTarget(closed.Addr())
+		if err := closed.Close(); err != nil {
+			t.Fatal(err)
+		}
+
 		choice := protocol.RouteChoice{EntryNodeID: candidate.EntryNodeID, FirstResourceID: candidate.FirstResourceID, FinalExit: candidate.FinalExit}
 		if choice.EntryNodeID != "demo-entry" || choice.FinalExit != "demo-exit" {
 			t.Fatal("fixture escaped its required forward and fixed final exit")
@@ -262,6 +275,28 @@ func testNativeMixedTwoHopConnectWaitsForTarget(t *testing.T, finalTransport str
 		defer stream.Close()
 		if banner, err := reader.ReadString('\n'); err != nil || banner != "demo-ready\n" {
 			t.Fatal("confirmation waited for application input or consumed its first byte")
+		}
+		if exitConfig != "" {
+			packet, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(business, 0)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer packet.Close()
+			exerciseFixedExitDatagrams(t, packet, func(address string) (*net.TCPConn, error) {
+				addr, err := net.ResolveTCPAddr("tcp4", address)
+				if err != nil {
+					return nil, err
+				}
+				return net.DialTCP("tcp4", nil, addr)
+			}, func(address string) (*net.UDPConn, error) {
+				addr, err := net.ResolveUDPAddr("udp4", address)
+				if err != nil {
+					return nil, err
+				}
+				return net.DialUDP("udp4", nil, addr)
+			}, "demo-target.example", func() {
+				changeIndependentExitListener(t, ctx, p, inputs, at, exitAPI, exitConfig)
+			})
 		}
 		failed, _, accepted := connect(closedTarget)
 		if failed != nil {
@@ -304,6 +339,37 @@ func testNativeMixedTwoHopConnectWaitsForTarget(t *testing.T, finalTransport str
 		if err != nil {
 			t.Fatal("actual TCP results could not enter the shared consumer", err)
 		}
+		// A fixed exit can complete an open on another authorized first
+		// hop. The raw event must name that actual path. Only outcomes
+		// belonging to the selection can reach its observation memory.
+		events, err := clientadapter.DecodeNativeObservations(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawSuccess, rawFailure := false, false
+		expectSuccess, expectFailure := false, false
+		for _, event := range events {
+			if event.Revision != applied.Revision {
+				continue
+			}
+			permitted := false
+			for _, route := range execution.Routes {
+				if event.CandidateID == route.ID && event.PolicyID == candidate.PolicyID && route.FinalExit == candidate.FinalExit {
+					permitted = true
+				}
+			}
+			if !permitted {
+				t.Fatal("native TCP event named a path outside the selected exit")
+			}
+			succeeded := event.Target == namedTarget(listener.Addr()) && event.Result == "available"
+			failed := event.Target == closedTarget && event.Result == "unavailable"
+			rawSuccess = rawSuccess || succeeded
+			rawFailure = rawFailure || failed
+			if event.CandidateID == candidate.ID {
+				expectSuccess = expectSuccess || succeeded
+				expectFailure = expectFailure || failed
+			}
+		}
 		foundSuccess, foundFailure := false, false
 		for _, value := range observations {
 			if value.CandidateID != candidate.ID || value.Action != "tcp_connect" {
@@ -312,8 +378,8 @@ func testNativeMixedTwoHopConnectWaitsForTarget(t *testing.T, finalTransport str
 			foundSuccess = foundSuccess || value.Target == namedTarget(listener.Addr()) && value.Result == "available"
 			foundFailure = foundFailure || value.Target == closedTarget && value.Result == "unavailable"
 		}
-		if !foundSuccess || !foundFailure {
-			t.Fatal("ordinary success or actual target failure was missing", candidate.FirstResourceID)
+		if !rawSuccess || !rawFailure || foundSuccess != expectSuccess || foundFailure != expectFailure {
+			t.Fatal("target outcome was missing or attributed to the wrong carrier")
 		}
 	}
 }
@@ -402,4 +468,101 @@ func startNativeTCPFixtureNode(t *testing.T, ctx context.Context, p control.Proj
 		t.Fatalf("%s did not start its actual transport listeners: %v; diagnostics: %s", id, err, body)
 	}
 	return view, config
+}
+
+// This runs after both streams reached their original exit. Only the exit
+// sees the extra listener. Neither the access selector nor the forwarder
+// receives a new path that could hide a broken existing connection.
+func changeIndependentExitListener(t *testing.T, ctx context.Context, p control.Projection, inputs ResourceInputs, at time.Time, api, original string) {
+	t.Helper()
+	s, err := NewHTTPSelector(strings.Replace(original, api, "127.0.0.1:61800", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetDialer(func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, api)
+	})
+	if err := s.ApplyRuntimePermissions(ctx, original); err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := s.ReconcileRuntimeResources(ctx, original); err != nil || !ready {
+		t.Fatal("initial exit resources unavailable", err)
+	}
+	probe, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listen := probe.LocalAddr().String()
+	port := probe.LocalAddr().(*net.UDPAddr).Port
+	if err := probe.Close(); err != nil {
+		t.Fatal(err)
+	}
+	const old = "demo-exit-hy2"
+	const add = "demo-extra-hy2"
+	for _, resource := range p.NetworkIntent.Resources {
+		if resource.ID == old {
+			resource.ID, resource.ListenerID, resource.DialPort = add, add, port
+			p.NetworkIntent.Resources = append(slices.Clone(p.NetworkIntent.Resources), resource)
+			break
+		}
+	}
+	for _, l := range inputs.Listeners {
+		if l.ResourceID == old {
+			l.ResourceID, l.Listen = add, listen
+			inputs.Listeners = append(slices.Clone(inputs.Listeners), l)
+			break
+		}
+	}
+	sort.Slice(p.NetworkIntent.Resources, func(i, j int) bool { return p.NetworkIntent.Resources[i].ID < p.NetworkIntent.Resources[j].ID })
+	sort.Slice(inputs.Listeners, func(i, j int) bool { return inputs.Listeners[i].ResourceID < inputs.Listeners[j].ResourceID })
+	path := filepath.Join(t.TempDir(), "listeners.json")
+	if err := atomicJSON(path, inputs); err != nil {
+		t.Fatal(err)
+	}
+	view, err := control.ProjectDeviceView(p, "demo-exit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex, err := prepareResourceExecutions(view, path, at)
+	if err != nil || len(ex) != 2 {
+		t.Fatal("missing second exit listener", err)
+	}
+	next, err := nodeRuntimeConfig(view, "demo-local-secret", nil, "mixed", ex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next = strings.Replace(next, `"external_controller":"127.0.0.1:61800"`, `"external_controller":"`+api+`"`, 1)
+	apply := func(before, after string) {
+		t.Helper()
+		got, err := s.ApplyReceivingAuthorization(ctx, before, after)
+		if err != nil || !got.Supported || !got.PermissionCurrent {
+			t.Fatal("exit listener change failed", err)
+		}
+		if ready, err := s.ReconcileRuntimeResources(ctx, after); err != nil || !ready {
+			t.Fatal("exit resources not confirmed", err)
+		}
+	}
+	apply(original, next)
+	addr, err := net.ResolveUDPAddr("udp4", listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if duplicate, err := net.ListenUDP("udp4", addr); err == nil {
+		duplicate.Close()
+		t.Fatal("extra Hy2 socket was not acquired")
+	}
+	apply(next, original)
+	reused, err := net.ListenUDP("udp4", addr)
+	if err != nil {
+		t.Fatal("extra Hy2 socket did not close", err)
+	}
+	blocked, err := s.ApplyReceivingAuthorization(ctx, original, next)
+	if closeErr := reused.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err == nil || blocked.PermissionCurrent || blocked.ResourcesReady {
+		t.Fatal("bind failure was reported as current")
+	}
+	apply(original, next)
+	apply(next, original)
 }

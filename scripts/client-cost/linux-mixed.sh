@@ -26,22 +26,23 @@ git rev-parse HEAD > "$report/commit"
 sha256sum "$scratch/linux.test" "$LOOM_MEMBER_CLI" "$LOOM_LINUX_MIXED_EXECUTABLE" > "$report/inputs"
 unset HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy
 cases=(
-    WGListenerFailureKeepsHy2AndTCPThenRecovers
-    EntryScopeExpansionKeepsNativeAndExistingTCP
-    NativeFixedExitPreservesDatagrams
-    NativeFixedExitPreservesHy2Datagrams
-    NativeFixedExitRecoversPrimary
-    NativeFixedExitAddsCarrierToExistingTCP
-    NativeInternetAndLANScopesKeepConcurrentConnections
-    MixedPerServicePolicyChoice
-    NativeBusinessFailureChangesOnlyNewTargetConnections
-    NativeWGFailureChangesOnlyNewTargetConnections
-    NativeBusinessBackgroundRecoveryKeepsExistingTCP
-    NativeWGBackgroundRecoveryKeepsExistingTCP
+    TestOfficialLinuxWGListenerFailureKeepsHy2AndTCPThenRecovers
+    TestOfficialLinuxEntryScopeExpansionKeepsNativeAndExistingTCP
+    TestOfficialLinuxNativeFixedExitPreservesDatagrams
+    TestOfficialLinuxNativeFixedExitPreservesHy2Datagrams
+    TestOfficialLinuxNativeFixedExitRecoversPrimary
+    TestOfficialLinuxNativeFixedExitAddsCarrierToExistingTCP
+    TestOfficialLinuxNativeInternetAndLANScopesKeepConcurrentConnections
+    TestOfficialLinuxMixedPerServicePolicyChoice
+    TestOfficialLinuxNativeBusinessFailureChangesOnlyNewTargetConnections
+    TestOfficialLinuxNativeWGFailureChangesOnlyNewTargetConnections
+    TestOfficialLinuxNativeBusinessBackgroundRecoveryKeepsExistingTCP
+    TestOfficialLinuxNativeWGBackgroundRecoveryKeepsExistingTCP
+    TestOfficialLinuxHy2ListenerAdditionAndRemovalKeepsOtherSockets
+    TestNativeMixedTwoHopConnectWaitsForTarget
 )
-for method in "${cases[@]}"; do
+for name in "${cases[@]}"; do
     check_native "$@"
-    name="TestOfficialLinux$method"
     log="$report/$name.log"
     (
         cd internal/linuxclient
@@ -52,6 +53,11 @@ for method in "${cases[@]}"; do
     grep -qx "=== RUN   $name" "$log"
     grep -q "^--- PASS: $name " "$log"
     if grep -qE -- '--- (SKIP|FAIL):' "$log"; then exit 1; fi
+    if [[ $name == TestNativeMixedTwoHopConnectWaitsForTarget ]]; then
+        for transport in wireguard hysteria2; do
+            grep -qE "^[[:space:]]*--- PASS: $name/$transport " "$log"
+        done
+    fi
     echo "$name" | tee -a "$report/passed"
 done
 check_native "$@"

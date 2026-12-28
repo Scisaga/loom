@@ -69,7 +69,7 @@ func applyReceivingConfigs(ctx context.Context, options Options, before, after, 
 		if isolated && options.captureNamespace != nil {
 			selector.SetDialer(namespaceDialer(options.captureNamespace))
 		}
-		applied, err := selector.ApplyRuntimeAuthorization(ctx, previous, next, previous)
+		applied, err := selector.ApplyReceivingAuthorization(ctx, previous, next)
 		if err != nil || !applied.Supported || !applied.PermissionCurrent {
 			return applied, err
 		}

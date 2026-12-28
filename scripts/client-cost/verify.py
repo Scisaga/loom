@@ -43,6 +43,7 @@ GO = {
             "TestInternetTargetAndServiceGrantsArePermissionOnlyUpdates",
             "TestResourceProjectionsPreserveRangeOwnership",
             "TestRuntimeDocumentRejectsAmbiguousProjections",
+            "TestListenerDeltaPreservesEverySurvivingFacility",
             "TestRangeApplicationConfirmsCurrentContent",
             "TestRangeApplicationRejectsDifferentFacilitiesBeforeIO",
             "TestRuntimeRangeFieldPreservesExactValue",
@@ -91,6 +92,7 @@ GO = {
     "native": {
         "github.com/sagernet/sing-box/experimental/clashapi": (
             "TestRangeUpdateChecksNativeHashAndRevision",
+            "TestManagedListenerDeltaRejectsForeignOrStaleShapes",
             "TestRangeUpdateRejectsAmbiguousInputWithoutPublication",
             "TestRangeUpdateChecksLengthAndAuthentication",
             "TestRangeUpdateConcurrentWriters",

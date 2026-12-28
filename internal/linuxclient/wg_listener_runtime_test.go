@@ -31,14 +31,18 @@ import (
 // input. A failed local bind must not revive removed policies or replace the
 // unchanged native process, Hy2 listener and an already established TCP stream.
 func TestOfficialLinuxWGListenerFailureKeepsHy2AndTCPThenRecovers(t *testing.T) {
-	testOfficialLinuxWGListenerRuntime(t, false)
+	testOfficialLinuxListenerRuntime(t, false, false)
 }
 
 func TestOfficialLinuxEntryScopeExpansionKeepsNativeAndExistingTCP(t *testing.T) {
-	testOfficialLinuxWGListenerRuntime(t, true)
+	testOfficialLinuxListenerRuntime(t, true, false)
 }
 
-func testOfficialLinuxWGListenerRuntime(t *testing.T, entryScopeExpansion bool) {
+func TestOfficialLinuxHy2ListenerAdditionAndRemovalKeepsOtherSockets(t *testing.T) {
+	testOfficialLinuxListenerRuntime(t, true, true)
+}
+
+func testOfficialLinuxListenerRuntime(t *testing.T, entryScopeExpansion, changeHy2 bool) {
 	executable := os.Getenv("LOOM_LINUX_MIXED_EXECUTABLE")
 	if executable == "" {
 		t.Skip("requires the native data plane in a dedicated loopback-only namespace")
@@ -82,6 +86,19 @@ func testOfficialLinuxWGListenerRuntime(t *testing.T, entryScopeExpansion bool) 
 		t.Fatal(err)
 	}
 	inputs.Listeners[0].Listen = net.JoinHostPort("127.0.0.1", strconv.Itoa(hy2Port))
+	var added ResourceListenerInput
+	if changeHy2 {
+		added = inputs.Listeners[0]
+		added.ResourceID = "demo-spare-hy2"
+		for {
+			port := freshPort()
+			if port != wgPort && port != hy2Port {
+				added.Listen = net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+				break
+			}
+		}
+		inputs.Listeners = append(inputs.Listeners, added)
+	}
 	inputs.Listeners = append(inputs.Listeners, ResourceListenerInput{ResourceID: "demo-wg", ListenPort: wgPort})
 	if err := atomicJSON(input, inputs); err != nil {
 		t.Fatal(err)
@@ -108,11 +125,16 @@ func testOfficialLinuxWGListenerRuntime(t *testing.T, entryScopeExpansion bool) 
 			publicPort++
 		}
 		view.Resources = []control.TransportResource{resource, {ID: "demo-wg", Kind: "wireguard", OwnerNodeID: view.DeviceID, ListenerID: "demo-wg-listener", DialHost: "192.0.2.10", DialPort: publicPort, Authentication: control.ResourceAuthentication{PublicKey: &wgPublic, LocalAddresses: &local}}}
+		if changeHy2 && sequence == 8 {
+			second := resource
+			second.ID, second.ListenerID, second.DialPort = added.ResourceID, "demo-spare-hy2-listener", resource.DialPort+1
+			view.Resources = append(view.Resources, second)
+		}
 		spare := view.Services[0]
 		spare.ID, spare.Name = "demo-spare", "Demo spare"
 		policy := view.Policies[0]
 		policy.ID, policy.Name, policy.ServiceID = "demo-spare-policy", "Demo spare policy", spare.ID
-		if entryScopeExpansion && sequence < 8 {
+		if !changeHy2 && entryScopeExpansion && sequence < 8 {
 			policy.EntryScope = control.PolicyScope{Mode: "only", NodeIDs: []string{view.DeviceID}}
 		}
 		view.Services = append(view.Services, spare)
@@ -173,9 +195,9 @@ func testOfficialLinuxWGListenerRuntime(t *testing.T, entryScopeExpansion bool) 
 				return status
 			}
 			select {
-			case <-done:
+			case why := <-done:
 				stopped = true
-				t.Fatal("formal runtime exited before the required local readback")
+				t.Fatal("formal runtime exited before the required local readback", why)
 			case <-deadline.C:
 				t.Fatal("formal runtime did not reach the expected listener confirmation")
 			case <-time.After(10 * time.Millisecond):
@@ -245,6 +267,9 @@ func testOfficialLinuxWGListenerRuntime(t *testing.T, entryScopeExpansion bool) 
 		}
 	}
 	checkStream("demo-before-update")
+	if changeHy2 && processOwnsUDP(pid, added.Listen) {
+		t.Fatal("local input opened an unauthorized listener")
+	}
 	other, err := deviceclient.Load(path)
 	if err != nil {
 		t.Fatal(err)
@@ -259,6 +284,32 @@ func testOfficialLinuxWGListenerRuntime(t *testing.T, entryScopeExpansion bool) 
 	configuration, err = os.ReadFile(options.Config)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if changeHy2 {
+		checkLive := func(expect bool) {
+			t.Helper()
+			if pid != officialNativeChildPID(t, executable) || !processOwnsUDP(pid, inputs.Listeners[0].Listen) || processOwnsUDP(pid, added.Listen) != expect {
+				t.Fatal("listener set differs from the authenticated projection")
+			}
+			checkStream("demo-during-listener-update")
+		}
+		checkLive(true)
+		last := makeView(9, true)
+		if _, err := other.Reload(); err != nil {
+			t.Fatal(err)
+		}
+		if err := other.SaveLKG(last); err != nil {
+			t.Fatal(err)
+		}
+		reload <- syscall.SIGHUP
+		wait(func(status Status) bool {
+			return status.Runtime == "running" && status.ViewDigest == last.ViewDigest && listen(status, wgPort)
+		})
+		checkLive(false)
+		after, err := clientadapter.ObserveWireGuardCounters(diagnostic, last.View, time.Now)
+		if err != nil || after == nil || after.Epoch != before.Epoch {
+			t.Fatal("independent listener edit replaced the WG device")
+		}
 	}
 	if entryScopeExpansion {
 		assertNativeAccessPolicies(t, ctx, options.Config, configuration, []string{"demo-policy", "demo-spare-policy"})

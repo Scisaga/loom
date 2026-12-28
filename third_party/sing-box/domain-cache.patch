@@ -42823,3 +42823,334 @@ diff --git a/common/multipath/stream.go b/common/multipath/stream.go
 +		})
 +	}
 +}
+diff --git a/adapter/inbound/manager.go b/adapter/inbound/manager.go
+index c690b2c..dd7672b 100644
+--- a/adapter/inbound/manager.go
++++ b/adapter/inbound/manager.go
+@@ -76,7 +76,7 @@ func (m *Manager) Close() error {
+ func (m *Manager) Inbounds() []adapter.Inbound {
+ 	m.access.Lock()
+ 	defer m.access.Unlock()
+-	return m.inbounds
++	return append([]adapter.Inbound(nil), m.inbounds...)
+ }
+ 
+ func (m *Manager) Get(tag string) (adapter.Inbound, bool) {
+@@ -123,6 +123,7 @@ func (m *Manager) Create(ctx context.Context, router adapter.Router, logger log.
+ 		for _, stage := range adapter.ListStartStages {
+ 			err = adapter.LegacyStart(inbound, stage)
+ 			if err != nil {
++				_ = inbound.Close()
+ 				return E.Cause(err, stage, " inbound/", inbound.Type(), "[", inbound.Tag(), "]")
+ 			}
+ 		}
+diff --git a/common/multipath/queue_handoff_test.go b/common/multipath/queue_handoff_test.go
+index 7f05d8c..6556f96 100644
+--- a/common/multipath/queue_handoff_test.go
++++ b/common/multipath/queue_handoff_test.go
+@@ -20,18 +20,27 @@ func (p packetPipe) ReadFrom(data []byte) (int, net.Addr, error) {
+ 
+ func queueTest(t *testing.T, test func(*testing.T)) {
+ 	t.Helper()
++	// A real UDP reader can return before the sender goroutine returns
++	// from WriteTo and releases its charge. Drain earlier real-time work
++	// before entering the virtual clock. A leak must still fail the test.
++	used := func() int {
++		sendMemory.mu.Lock()
++		defer sendMemory.mu.Unlock()
++		return sendMemory.used
++	}
++	deadline := time.Now().Add(time.Second)
++	for n := used(); n != 0; n = used() {
++		if n < 0 || !time.Now().Before(deadline) {
++			t.Fatalf("preceding send memory was not released: %d", n)
++		}
++		time.Sleep(time.Millisecond)
++	}
+ 	synctest.Test(t, func(t *testing.T) {
+ 		// Advance only the virtual clock before creating any connections.
+ 		time.Sleep(time.Until(statisticsStart))
+-		used := func() int {
+-			sendMemory.mu.Lock()
+-			defer sendMemory.mu.Unlock()
+-			return sendMemory.used
+-		}
+-		initial := used()
+ 		test(t)
+ 		synctest.Wait()
+-		if delta := used() - initial; delta != 0 {
++		if delta := used(); delta != 0 {
+ 			t.Fatalf("send memory changed by %d", delta)
+ 		}
+ 	})
+diff --git a/experimental/clashapi/listeners.go b/experimental/clashapi/listeners.go
+new file mode 100644
+index 0000000..af7c828
+--- /dev/null
++++ b/experimental/clashapi/listeners.go
+@@ -0,0 +1,144 @@
++package clashapi
++
++import (
++	"bytes"
++	"encoding/json"
++	"net/http"
++	"path/filepath"
++	"reflect"
++	"slices"
++	"strings"
++
++	"github.com/sagernet/sing-box/common/execution"
++	"github.com/sagernet/sing-box/option"
++	SJSON "github.com/sagernet/sing/common/json"
++)
++
++type listenerDelta struct {
++	ExpectedRevision string            `json:"expected_revision"`
++	Authorization    map[string]string `json:"authorization_revisions"`
++	Remove           []string          `json:"remove"`
++	Add              []json.RawMessage `json:"add"`
++}
++
++// Only the Linux runtime's managed Hy2 projection is accepted. A change
++// cannot replace a live tag or target a mixed, capture or WG listener.
++func (s *Server) listenerChanges(body []byte) (listenerDelta, []option.Inbound, bool) {
++	var change listenerDelta
++	var envelope map[string]json.RawMessage
++	if s.inbound == nil || json.Unmarshal(body, &envelope) != nil || len(envelope) != 4 || envelope["expected_revision"] == nil || envelope["authorization_revisions"] == nil || envelope["remove"] == nil || envelope["add"] == nil {
++		return change, nil, false
++	}
++	decode := json.NewDecoder(bytes.NewReader(body))
++	decode.DisallowUnknownFields()
++	if decode.Decode(&change) != nil || change.ExpectedRevision == "" || change.Authorization == nil || change.Remove == nil || change.Add == nil || len(change.Remove)+len(change.Add) == 0 || !slices.IsSorted(change.Remove) {
++		return change, nil, false
++	}
++	seen := map[string]bool{}
++	valid := func(tag string) bool {
++		if seen[tag] || !strings.HasPrefix(tag, "resource:") || len(tag) == len("resource:") {
++			return false
++		}
++		seen[tag] = true
++		return true
++	}
++	for _, tag := range change.Remove {
++		if !valid(tag) || change.Authorization[tag] == "" {
++			return change, nil, false
++		}
++		old, ok := s.inbound.Get(tag)
++		receiver := s.receivingExecution(tag)
++		if !ok || old.Type() != "hysteria2" || receiver == nil || receiver.RuntimeExecutionReceiver() == nil {
++			return change, nil, false
++		}
++	}
++	additions := make([]option.Inbound, 0, len(change.Add))
++	for _, raw := range change.Add {
++		var item option.Inbound
++		var obj map[string]json.RawMessage
++		if json.Unmarshal(raw, &obj) != nil || len(obj) != 7 {
++			return change, nil, false
++		}
++		for _, key := range []string{"type", "tag", "listen", "listen_port", "users", "execution", "tls"} {
++			if obj[key] == nil {
++				return change, nil, false
++			}
++		}
++		var tls map[string]json.RawMessage
++		if json.Unmarshal(obj["tls"], &tls) != nil || len(tls) != 3 || tls["enabled"] == nil || tls["certificate_path"] == nil || tls["key_path"] == nil {
++			return change, nil, false
++		}
++		if SJSON.UnmarshalContext(s.ctx, raw, &item) != nil || item.Type != "hysteria2" || !valid(item.Tag) {
++			return change, nil, false
++		}
++		hy, ok := item.Options.(*option.Hysteria2InboundOptions)
++		if !ok || hy.Listen == nil || hy.ListenPort == 0 || hy.Users == nil || hy.Execution == nil || hy.TLS == nil || !hy.TLS.Enabled || !filepath.IsAbs(hy.TLS.CertificatePath) || !filepath.IsAbs(hy.TLS.KeyPath) {
++			return change, nil, false
++		}
++		if _, exists := s.inbound.Get(item.Tag); exists || len(additions) > 0 && additions[len(additions)-1].Tag >= item.Tag {
++			return change, nil, false
++		}
++		additions = append(additions, item)
++	}
++	return change, additions, true
++}
++
++// Consume the same resource revision and live permission revisions as a pool
++// update. Invalidate pending work before closing only the removed listeners.
++// Never resurrect a revoked listener if binding its successor fails. The
++// owner must still apply and independently confirm the new complete view.
++func (s *Server) applyListeners(w http.ResponseWriter, body []byte) {
++	change, add, ok := s.listenerChanges(body)
++	if !ok {
++		http.Error(w, "invalid listener projection", http.StatusBadRequest)
++		return
++	}
++	current, err := s.resourceAuthorizations()
++	if err != nil || !reflect.DeepEqual(authorizationRevisions(current), change.Authorization) {
++		http.Error(w, "listener permissions superseded", http.StatusConflict)
++		return
++	}
++	next, err := execution.NewState("")
++	if err != nil {
++		http.Error(w, "listener revision unavailable", http.StatusServiceUnavailable)
++		return
++	}
++	err = withResourceAuthorizations(current, change.Authorization, func() error {
++		s.resources.mu.Lock()
++		defer s.resources.mu.Unlock()
++		if s.resources.stopped || s.resources.listenersChanging || s.resources.revision != change.ExpectedRevision {
++			return execution.ErrSuperseded
++		}
++		if s.resources.cancel != nil {
++			s.resources.cancel()
++		}
++		s.resources.revision = next.Revision
++		s.resources.completeHash = ""
++		s.resources.listenersChanging = true
++		s.resources.active.Add(1)
++		return nil
++	})
++	if err != nil {
++		http.Error(w, "listener change superseded", http.StatusConflict)
++		return
++	}
++	defer func() {
++		s.resources.mu.Lock()
++		s.resources.listenersChanging = false
++		s.resources.mu.Unlock()
++		s.resources.active.Done()
++	}()
++	for _, tag := range change.Remove {
++		if err := s.inbound.Remove(tag); err != nil {
++			http.Error(w, "listener release failed", http.StatusServiceUnavailable)
++			return
++		}
++	}
++	for _, item := range add {
++		if err := s.inbound.Create(s.ctx, s.router, s.logger, item.Tag, item.Type, item.Options); err != nil {
++			http.Error(w, "listener activation failed", http.StatusServiceUnavailable)
++			return
++		}
++	}
++	w.WriteHeader(http.StatusNoContent)
++}
+diff --git a/experimental/clashapi/listeners_test.go b/experimental/clashapi/listeners_test.go
+new file mode 100644
+index 0000000..989a99f
+--- /dev/null
++++ b/experimental/clashapi/listeners_test.go
+@@ -0,0 +1,25 @@
++package clashapi
++
++import (
++	"github.com/sagernet/sing-box/adapter"
++	"testing"
++)
++
++type demoInboundSet struct{ adapter.InboundManager }
++
++func (demoInboundSet) Get(string) (adapter.Inbound, bool) { return nil, false }
++func TestManagedListenerDeltaRejectsForeignOrStaleShapes(t *testing.T) {
++	s := Server{inbound: demoInboundSet{}}
++	for _, delta := range []string{
++		`"remove":[],"add":[]`,
++		`"remove":["demo-local"],"add":[]`,
++		`"remove":["resource:demo-absent"],"add":[]`,
++		`"remove":[],"add":[{"type":"mixed","tag":"resource:demo-other"}]`,
++		`"remove":[],"add":[{"type":"hysteria2","tag":"resource:demo-other","execution":{}}]`,
++		`"remove":[],"add":[],"extra":1`,
++	} {
++		if _, _, ok := s.listenerChanges([]byte(`{"expected_revision":"demo-revision","authorization_revisions":{"resource:demo-absent":"demo-prior"},` + delta + "}")); ok {
++			t.Fatal("invalid listener edit accepted")
++		}
++	}
++}
+diff --git a/experimental/clashapi/resources.go b/experimental/clashapi/resources.go
+index 2d7dd5b..7d573c2 100644
+--- a/experimental/clashapi/resources.go
++++ b/experimental/clashapi/resources.go
+@@ -27,16 +27,17 @@ import (
+ )
+ 
+ type resourceExecutionState struct {
+-	mu               sync.Mutex
+-	revision         string
+-	authorization    map[string]string
+-	desiredHash      string
+-	completeHash     string
+-	describedHashes  map[string]string
+-	forwardingHashes map[string]string
+-	cancel           context.CancelFunc
+-	stopped          bool
+-	active           sync.WaitGroup
++	mu                sync.Mutex
++	revision          string
++	authorization     map[string]string
++	desiredHash       string
++	completeHash      string
++	describedHashes   map[string]string
++	forwardingHashes  map[string]string
++	cancel            context.CancelFunc
++	stopped           bool
++	listenersChanging bool
++	active            sync.WaitGroup
+ }
+ 
+ type resourceReply struct {
+@@ -192,6 +193,10 @@ func (s *Server) runtimeResources(authenticated bool) http.HandlerFunc {
+ 			http.Error(w, "ambiguous resource input", http.StatusBadRequest)
+ 			return
+ 		}
++		if r.Method == http.MethodPost {
++			s.applyListeners(w, body)
++			return
++		}
+ 		var request option.RuntimeResources
+ 		if SJSON.UnmarshalContext(s.ctx, body, &request) != nil || request.ExpectedRevision == "" || request.AuthorizationRevisions == nil || request.Outbounds == nil || request.Forwarding == nil {
+ 			http.Error(w, "incomplete resource request", http.StatusBadRequest)
+@@ -239,7 +244,7 @@ func (s *Server) runtimeResources(authenticated bool) http.HandlerFunc {
+ 		err = withResourceAuthorizations(auth, request.AuthorizationRevisions, func() error {
+ 			s.resources.mu.Lock()
+ 			defer s.resources.mu.Unlock()
+-			if s.resources.stopped || s.resources.revision != request.ExpectedRevision {
++			if s.resources.stopped || s.resources.listenersChanging || s.resources.revision != request.ExpectedRevision {
+ 				return execution.ErrSuperseded
+ 			}
+ 			if s.resources.cancel != nil {
+diff --git a/experimental/clashapi/server.go b/experimental/clashapi/server.go
+index 90b2eaf..73ffd37 100644
+--- a/experimental/clashapi/server.go
++++ b/experimental/clashapi/server.go
+@@ -48,7 +48,7 @@ type Server struct {
+ 	outbound       adapter.OutboundManager
+ 	endpoint       adapter.EndpointManager
+ 	inbound        adapter.InboundManager
+-	logger         log.Logger
++	logger         log.ContextLogger
+ 	httpServer     *http.Server
+ 	trafficManager *trafficontrol.Manager
+ 	urlTestHistory *urltest.HistoryStorage
+@@ -154,6 +154,9 @@ func NewServer(ctx context.Context, logFactory log.ObservableFactory, options op
+ 		r.Connect("/loom/probe", s.probeConnect(options.Secret != ""))
+ 		r.Get("/loom/resources", s.runtimeResources(options.Secret != ""))
+ 		r.Put("/loom/resources", s.runtimeResources(options.Secret != ""))
++		if runtime.GOOS == "linux" {
++			r.Post("/loom/resources", s.runtimeResources(options.Secret != ""))
++		}
+ 		r.Get("/version", version)
+ 		r.Mount("/configs", configRouter(s, logFactory))
+ 		r.Mount("/proxies", proxyRouter(s, s.router))
+diff --git a/route/route.go b/route/route.go
+index 7e3495c..1891bf3 100644
+--- a/route/route.go
++++ b/route/route.go
+@@ -382,6 +382,10 @@ func (r *Router) matchRule(
+ 		selectedRule = &executionRoute{outbound: metadata.ExecutionOutbound}
+ 		return
+ 	}
++	if metadata.InboundType == "hysteria2" && strings.HasPrefix(metadata.Inbound, "resource:") {
++		fatalErr = E.New("managed Hy2 requires an authenticated execution route")
++		return
++	}
+ 	if r.processSearcher != nil && metadata.ProcessInfo == nil {
+ 		var originDestination netip.AddrPort
+ 		if metadata.OriginDestination.IsValid() {

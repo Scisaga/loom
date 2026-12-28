@@ -770,6 +770,11 @@ func nativeFixedExitDatagrams(t *testing.T, access, exit *nativeMultiForwardNS, 
 		t.Fatal(err)
 	}
 	defer listener.Close()
+	exerciseFixedExitDatagrams(t, listener, access.DialTCP, access.DialUDP, "demo-forward.example", nil)
+}
+
+func exerciseFixedExitDatagrams(t *testing.T, listener *net.UDPConn, dialTCP func(string) (*net.TCPConn, error), dialUDP func(string) (*net.UDPConn, error), host string, interrupt func()) {
+	t.Helper()
 	peers := make(chan netip.AddrPort, 2)
 	go func() {
 		var packet [65536]byte
@@ -784,7 +789,7 @@ func nativeFixedExitDatagrams(t *testing.T, access, exit *nativeMultiForwardNS, 
 			}
 		}
 	}()
-	control, err := access.DialTCP("127.0.0.1:1080")
+	control, err := dialTCP("127.0.0.1:1080")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -807,17 +812,19 @@ func nativeFixedExitDatagrams(t *testing.T, access, exit *nativeMultiForwardNS, 
 	}
 	port := binary.BigEndian.Uint16(bound[8:])
 	// SOCKS may advertise the wildcard address of the same loopback listener.
-	packet, err := access.DialUDP(net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))))
+	packet, err := dialUDP(net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer packet.Close()
 	_ = packet.SetDeadline(deadline)
-	host := "demo-forward.example"
 	address := append([]byte{0, 0, 0, 3, byte(len(host))}, host...)
 	address = binary.BigEndian.AppendUint16(address, uint16(listener.LocalAddr().(*net.UDPAddr).Port))
 	received := make([]byte, 65536)
-	for _, data := range [][]byte{bytes.Repeat([]byte("demo"), 2048), []byte("end")} {
+	for i, data := range [][]byte{bytes.Repeat([]byte("demo"), 2048), []byte("end")} {
+		if i == 1 && interrupt != nil {
+			interrupt()
+		}
 		if _, err := packet.Write(append(bytes.Clone(address), data...)); err != nil {
 			t.Fatal(err)
 		}
