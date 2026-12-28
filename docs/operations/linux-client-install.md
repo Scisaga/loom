@@ -177,6 +177,8 @@ installer 不自动处理上述旧部署；历史人工指定精确制品的替�
 以下描述正式运行的回读要求。历史已验收的 Mixed/service 方式及精确制品以受保护证据为准，当前部署状态须重新读回。
 
 开发 CLI 默认 Mixed，也可显式选择 `loom client preflight -capture mixed` 和 `loom client run -capture mixed`。
+数据面子进程异常退出后，由运行中的 Loom 完成精确清理及
+[同身份恢复](../clients/client-runtime-model.md#linux-数据面退出后的恢复)。
 有 access 职责时，该入口把唯一受管 TUN 输入派生为回环 HTTP/SOCKS listener，保留原输入
 标签、路由匹配、selector 与候选身份。Mixed capture 本身不创建 TUN、路由或 DNS 接管；
 节点另有认证 WG 中继资源时，共享用户态 endpoint 按当前权限与有限工作集消费 peer 和来源绑定，
