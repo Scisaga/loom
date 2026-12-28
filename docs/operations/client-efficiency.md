@@ -206,3 +206,27 @@ python3 scripts/client-cost/node_memory.py compare "$evidence/before.json" "$evi
 > `deploy/evidence/client-efficiency/README.md` 全文，按总记录末节的工作提示词推进。
 > 先核对真实业务入口、构建与既有对照，按本页流程在虚拟环境复现、修改并复验。
 > 每轮结束前更新同一份总记录，写明两项目标的结果、代价、失败、证据位置和下一步依据。
+
+## 实验源码的归档和复跑
+
+从仓库根运行 `scripts/client-cost/experiments.py`。归档目录须为新建的私有目录。第一步列出工作树编号。
+记录归档最后打印的清单 SHA-256，并将它和工具版本与归档分开保管。
+
+```bash
+umask 077
+tool=scripts/client-cost/experiments.py
+archive=deploy/evidence/demo-source
+python3 "$tool" preview
+python3 "$tool" archive "$archive"
+python3 "$tool" verify "$archive" --sha256 "$digest"
+python3 "$tool" restore "$archive" --sha256 "$digest" --tree "$index" --dest out/demo-recovered
+python3 "$tool" rerun "$archive" --sha256 "$digest" --tree "$index" --dest out/demo-retest --command go test ./internal/clientadapter
+```
+
+独立 bundle 包含引用和本地对象库中所有提交。每棵树分别记录暂存补丁、工作区补丁、非忽略未跟踪原件、
+实际文件摘要、索引条目和状态。校验在独立对象库还原每棵树。恢复与复跑只写新目录。
+Git 忽略的部署材料、测量、签名包和构建输入须另行原位保全。只复跑已审查的命令。
+
+逐项检查脚本引用、依赖和使用情况后，`clean "$archive" --sha256 "$digest" --tree "$index"`
+会重做整批恢复验证，只移除指定的、未锁定且源码完全相符的干净 out 工作树。存在忽略文件、
+未提交修改或进程使用时保留，分支需另行核对。工作站保留归档、原始证据与复跑依赖，不清空共享缓存。
