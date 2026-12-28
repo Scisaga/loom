@@ -103,7 +103,7 @@ SVG 是可编辑的当前界面对照。原生基准仍由 `portableGUI` 和 `WM
 
 [打开原型索引](../../assets/client/android/index.html)。浅色稿涵盖手机和横屏平板，使用 Loom A、Loom B 示例配置。
 [深色模式](../../assets/client/android/index.html#dark)收录待连接、手机和平板连接页、手机流量详情、配置选择、查看另一份配置、服务策略和横屏平板诊断。
-手机图通常为 412×915，服务策略图以 412×1091 展示纵排策略组及下方的签名配置。平板连接图以 1280×1065
+手机图通常为 412×915，服务策略图在同一屏内展示纵排策略组及下方的签名配置。平板连接图以 1280×1065
 画布展示超出 800dp 视口的完整内容，平板诊断图为 1280×800。
 新增配置按扫码优先流程绘制。索引保留主要画面和状态，读取、绑定、拉取、自动重试和断开清理等短暂进度归入对应流程。
 已加入时，「检查更新」和「导入签名配置」所在面板位于「服务策略」下方。
@@ -118,7 +118,7 @@ SVG 是可编辑的当前界面对照。原生基准仍由 `portableGUI` 和 `WM
 | 手机流量详情 | [浅色](../../assets/client/android/connection-connected-auto.svg#path-flow-details) · [深色](../../assets/client/android/connection-connected-auto-dark.svg#path-flow-details)。从固定出口右侧打开详情，返回当前路径。 |
 | 平板路径 | [浅色](../../assets/client/android/connection-connected-tablet.svg) · [深色](../../assets/client/android/connection-connected-tablet-dark.svg)。左栏按配置提供连接开关，右栏按服务展开固定出口、实际路径和默认候选，随后显示业务观测。收起操作排在最后一条观测之后。 |
 | 选择与管理配置 | [选择配置](../../assets/client/android/profile-picker.svg)与 VPN 当前连接独立；[浏览另一份配置](../../assets/client/android/connection-profile-viewed.svg)后可发起切换；[更多操作](../../assets/client/android/profile-menu.svg)提供重命名和删除 |
-| 服务策略 | [逐服务选择、启停和重建连接](../../assets/client/android/configuration-policy-selected.svg)展示国内与国际站点各自的纵向单选按钮组。停用和重建操作带图标并排，与策略组左缘对齐。 |
+| 服务策略 | [浅色](../../assets/client/android/configuration-policy-selected.svg) · [深色](../../assets/client/android/configuration-policy-selected-dark.svg)。服务名与带图标的操作同一行，右侧显示「停用」「重建」或「启用」。下方直接排列该服务的策略选项。 |
 | 手机诊断 | [手机诊断](../../assets/client/android/diagnostics-connected.svg)逐网址显示观测，同日的采样与有效期共用 UTC 日期，TCP 建连和信任边界依次排列。 |
 | 平板诊断 | [横屏平板](../../assets/client/android/diagnostics-connected-tablet.svg)在诊断卡顶部显示配置、设备和签名上报，左侧按目标对照业务观测并显示本机 TCP 建连情况，右侧显示组件版本、测量统计和原生拨号。 |
 
@@ -130,7 +130,7 @@ SVG 是可编辑的当前界面对照。原生基准仍由 `portableGUI` 和 `WM
 平板左栏交互参考 [WireGuard Android 的列表开关](https://github.com/WireGuard/wireguard-android/blob/master/ui/src/main/res/layout/tunnel_list_item.xml)。
 
 Compose 连接页在详情中依次展示服务路径。平板右栏随连接页滚动，两栏分隔线贯穿各自卡片。
-配置页使用纵向单选策略组，停用和重建操作在左对齐的一行内并列。按钮与策略组外框共用 12dp 圆角。
+配置页将「停用」「重建」或「启用」放在服务名所在行的右侧，省去策略组下方的两行连接说明。纵向单选按钮和策略组外框共用 12dp 圆角。
 
 诊断页在卡片可容纳完整观测表和信任边界时并排显示两栏，其余宽度纵向排列。诊断优先回读当前运行配置。
 进程测量从现有本机回读取得，原生拨号对应当前运行实例。缺少样本和原生计数时显示未知。
