@@ -75,6 +75,19 @@ internal fun runtimeReportPermissionViewDigest(activeView: String?, permissionCu
 internal fun shouldRetryRuntimeResources(permissionCurrent: Boolean, resourcesReady: Boolean): Boolean =
     permissionCurrent && !resourcesReady
 
+// The permission response only reads the description hashes. When the
+// current View still needs installation, use the already scheduled resource
+// job for its first attempt. Further failures retain the ordinary retry pace.
+internal inline fun resolveRuntimeResources(
+    prepared: RuntimeAuthorizationResult?,
+    reconcile: () -> RuntimeAuthorizationResult,
+): RuntimeAuthorizationResult {
+    if (prepared != null && !shouldRetryRuntimeResources(prepared.permissionCurrent, prepared.resourcesReady)) {
+        return prepared
+    }
+    return reconcile()
+}
+
 internal suspend fun <S, T> withRuntimeReportSnapshot(lock: Mutex, capture: () -> S, send: suspend (S) -> T): T {
     val snapshot = lock.withLock { capture() }
     return send(snapshot)

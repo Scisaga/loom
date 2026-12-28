@@ -213,9 +213,9 @@ class LoomVpnService : VpnService(), PlatformInterface {
         resourceRetryJob = scope.launch {
             var request: AndroidDeviceRequest? = null
             try {
-                val result = prepared ?: if (initializePermission) {
+                val result = if (initializePermission) {
                     applyRuntimeAuthorization(owner, owner.source) ?: return@launch
-                } else run {
+                } else resolveRuntimeResources(prepared) {
                     val currentRequest: AndroidDeviceRequest = Loomcore.newAndroidRuntimeResourcesRequest(owner.source, owner.profile.config)
                     request = currentRequest
                     val accepted = lifecycle.withLock {

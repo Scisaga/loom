@@ -33,6 +33,26 @@ class RuntimeResourceApplicationTest {
         assertFalse(shouldRetryRuntimeResources(false, false))
     }
 
+    @Test
+    fun permissionOnlyReadbackUsesTheCurrentJobForOneInstallationAttempt() {
+        val pending = RuntimeAuthorizationResult(true, true, false, "demo-prepared")
+        val ready = pending.copy(resourcesReady = true)
+        val unconfirmed = RuntimeAuthorizationResult(false, false, false, "")
+        assertEquals(ready, resolveRuntimeResources(ready) { error("already installed") })
+        assertEquals(unconfirmed, resolveRuntimeResources(unconfirmed) { error("permission unavailable") })
+
+        var attempts = 0
+        val failed = resolveRuntimeResources(pending) { attempts++; pending }
+        assertEquals(1, attempts)
+        assertTrue(failed.retainExecution)
+        assertEquals("unknown", runtimeReportState(true, failed.resourcesReady, false))
+        assertEquals(ready, resolveRuntimeResources(null) { attempts++; ready })
+        assertEquals(2, attempts)
+        assertEquals(ready, resolveRuntimeResources(pending) { attempts++; ready })
+        assertEquals(3, attempts)
+        assertEquals(unconfirmed, resolveRuntimeResources(pending) { unconfirmed })
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun resourceCompletionCannotReplacePermissionConfirmation() {
         RuntimeAuthorizationResult(true, false, true, "demo-execution")
