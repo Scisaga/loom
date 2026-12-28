@@ -11893,7 +11893,7 @@
 +}
 --- /dev/null
 +++ b/common/sourcepool/wg_idle_device_test.go
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,224 @@
 +//go:build with_gvisor && with_wireguard
 +
 +package sourcepool_test
@@ -11987,13 +11987,22 @@
 +	_ = prepared.Close()
 +	return f, func() *WG.Endpoint { return endpoint }, delayed
 +}
-+func actualPeerCount(t *testing.T, endpoint *WG.Endpoint) int {
++
++// The device uses nonblocking diagnostic reads. Wait only for a readable
++// snapshot. The very first observed count, including zero, must be checked.
++func requireWGRead[T any](t *testing.T, read func() (T, error)) T {
 +	t.Helper()
-+	count, err := endpoint.ActualWireGuardPeerCount()
-+	if err != nil {
-+		t.Fatal(err)
++	deadline := time.Now().Add(2 * time.Second)
++	for {
++		value, err := read()
++		if err == nil {
++			return value
++		}
++		if !time.Now().Before(deadline) {
++			t.Fatal(err)
++		}
++		time.Sleep(time.Millisecond)
 +	}
-+	return count
 +}
 +func awaitPeerCount(t *testing.T, endpoint *WG.Endpoint, want int) {
 +	t.Helper()
@@ -12015,10 +12024,10 @@
 +		t.Fatal(err)
 +	}
 +	endpoint := getEndpoint()
-+	if actualPeerCount(t, endpoint) != 1 {
++	if requireWGRead(t, endpoint.ActualWireGuardPeerCount) != 1 {
 +		t.Fatal("cold borrow did not create physical WG peer")
 +	}
-+	before, _ := endpoint.ReadWireGuardCounters()
++	before := requireWGRead(t, endpoint.ReadWireGuardCounters)
 +	first := lease.Outbound()
 +	local, remote := net.Pipe()
 +	defer remote.Close()
@@ -12027,7 +12036,7 @@
 +		t.Fatal(err)
 +	}
 +	lease.Release()
-+	if actualPeerCount(t, endpoint) != 1 {
++	if requireWGRead(t, endpoint.ActualWireGuardPeerCount) != 1 {
 +		t.Fatal("pending Release retired live business")
 +	}
 +	_ = conn.Close()
@@ -12036,10 +12045,10 @@
 +	if err != nil {
 +		t.Fatal(err)
 +	}
-+	if next.Outbound() == first || getEndpoint() != endpoint || actualPeerCount(t, endpoint) != 1 {
++	if next.Outbound() == first || getEndpoint() != endpoint || requireWGRead(t, endpoint.ActualWireGuardPeerCount) != 1 {
 +		t.Fatal("cold reuse did not recreate only the sender peer")
 +	}
-+	after, _ := endpoint.ReadWireGuardCounters()
++	after := requireWGRead(t, endpoint.ReadWireGuardCounters)
 +	if after.Epoch != before.Epoch {
 +		t.Fatal("cold peer creation replaced shared identity/device")
 +	}
@@ -12052,10 +12061,7 @@
 +	if err != nil {
 +		t.Fatal(err)
 +	}
-+	restartedCounters, err := getRestarted().ReadWireGuardCounters()
-+	if err != nil {
-+		t.Fatal(err)
-+	}
++	restartedCounters := requireWGRead(t, getRestarted().ReadWireGuardCounters)
 +	if restartedCounters.Epoch == after.Epoch || len(restartedCounters.Peers) != 1 || restartedCounters.Peers[0].RXBytes != 0 || restartedCounters.Peers[0].TXBytes != 0 {
 +		t.Fatal("whole endpoint construction reused old counter lifetime")
 +	}
@@ -12081,7 +12087,10 @@
 +	// The old entry's exact sender binding is the already-installed test shape.
 +	request := wgRequest("demo-a", "fdab:77::1", "fdab:79::1", false)
 +	// Use the actual currently accepted peer identity, without disclosing it.
-+	counters, _ := endpoint.ReadWireGuardCounters()
++	counters := requireWGRead(t, endpoint.ReadWireGuardCounters)
++	if len(counters.Peers) != 1 {
++		t.Fatal("expected the original sender before retirement")
++	}
 +	raw, err := base64.RawURLEncoding.DecodeString(counters.Peers[0].PublicKey)
 +	if err != nil {
 +		t.Fatal(err)
@@ -12098,12 +12107,12 @@
 +	if err != nil {
 +		t.Fatal(err)
 +	}
-+	if actualPeerCount(t, endpoint) != 1 {
++	if requireWGRead(t, endpoint.ActualWireGuardPeerCount) != 1 {
 +		t.Fatal("new same-key physical peer missing")
 +	}
 +	close(delayed.proceed)
 +	await(t, delayed.done)
-+	if actualPeerCount(t, endpoint) != 1 {
++	if requireWGRead(t, endpoint.ActualWireGuardPeerCount) != 1 {
 +		t.Fatal("old cleanup deleted the newly borrowed same-key peer")
 +	}
 +	next.Release()

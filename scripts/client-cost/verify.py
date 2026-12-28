@@ -132,6 +132,10 @@ GO = {
         ),
     },
     "native": {
+        "github.com/sagernet/sing-box/common/sourcepool": (
+            "TestWGLastBusinessLeaseRemovesActualPeerAndColdBorrowRecreatesIt",
+            "TestWGLateCleanupCannotDeleteNewPeerWithSameKey",
+        ),
         "github.com/sagernet/sing-box/experimental/clashapi": (
             "TestRangeUpdateChecksNativeHashAndRevision",
             "TestManagedListenerDeltaRejectsForeignOrStaleShapes",
