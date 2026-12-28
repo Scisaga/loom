@@ -47,11 +47,23 @@ func (index *InternetRangeIndex) ServiceRange(serviceID string) (empty, present 
 // NewInternetRangeIndex copies rule ownership into an immutable search index.
 // Callers may share it across concurrent connections or replace it as a unit.
 func NewInternetRangeIndex(manifests map[string]InternetRangeManifest) (*InternetRangeIndex, error) {
+	// Count shapes only for capacity. visitRules still validates the
+	// canonical values and rejects duplicate ownership before publication.
+	var domains, suffixes int
+	for _, manifest := range manifests {
+		for _, rule := range manifest.Rules {
+			if strings.HasPrefix(string(rule), "+.") {
+				suffixes++
+			} else if !strings.ContainsAny(string(rule), ":/") {
+				domains++
+			}
+		}
+	}
 	index := &InternetRangeIndex{
 		emptyScopes:     make(map[string]bool),
 		domainEndpoints: make(map[internetDomainEndpoint]InternetRangeMatch),
-		domains:         make(map[string]InternetRangeMatch),
-		suffixes:        make(map[string]InternetRangeMatch),
+		domains:         make(map[string]InternetRangeMatch, domains),
+		suffixes:        make(map[string]InternetRangeMatch, suffixes),
 		ipEndpoints:     make(map[netip.AddrPort]InternetRangeMatch),
 		prefixes:        make(map[netip.Prefix]InternetRangeMatch),
 	}

@@ -171,7 +171,7 @@ diff --git a/go.mod b/go.mod
 +
 +replace github.com/sagernet/gvisor v0.0.0-20241123041152-536d05261cff => ./.loom-gvisor
  
- go 1.25.0
+ go 1.27.0
  
 diff --git a/.loom-sing-tun/tun_linux_gvisor.go b/.loom-sing-tun/tun_linux_gvisor.go
 --- a/.loom-sing-tun/tun_linux_gvisor.go

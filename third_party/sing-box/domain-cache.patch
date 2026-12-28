@@ -15884,7 +15884,7 @@
  module github.com/sagernet/sing-box
  
 -go 1.20
-+go 1.25.0
++go 1.27.0
  
  require (
  	github.com/caddyserver/certmagic v0.20.0
@@ -42348,3 +42348,478 @@ diff --git a/common/multipath/stream.go b/common/multipath/stream.go
  		}
  		{
  			changed := s.changes()
+--- a/common/execution/ranges.go
++++ b/common/execution/ranges.go
+@@ -1,11 +1,13 @@
+ package execution
+ 
+ import (
++	"bufio"
+ 	"crypto/sha256"
+ 	"encoding/hex"
+ 	"encoding/json"
+ 	"errors"
+ 	"maps"
++	"sort"
+ 	"sync"
+ 	"sync/atomic"
+ 
+@@ -30,16 +32,42 @@ func compileRangeTable(values map[string]P.InternetRangeManifest) (*rangeSnapsho
+ 	if values == nil || err != nil {
+ 		return nil, errors.Join(errors.New("invalid Internet range table"), err)
+ 	}
+-	canonical := make(map[string]map[string]any, len(values))
+-	for id, manifest := range values {
+-		canonical[id] = map[string]any{"schema": manifest.Schema, "rules": manifest.Rules}
++	// Validation above restricts rules to unescaped canonical ASCII.
++	// The digest must equal encoding/json on the Service map with sorted
++	// "rules", "schema" keys, including escaping of Service names.
++	ids := make([]string, 0, len(values))
++	for id := range values {
++		ids = append(ids, id)
+ 	}
+-	body, err := json.Marshal(canonical)
+-	if err != nil {
++	sort.Strings(ids)
++	digest := sha256.New()
++	writer := bufio.NewWriterSize(digest, 512)
++	writer.WriteByte('{')
++	for i, id := range ids {
++		if i != 0 {
++			writer.WriteByte(',')
++		}
++		key, err := json.Marshal(id)
++		if err != nil {
++			return nil, err
++		}
++		writer.Write(key)
++		writer.WriteString(`:{"rules":[`)
++		for j, rule := range values[id].Rules {
++			if j != 0 {
++				writer.WriteByte(',')
++			}
++			writer.WriteByte('"')
++			writer.WriteString(string(rule))
++			writer.WriteByte('"')
++		}
++		writer.WriteString(`],"schema":3}`)
++	}
++	writer.WriteByte('}')
++	if err := writer.Flush(); err != nil {
+ 		return nil, err
+ 	}
+-	digest := sha256.Sum256(body)
+-	state, err := NewState("sha256:" + hex.EncodeToString(digest[:]))
++	state, err := NewState("sha256:" + hex.EncodeToString(digest.Sum(nil)))
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -75,6 +103,11 @@ func (table *RangeTable) Replace(values map[string]P.InternetRangeManifest, expe
+ // it under the same admission fence. Receivers without an access dispatcher
+ // cannot change their Service set with this operation.
+ func (table *RangeTable) ReplaceScopes(values map[string]P.InternetRangeManifest, expected string, change func(previous, next map[string]bool) error, invalidate func()) (State, error) {
++	// Avoid building an index for a superseded writer. Recheck under
++	// the fence before publishing the dispatch membership and the index.
++	if expected == "" || table.current.Load().state.Revision != expected {
++		return State{}, ErrSuperseded
++	}
+ 	next, err := compileRangeTable(values)
+ 	if err != nil {
+ 		return State{}, err
+@@ -82,7 +115,7 @@ func (table *RangeTable) ReplaceScopes(values map[string]P.InternetRangeManifest
+ 	table.fence.Lock()
+ 	defer table.fence.Unlock()
+ 	current := table.current.Load()
+-	if expected == "" || current.state.Revision != expected {
++	if current.state.Revision != expected {
+ 		return State{}, ErrSuperseded
+ 	}
+ 	if current.state.ConfigHash == next.state.ConfigHash {
+--- a/common/loomprotocol/context.go
++++ b/common/loomprotocol/context.go
+@@ -130,13 +130,17 @@ func UnmarshalContext(body []byte, maxNodes int) (PathContext, error) {
+ // DNS names have already passed the caller's IDNA conversion. Literal private
+ // addresses remain subject to the receiving Service and exclusion rules.
+ func CanonicalHost(value string) bool {
+-	if addr, err := netip.ParseAddr(value); err == nil {
+-		return !addr.Is4In6() && addr.Zone() == "" && addr.String() == value
+-	}
+-	if len(value) == 0 || len(value) > 253 || value != strings.ToLower(value) || strings.HasSuffix(value, ".") {
++	// Canonical dotted IPv4 already satisfies the label grammar below.
++	// Only IPv6 needs an address parser here. Parsing every DNS name as an
++	// address creates a discarded error for every rule in a large table.
++	if strings.Contains(value, ":") {
++		addr, err := netip.ParseAddr(value)
++		return err == nil && !addr.Is4In6() && addr.Zone() == "" && addr.String() == value
++	}
++	if len(value) == 0 || len(value) > 253 {
+ 		return false
+ 	}
+-	for _, label := range strings.Split(value, ".") {
++	for label := range strings.SplitSeq(value, ".") {
+ 		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+ 			return false
+ 		}
+--- a/common/loomprotocol/internet_range.go
++++ b/common/loomprotocol/internet_range.go
+@@ -34,6 +34,11 @@ func canonicalRangeName(name string) bool {
+ 	for rest := name; numeric && rest != ""; {
+ 		label, next, _ := strings.Cut(rest, ".")
+ 		rest = next
++		// Avoid allocating a parse error for the usual DNS label.
++		if label[0] < '0' || label[0] > '9' {
++			numeric = false
++			break
++		}
+ 		base := 10
+ 		if strings.HasPrefix(label, "0x") {
+ 			label = label[2:]
+@@ -157,6 +162,9 @@ func parseInternetRule(rule InternetRule) (internetRule, error) {
+ 		}
+ 		return internetRule{}, errors.New("noncanonical Internet range prefix")
+ 	}
++	if !strings.Contains(text, ":") && canonicalRangeName(text) {
++		return internetRule{host: text}, nil
++	}
+ 	if host, port, err := net.SplitHostPort(text); err == nil {
+ 		number, err := strconv.ParseUint(port, 10, 16)
+ 		if err == nil && number > 0 && net.JoinHostPort(host, strconv.FormatUint(number, 10)) == text {
+@@ -169,9 +177,6 @@ func parseInternetRule(rule InternetRule) (internetRule, error) {
+ 		}
+ 		return internetRule{}, errors.New("noncanonical Internet range endpoint")
+ 	}
+-	if canonicalRangeName(text) {
+-		return internetRule{host: text}, nil
+-	}
+ 	return internetRule{}, errors.New("noncanonical Internet range rule")
+ }
+ 
+--- a/common/loomprotocol/internet_range_index.go
++++ b/common/loomprotocol/internet_range_index.go
+@@ -47,11 +47,23 @@ func (index *InternetRangeIndex) ServiceRange(serviceID string) (empty, present
+ // NewInternetRangeIndex copies rule ownership into an immutable search index.
+ // Callers may share it across concurrent connections or replace it as a unit.
+ func NewInternetRangeIndex(manifests map[string]InternetRangeManifest) (*InternetRangeIndex, error) {
++	// Count shapes only for capacity. visitRules still validates the
++	// canonical values and rejects duplicate ownership before publication.
++	var domains, suffixes int
++	for _, manifest := range manifests {
++		for _, rule := range manifest.Rules {
++			if strings.HasPrefix(string(rule), "+.") {
++				suffixes++
++			} else if !strings.ContainsAny(string(rule), ":/") {
++				domains++
++			}
++		}
++	}
+ 	index := &InternetRangeIndex{
+ 		emptyScopes:     make(map[string]bool),
+ 		domainEndpoints: make(map[internetDomainEndpoint]InternetRangeMatch),
+-		domains:         make(map[string]InternetRangeMatch),
+-		suffixes:        make(map[string]InternetRangeMatch),
++		domains:         make(map[string]InternetRangeMatch, domains),
++		suffixes:        make(map[string]InternetRangeMatch, suffixes),
+ 		ipEndpoints:     make(map[netip.AddrPort]InternetRangeMatch),
+ 		prefixes:        make(map[netip.Prefix]InternetRangeMatch),
+ 	}
+--- a/experimental/clashapi/execution_ranges.go
++++ b/experimental/clashapi/execution_ranges.go
+@@ -2,11 +2,13 @@ package clashapi
+ 
+ import (
+ 	"context"
+-	"encoding/json"
++	"encoding/json/jsontext"
++	"encoding/json/v2"
+ 	"errors"
+ 	"io"
+ 	"net"
+ 	"net/http"
++	"strings"
+ 
+ 	"github.com/go-chi/render"
+ 	"github.com/sagernet/sing-box/common/execution"
+@@ -32,13 +34,8 @@ func (s *Server) internetRanges(authenticated bool) http.HandlerFunc {
+ 			render.JSON(w, r, table.State())
+ 			return
+ 		}
+-		var update struct {
+-			Expected string                             `json:"expected_revision"`
+-			Ranges   map[string]P.InternetRangeManifest `json:"ranges"`
+-		}
+-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20))
+-		decoder.DisallowUnknownFields()
+-		if decoder.Decode(&update) != nil || decoder.Decode(new(any)) != io.EOF || update.Expected == "" || update.Ranges == nil {
++		update, err := readRangeUpdate(http.MaxBytesReader(w, r.Body, maxRangeUpdate), r.ContentLength)
++		if err != nil {
+ 			http.Error(w, "invalid native Internet range projection", http.StatusBadRequest)
+ 			return
+ 		}
+@@ -92,3 +89,66 @@ func (s *Server) closeInvalidMultipathSessions() {
+ 		router.RevokeStreams()
+ 	}
+ }
++
++type rangeUpdate struct {
++	Expected string                             `json:"expected_revision"`
++	Ranges   map[string]P.InternetRangeManifest `json:"ranges"`
++}
++
++const maxRangeUpdate = 16 << 20
++
++var rangeRuleDecoder = json.WithUnmarshalers(json.UnmarshalFromFunc(readRangeRules))
++
++func readRangeUpdate(body io.Reader, length int64) (rangeUpdate, error) {
++	var update rangeUpdate
++	var err error
++	if length > maxRangeUpdate || length == 0 {
++		return rangeUpdate{}, errors.New("invalid range update length")
++	}
++	if length > 0 {
++		// The normal local PUT has a known size. Check the entire body
++		// including EOF without growing a streaming buffer for a large array.
++		data := make([]byte, length+1)
++		if n, end := io.ReadFull(body, data); int64(n) != length || end != io.ErrUnexpectedEOF {
++			return rangeUpdate{}, errors.New("incorrect range update length")
++		}
++		err = json.Unmarshal(data[:length], &update, json.RejectUnknownMembers(true), rangeRuleDecoder)
++	} else {
++		err = json.UnmarshalRead(body, &update, json.RejectUnknownMembers(true), rangeRuleDecoder)
++	}
++	if err != nil || update.Expected == "" || update.Ranges == nil {
++		return rangeUpdate{}, errors.New("invalid native Internet range projection")
++	}
++	return update, nil
++}
++
++// The local sender emits a canonical array of ASCII rules. Keep one owned
++// copy of its strings and pre-size the slice. Replace still validates every
++// rule, its order and ownership before any new index can become visible.
++func readRangeRules(dec *jsontext.Decoder, dst *[]P.InternetRule) error {
++	raw, err := dec.ReadValue()
++	if err != nil {
++		return err
++	}
++	if raw.Kind() != '[' {
++		return errors.New("expected an Internet rule array")
++	}
++	body := string(raw[1 : len(raw)-1])
++	if body == "" {
++		*dst = []P.InternetRule{}
++		return nil
++	}
++	count := strings.Count(body, ",") + 1
++	if count > (len(body)+1)/4 {
++		return errors.New("invalid Internet rule array")
++	}
++	rules := make([]P.InternetRule, 0, count)
++	for quoted := range strings.SplitSeq(body, ",") {
++		if len(quoted) < 3 || quoted[0] != '"' || quoted[len(quoted)-1] != '"' {
++			return errors.New("invalid Internet rule string")
++		}
++		rules = append(rules, P.InternetRule(quoted[1:len(quoted)-1]))
++	}
++	*dst = rules
++	return nil
++}
+--- /dev/null
++++ b/experimental/clashapi/execution_ranges_test.go
+@@ -0,0 +1,198 @@
++package clashapi
++
++import (
++	"bytes"
++	"context"
++	"crypto/sha256"
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++
++	"github.com/sagernet/sing-box/common/execution"
++	P "github.com/sagernet/sing-box/common/loomprotocol"
++	"github.com/sagernet/sing-box/experimental/clashapi/trafficontrol"
++	"github.com/sagernet/sing/service"
++)
++
++func rangeTestServer(t testing.TB, initial map[string]P.InternetRangeManifest) (*execution.RangeTable, http.Handler) {
++	t.Helper()
++	table, err := execution.NewRangeTable(initial)
++	if err != nil {
++		t.Fatal(err)
++	}
++	ctx := service.ContextWithDefaultRegistry(context.Background())
++	service.MustRegister[*execution.RangeTable](ctx, table)
++	server := &Server{ctx: ctx, httpServer: &http.Server{Addr: "127.0.0.1:0"}, trafficManager: trafficontrol.NewManager()}
++	return table, authentication("demo-secret")(server.internetRanges(true))
++}
++
++func rangeTestRequest(handler http.Handler, method string, body []byte, chunked bool) *httptest.ResponseRecorder {
++	request := httptest.NewRequest(method, "/loom/internet-ranges", bytes.NewReader(body))
++	if chunked {
++		request.ContentLength = -1
++	}
++	request.Header.Set("Authorization", "Bearer demo-secret")
++	w := httptest.NewRecorder()
++	handler.ServeHTTP(w, request)
++	return w
++}
++
++func TestRangeUpdateChecksNativeHashAndRevision(t *testing.T) {
++	const id = "demo-<&\"\u2028-id"
++	empty := P.InternetRangeManifest{Schema: 3, Rules: []P.InternetRule{}}
++	values := map[string]P.InternetRangeManifest{id: empty, "demo-\ue000": empty, "demo-\U00010000": empty}
++	table, handler := rangeTestServer(t, values)
++	verify := func() execution.State {
++		t.Helper()
++		want, err := json.Marshal(values)
++		if err != nil {
++			t.Fatal(err)
++		}
++		var state execution.State
++		resp := rangeTestRequest(handler, http.MethodGet, nil, false)
++		if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &state) != nil || state != table.State() || state.ConfigHash != fmt.Sprintf("sha256:%x", sha256.Sum256(want)) {
++			t.Fatal("readback differs from the native projection")
++		}
++		return state
++	}
++	prior := verify()
++	values[id] = P.InternetRangeManifest{Schema: 3, Rules: []P.InternetRule{"+.demo.example", "192.0.2.0/24", "[2001:db8::1]:443", "api.example:443"}}
++	put := func(base string, stream bool, want int) {
++		t.Helper()
++		body, err := json.Marshal(map[string]any{"ranges": values, "expected_revision": base})
++		if err != nil {
++			t.Fatal(err)
++		}
++		resp := rangeTestRequest(handler, http.MethodPut, body, stream)
++		clear(body)
++		if resp.Code != want {
++			t.Fatalf("unexpected update status %d", resp.Code)
++		}
++	}
++	put(prior.Revision, false, http.StatusOK)
++	current := verify()
++	if current.Revision == prior.Revision {
++		t.Fatal("change kept old revision")
++	}
++	if match, ok := table.Index().Match("media.demo.example", 443, nil); !ok || match.ServiceID != id {
++		t.Fatal("index lost retained rules")
++	}
++	put(current.Revision, true, http.StatusOK)
++	put(prior.Revision, false, http.StatusConflict)
++	if verify() != current {
++		t.Fatal("replay or conflict changed native state")
++	}
++	values[id] = empty
++	put(current.Revision, true, http.StatusOK)
++	if verify().Revision == current.Revision {
++		t.Fatal("removal kept revision")
++	}
++	if _, ok := table.Index().Match("media.demo.example", 443, nil); ok {
++		t.Fatal("revoked rule still matched")
++	}
++}
++
++func TestRangeUpdateRejectsAmbiguousInputWithoutPublication(t *testing.T) {
++	table, handler := rangeTestServer(t, map[string]P.InternetRangeManifest{"demo-a": {Schema: 3, Rules: []P.InternetRule{}}})
++	prior := table.State()
++	index := table.Index()
++	const field = `"demo-a":{"rules":["one.example"],"schema":3}`
++	const good = `{"expected_revision":"REV","ranges":{` + field + `}}`
++	for _, input := range []string{
++		good + `{}`, good[:len(good)-1],
++		strings.Replace(good, "REV\",", "REV\",\"expected_revision\":\"REV\",", 1),
++		strings.Replace(good, field, field+`,"demo-\u0061":{"rules":[],"schema":3}`, 1),
++		strings.Replace(good, `"schema":3`, `"schema":3,"schema":3`, 1),
++		strings.Replace(good, `"schema":3`, `"schema":3,"other":0`, 1),
++		strings.Replace(good, "demo-a", "demo-b", 1),
++		strings.Replace(good, `["one.example"]`, `null`, 1),
++		strings.Replace(good, `"one.example"`, `"one.example","one.example"`, 1),
++		strings.Replace(good, `"one.example"`, `"two.example","one.example"`, 1),
++		strings.Replace(good, `"one.example"`, `"one,example"`, 1),
++		strings.Replace(good, `"one.example"`, `"one\u002eexample"`, 1),
++		strings.Replace(good, `"one.example"`, `"bad.example:0"`, 1),
++		strings.Replace(good, `"one.example"`, `123`, 1),
++	} {
++		response := rangeTestRequest(handler, http.MethodPut, []byte(strings.ReplaceAll(input, "REV", prior.Revision)), false)
++		if response.Code != http.StatusBadRequest || table.State() != prior || table.Index() != index {
++			t.Fatalf("invalid update changed state or returned %d for %q", response.Code, input)
++		}
++	}
++}
++
++func TestRangeUpdateChecksLengthAndAuthentication(t *testing.T) {
++	table, handler := rangeTestServer(t, map[string]P.InternetRangeManifest{"demo-a": {Schema: 3, Rules: []P.InternetRule{}}})
++	prior := table.State()
++	body := fmt.Sprintf(`{"expected_revision":%q,"ranges":{"demo-a":{"rules":["one.example"],"schema":3}}}`, prior.Revision)
++	for _, size := range []int64{0, int64(len(body) - 1), int64(len(body) + 1), (16 << 20) + 1} {
++		r := httptest.NewRequest(http.MethodPut, "/loom/internet-ranges", strings.NewReader(body))
++		r.ContentLength = size
++		r.Header.Set("Authorization", "Bearer demo-secret")
++		w := httptest.NewRecorder()
++		handler.ServeHTTP(w, r)
++		if w.Code != http.StatusBadRequest || table.State() != prior {
++			t.Fatal("invalid length accepted or state changed")
++		}
++	}
++	w := httptest.NewRecorder()
++	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/loom/internet-ranges", strings.NewReader(body)))
++	if w.Code != http.StatusUnauthorized || table.State() != prior {
++		t.Fatal("unauthenticated update")
++	}
++}
++
++func TestRangeUpdateConcurrentWriters(t *testing.T) {
++	table, handler := rangeTestServer(t, map[string]P.InternetRangeManifest{"demo-a": {Schema: 3, Rules: []P.InternetRule{}}})
++	prior := table.State()
++	codes := make(chan int, 2)
++	unlock := table.Track()
++	for _, host := range []string{"one.example", "two.example"} {
++		go func() {
++			body := fmt.Sprintf(`{"expected_revision":%q,"ranges":{"demo-a":{"rules":[%q],"schema":3}}}`, prior.Revision, host)
++			codes <- rangeTestRequest(handler, http.MethodPut, []byte(body), false).Code
++		}()
++	}
++	unlock()
++	results := map[int]int{}
++	for range 2 {
++		results[<-codes]++
++	}
++	if results[http.StatusOK] != 1 || results[http.StatusConflict] != 1 || table.State() == prior {
++		t.Fatal("competing updates were not fenced")
++	}
++}
++
++func BenchmarkRangeUpdate(b *testing.B) {
++	for _, n := range []int{1, 120000} {
++		b.Run(fmt.Sprint(n), func(b *testing.B) {
++			table, handler := rangeTestServer(b, map[string]P.InternetRangeManifest{"demo-a": {Schema: 3, Rules: []P.InternetRule{}}})
++			rules := make([]P.InternetRule, n)
++			for i := range rules {
++				rules[i] = P.InternetRule(fmt.Sprintf("+.r%06d.example", i))
++			}
++			bodies := [2][]byte{}
++			for i := range bodies {
++				rules[0] = P.InternetRule(fmt.Sprintf("+.d%06d.example", i))
++				data, err := json.Marshal(map[string]P.InternetRangeManifest{"demo-a": {Schema: 3, Rules: rules}})
++				if err != nil {
++					b.Fatal(err)
++				}
++				bodies[i] = data
++			}
++			b.ReportAllocs()
++			turn := 0
++			for b.Loop() {
++				prior := table.State()
++				body := append([]byte(fmt.Sprintf(`{"expected_revision":%q,"ranges":`, prior.Revision)), bodies[turn]...)
++				resp := rangeTestRequest(handler, http.MethodPut, append(body, '}'), false)
++				if resp.Code != http.StatusOK || table.State().Revision == prior.Revision {
++					b.Fatal(resp.Code)
++				}
++				turn = 1 - turn
++			}
++		})
++	}
++}

@@ -130,13 +130,17 @@ func UnmarshalContext(body []byte, maxNodes int) (PathContext, error) {
 // DNS names have already passed the caller's IDNA conversion. Literal private
 // addresses remain subject to the receiving Service and exclusion rules.
 func CanonicalHost(value string) bool {
-	if addr, err := netip.ParseAddr(value); err == nil {
-		return !addr.Is4In6() && addr.Zone() == "" && addr.String() == value
+	// Canonical dotted IPv4 already satisfies the label grammar below.
+	// Only IPv6 needs an address parser here. Parsing every DNS name as an
+	// address creates a discarded error for every rule in a large table.
+	if strings.Contains(value, ":") {
+		addr, err := netip.ParseAddr(value)
+		return err == nil && !addr.Is4In6() && addr.Zone() == "" && addr.String() == value
 	}
-	if len(value) == 0 || len(value) > 253 || value != strings.ToLower(value) || strings.HasSuffix(value, ".") {
+	if len(value) == 0 || len(value) > 253 {
 		return false
 	}
-	for _, label := range strings.Split(value, ".") {
+	for label := range strings.SplitSeq(value, ".") {
 		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 			return false
 		}

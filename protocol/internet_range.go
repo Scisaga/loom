@@ -34,6 +34,11 @@ func canonicalRangeName(name string) bool {
 	for rest := name; numeric && rest != ""; {
 		label, next, _ := strings.Cut(rest, ".")
 		rest = next
+		// Avoid allocating a parse error for the usual DNS label.
+		if label[0] < '0' || label[0] > '9' {
+			numeric = false
+			break
+		}
 		base := 10
 		if strings.HasPrefix(label, "0x") {
 			label = label[2:]
@@ -157,6 +162,9 @@ func parseInternetRule(rule InternetRule) (internetRule, error) {
 		}
 		return internetRule{}, errors.New("noncanonical Internet range prefix")
 	}
+	if !strings.Contains(text, ":") && canonicalRangeName(text) {
+		return internetRule{host: text}, nil
+	}
 	if host, port, err := net.SplitHostPort(text); err == nil {
 		number, err := strconv.ParseUint(port, 10, 16)
 		if err == nil && number > 0 && net.JoinHostPort(host, strconv.FormatUint(number, 10)) == text {
@@ -168,9 +176,6 @@ func parseInternetRule(rule InternetRule) (internetRule, error) {
 			}
 		}
 		return internetRule{}, errors.New("noncanonical Internet range endpoint")
-	}
-	if canonicalRangeName(text) {
-		return internetRule{host: text}, nil
 	}
 	return internetRule{}, errors.New("noncanonical Internet range rule")
 }
