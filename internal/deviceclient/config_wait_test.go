@@ -256,6 +256,82 @@ func TestConfigurationFollowRotatesAcrossOneIdleRound(t *testing.T) {
 	}
 }
 
+func TestConfigurationFollowThirdMemberReleasesSilentReusedChannel(t *testing.T) {
+	// Only the third member has the change. In round two the middle
+	// member accepts a second request on the same channel but never replies.
+	var calls [3]atomic.Int32
+	middle := make(chan net.Conn, 1)
+	silent, closed := make(chan struct{}), make(chan struct{})
+	next := make(chan control.DeviceViewEnvelope, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	handler := func(i int) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			n := calls[i].Add(1)
+			wait := r.Header.Get(control.DeviceConfigWaitHeader)
+			if wait == "" {
+				t.Error("rotation did not negotiate a wait")
+			}
+			if i == 1 && n == 1 {
+				middle <- w.(*deviceTunnelResponse).connection
+			}
+			switch {
+			case i == 1 && n == 2:
+				conn := w.(*deviceTunnelResponse).connection
+				if conn != <-middle {
+					t.Error("confirmed middle channel was not reused")
+				}
+				close(silent)
+				_, _ = io.Copy(io.Discard, conn)
+				close(closed)
+			case i == 2:
+				select {
+				case <-silent:
+					if n != 1 {
+						t.Error("repeated request for the new view")
+						return
+					}
+					writeDeviceResponse(t, w, <-next)
+				case <-ctx.Done():
+				}
+			default:
+				w.Header().Set(control.DeviceConfigDigestHeader, r.Header.Get(control.DeviceConfigDigestHeader))
+				w.Header().Set(control.DeviceConfigWaitHeader, wait)
+				w.WriteHeader(http.StatusNoContent)
+			}
+		}
+	}
+	fixture := newDeviceRequestFixture(t, handler(0), handler(1), handler(2))
+	next <- fixture.view(8)
+	follow := NewConfigurationFollow()
+	defer follow.Close()
+	binding := WithConfigurationFollow(fixture.context(ctx), follow)
+	before, err := os.ReadFile(fixture.store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for round, sequence := range []control.U64{7, 8} {
+		got, err := AwaitConfiguration(binding, fixture.store, uint64(round))
+		if err != nil || got.FactFrontier[0].Sequence != sequence {
+			t.Fatalf("round %d failed to return the expected authenticated view: %v", round, err)
+		}
+	}
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("fresh configuration did not close the silent channel")
+	}
+	for i, want := range []int32{1, 2, 1} {
+		if calls[i].Load() != want {
+			t.Fatalf("member %d served %d calls, want %d", i, calls[i].Load(), want)
+		}
+	}
+	after, err := os.ReadFile(fixture.store.path)
+	if err != nil || !bytes.Equal(before, after) || follow.next != (waitRotation{}) {
+		t.Fatal("read-only follow changed durable state or kept a stale channel")
+	}
+}
+
 func TestConfigurationFollowRejectsStaleAndDeniedHandoffs(t *testing.T) {
 	var count, dials atomic.Int32
 	fixture := newDeviceRequestFixture(t, func(w http.ResponseWriter, r *http.Request) {
