@@ -24,6 +24,8 @@ GO = {
             "TestDeviceConfigurationWaitConfirmsIntervalsOnlyOnRequest",
             "TestVerifiedRangeTableMatchesNativeCanonicalJSON",
             "TestInternetRangeVotingReusesOnlyVerifiedOriginals",
+            "TestRangeWriteCanonicalBytesAndRevalidation",
+            "TestRangeRuleArrayBoundsAndAllocations",
             "TestInternetRangeDeviceDeliveryAppliesDeltaFromAuthenticatedBase",
         ),
         "loom/internal/deviceclient": (

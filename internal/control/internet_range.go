@@ -81,8 +81,14 @@ func (definition InternetRangeDefinition) Validate() error {
 	if err := remove.Validate(); err != nil {
 		return fmt.Errorf("Internet range removals: %w", err)
 	}
-	for _, rule := range definition.Additions {
-		if _, duplicate := slices.BinarySearch(definition.Removals, rule); duplicate {
+	added, removed := definition.Additions, definition.Removals
+	for len(added) != 0 && len(removed) != 0 {
+		switch {
+		case added[0] < removed[0]:
+			added = added[1:]
+		case removed[0] < added[0]:
+			removed = removed[1:]
+		default:
 			return errors.New("Internet range cannot add and remove the same key")
 		}
 	}

@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"loom/protocol"
 )
 
 type contractField struct {
@@ -133,6 +135,10 @@ func (codec *contractCodec) append(body []byte, value reflect.Value) ([]byte, er
 		return append(body, '}'), nil
 	case reflect.Slice, reflect.Array:
 		body = append(body, '[')
+		if value.Type() == reflect.TypeFor[[]protocol.InternetRule]() {
+			body = appendValidatedRules(body, value.Interface().([]protocol.InternetRule), 1)
+			return append(body, ']'), nil
+		}
 		for index := range value.Len() {
 			if index != 0 {
 				body = append(body, ',')

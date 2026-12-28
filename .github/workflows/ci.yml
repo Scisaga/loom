@@ -46,8 +46,10 @@ jobs:
           sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" \
             TMPDIR=/ci go test -count=1 -json ./... | python3 scripts/client-cost/verify.py shared
 
-      - name: Record rule projection costs
-        run: go test ./internal/clientadapter -run '^$' -bench '^BenchmarkRuntimeRangeProjection$' -count=2 -benchmem
+      - name: Record rule write and projection costs
+        run: |
+          go test ./internal/control -run '^$' -bench '^BenchmarkRangeWrite120K$' -count=2 -benchmem
+          go test ./internal/clientadapter -run '^$' -bench '^BenchmarkRuntimeRangeProjection$' -count=2 -benchmem
 
       - name: Vet
         run: |

@@ -24,7 +24,9 @@ type InternetRangeValue struct {
 
 func (value InternetRangeValue) Validate() error {
 	digest, err := value.Edits.Digest()
-	if err != nil || value.Edits.Validate() != nil || value.Proposal.Validate() != nil ||
+	// Digest derives the canonical bytes from the current edits and runs
+	// their complete validator. Never reuse it across mutable inputs.
+	if err != nil || value.Proposal.Validate() != nil ||
 		value.Proposal.ChangesDigest != digest || len(value.Edits.Services) != len(value.Proposal.Services) ||
 		!reflect.DeepEqual(value.Proposal.Ownership, value.Edits.Ownership) {
 		return errors.New("range proposal lacks its exact canonical edits")

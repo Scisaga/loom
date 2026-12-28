@@ -251,6 +251,32 @@ func (codec *contractCodec) inspect(value reflect.Value, active map[contractVisi
 		if err := codec.inspectType(value.Type()); err != nil {
 			return err
 		}
+		// These fixed validators already descend to Value.Validate, which
+		// canonicalizes every edit to check the proposal digest. Keep the
+		// structural checks on the fields outside those exact bytes.
+		switch value.Type() {
+		case reflect.TypeFor[InternetRangeOperation]():
+			return codec.inspectRangeSubmission(value.Interface().(InternetRangeOperation).Payload, active)
+		case reflect.TypeFor[InternetRangeSubmission]():
+			return codec.inspectRangeSubmission(value.Interface().(InternetRangeSubmission), active)
+		case reflect.TypeFor[InternetRangeValue]():
+			return codec.inspect(reflect.ValueOf(value.Interface().(InternetRangeValue).Proposal), active)
+		case reflect.TypeFor[InternetRangeEdits]():
+			// Edits.Validate checks service IDs, presets, both pairs of
+			// explicit rule lists and the full grammar of each rule.
+			edits := value.Interface().(InternetRangeEdits)
+			for _, edit := range edits.Services {
+				if edit.Metadata != nil {
+					if err := codec.inspect(reflect.ValueOf(*edit.Metadata), active); err != nil {
+						return err
+					}
+				}
+			}
+			if edits.Ownership != nil {
+				return codec.inspect(reflect.ValueOf(edits.Ownership), active)
+			}
+			return nil
+		}
 		for _, field := range plan.fields {
 			fieldValue := value.Field(field.index)
 			if field.optional && (fieldValue.Kind() == reflect.Slice || fieldValue.Kind() == reflect.Map) && fieldValue.Len() == 0 {
@@ -282,6 +308,16 @@ func (codec *contractCodec) inspect(value reflect.Value, active map[contractVisi
 	case reflect.Slice, reflect.Array:
 		if value.Kind() == reflect.Slice && value.IsNil() {
 			return errors.New("contract collections must be explicit")
+		}
+		if value.Type() == reflect.TypeFor[[]protocol.InternetRule]() {
+			// Standalone lists still require the full scalar validator. Only
+			// the enclosing domain object decides whether order is significant.
+			for _, rule := range value.Interface().([]protocol.InternetRule) {
+				if err := rule.Validate(); err != nil {
+					return err
+				}
+			}
+			return nil
 		}
 		// encoding/json treats []byte as base64, which is not the collection
 		// representation. Public keys and secrets have explicit string codecs.

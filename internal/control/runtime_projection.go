@@ -15,8 +15,10 @@ func digestContractValue(domain string, value any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(append([]byte(domain), body...))
-	return "sha256:" + hex.EncodeToString(sum[:]), nil
+	hash := sha256.New()
+	hash.Write([]byte(domain))
+	hash.Write(body)
+	return "sha256:" + hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func localCandidate(service Service, policy NetworkPolicy, finalExit string, records ...DNSRecord) (RouteCandidate, error) {

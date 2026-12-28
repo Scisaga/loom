@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strconv"
 	"unicode/utf8"
+
+	"loom/protocol"
 )
 
 // This parser accepts the byte grammar emitted by the contract encoder. The
@@ -275,6 +277,14 @@ func (parser *contractJSONParser) typed(destination reflect.Value, codec *contra
 	case reflect.Slice, reflect.Array:
 		if !parser.take('[') {
 			return errors.New("contract collection must be an array")
+		}
+		if destination.Type() == reflect.TypeFor[[]protocol.InternetRule]() {
+			rules, err := parser.internetRules(depth)
+			if err != nil {
+				return err
+			}
+			destination.Set(reflect.ValueOf(rules))
+			return nil
 		}
 		if destination.Kind() == reflect.Slice {
 			destination.Set(reflect.MakeSlice(destination.Type(), 0, 0))
