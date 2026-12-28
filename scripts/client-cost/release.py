@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 EVIDENCE = ROOT / "deploy/evidence"
 SUITES = {
-    "android": ("shared", "native", "native-race", "mobile", "android-native", "android"),
+    "android": ("shared", "native", "native-race", "mobile", "android-native", "android", "instrumented"),
     "windows": ("shared", "native", "native-race", "windows"),
 }
 SCENARIOS = ("startup", "early-request", "rules", "revoke", "idle", "transfer", "playback",

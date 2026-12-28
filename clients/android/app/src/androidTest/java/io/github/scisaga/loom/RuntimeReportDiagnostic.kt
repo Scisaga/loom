@@ -39,9 +39,13 @@ internal suspend fun readRuntimeReportDiagnostic(context: Context, profileId: St
         val active = service?.let { field(it, "activeManagedProfile") as? ManagedProfile }
         val permission = service?.let { field(it, "runtimePermissionCurrent") == true } == true
         val ready = service?.let { field(it, "runtimeResourcesReady") == true } == true
-        val policiesCurrent = application?.selectors?.all {
-            it.policyID == if (it.selector == "access") preference.optString("policy_id")
-                else preference.optJSONObject("lan_policy_ids")?.optString(it.selector.removePrefix("local_network:")).orEmpty()
+        val choices = preference.getJSONObject("service_policy_ids")
+        val enabled = preference.getJSONArray("enabled_internet_service_ids")
+        val policiesCurrent = application?.selectors?.all { selected ->
+            val service = selected.selector.substringAfter(':', "")
+            val active = !selected.selector.startsWith("internet:") ||
+                (0 until enabled.length()).any { enabled.getString(it) == service }
+            active && choices.has(service) && selected.policyID == choices.getString(service)
         } == true
         @Suppress("UNCHECKED_CAST")
         val readback = application?.hasCompleteReadback(scopeNames,

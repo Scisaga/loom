@@ -209,6 +209,25 @@ ANDROID = {
         "reservedReadbackSkipsOnlyTheImmediateCheckAndAlwaysReleases",
     ),
 }
+INSTRUMENTED = {
+    "io.github.scisaga.loom.route.SelectorOperationInstrumentedTest": (
+        "startupPolicyChoiceConfirmsSuccessorBeforeCancelledServerReadIsReleased",
+        "blockedNativeReadDoesNotHoldReportOrStopAndCannotCommitAfterStop",
+        "committedPutWithLostReadbackDoesNotReportOldConfirmationAndCanRecover",
+        "sameViewPublicationDoesNotConfirmAnUnfinishedSelectorOperation",
+    ),
+    "io.github.scisaga.loom.ConnectionLayoutInstrumentedTest": (
+        "fixedExitPathsShowBothDirectionsAndOpenPhoneDetails",
+        "screenOffInboundUsesOneAccessibleDeviceSwitch",
+        "phoneOneProfileStartsDirectlyAndShowsSelectorWhenThereAreTwo",
+        "currentPathDetailsShowEveryServiceInOrderDuringReadbacks",
+        "serviceActionsShareTheNameRowAboveThePolicyGroup",
+        "tabletPathsExtendThePageAndSwitchesTrackTheRunningProfile",
+    ),
+    "io.github.scisaga.loom.security.EncryptedWaitReadInstrumentedTest": (
+        "observingAnUnchangedRecordCannotSupplyDataOrHideReplacement",
+    ),
+}
 
 
 def verify_go(suite, lines):
@@ -272,15 +291,64 @@ def verify_android(directory):
     return len(required)
 
 
+def verify_instrumented(lines):
+    """Read concatenated am instrument -w -r output from the selected guest runs."""
+    required = {(group, test) for group, cases in INSTRUMENTED.items() for test in cases}
+    pending = required.copy()
+    fields = {}
+    active = None
+    completed = total = 0
+    for line in lines:
+        line = line.rstrip("\r\n")
+        if line.startswith("INSTRUMENTATION_STATUS: "):
+            name, _, value = line.removeprefix("INSTRUMENTATION_STATUS: ").partition("=")
+            if name in ("class", "test", "numtests", "current", "id"):
+                if name in fields:
+                    raise ValueError("duplicate instrumentation field")
+                fields[name] = value
+        elif line.startswith("INSTRUMENTATION_STATUS_CODE: "):
+            key = fields.get("class"), fields.get("test")
+            code = line.removeprefix("INSTRUMENTATION_STATUS_CODE: ")
+            total = total or int(fields.get("numtests", "0"))
+            if (fields.get("id") != "AndroidJUnitRunner" or fields.get("numtests") != str(total)
+                    or not all(key) or completed >= total or fields.get("current") != str(completed + 1)):
+                raise ValueError("malformed instrumentation result")
+            if code == "1" and active is None:
+                active = key
+            elif code == "0" and active == key:
+                if key in required and key not in pending:
+                    raise ValueError(f"duplicate device test {key}")
+                pending.discard(key)
+                active = None
+                completed += 1
+            else:
+                raise ValueError(f"missing start, skipped or failed device test {key}")
+            fields.clear()
+        elif line.startswith("INSTRUMENTATION_CODE:"):
+            if line != "INSTRUMENTATION_CODE: -1" or fields or active or not total or completed != total:
+                raise ValueError("incomplete instrumentation run")
+            completed = total = 0
+        elif line.startswith(("INSTRUMENTATION_FAILED", "INSTRUMENTATION_ABORTED")):
+            raise ValueError("instrumentation failed")
+    if fields or total or pending:
+        raise ValueError(f"unfinished instrumentation or missing device passes {sorted(pending)}")
+    return len(required)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=(*GO, "android"))
-    parser.add_argument("results", nargs="?", type=Path, help="JUnit XML directory or go test -json log")
+    parser.add_argument("suite", choices=(*GO, "android", "instrumented"))
+    parser.add_argument("results", nargs="?", type=Path, help="JUnit XML directory, instrumentation output or go test -json log")
     args = parser.parse_args()
     if args.suite == "android":
         if not args.results:
             parser.error("Android requires the test result directory")
         count = verify_android(args.results)
+    elif args.suite == "instrumented":
+        if not args.results:
+            parser.error("instrumented requires AndroidJUnitRunner output")
+        with args.results.open(encoding="utf-8") as lines:
+            count = verify_instrumented(lines)
     elif args.results:
         with args.results.open("rb") as lines:
             count = verify_go(args.suite, lines)

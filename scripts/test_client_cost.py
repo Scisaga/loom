@@ -122,6 +122,30 @@ class ClientCostTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify.verify_go("demo", events)
 
+    def test_instrumentation_requires_each_guest_run_to_finish_without_skips(self):
+        self.assertIn("instrumented", release.SUITES["android"])
+
+        def result(name, code):
+            return ["INSTRUMENTATION_STATUS: id=AndroidJUnitRunner",
+                    "INSTRUMENTATION_STATUS: numtests=1",
+                    "INSTRUMENTATION_STATUS: current=1",
+                    "INSTRUMENTATION_STATUS: class=demo.Tests",
+                    "INSTRUMENTATION_STATUS: test=" + name,
+                    "INSTRUMENTATION_STATUS_CODE: " + str(code)]
+
+        end = ["INSTRUMENTATION_CODE: -1"]
+        first = result("select", 1) + result("select", 0) + end
+        second = result("layout", 1) + result("layout", 0) + end
+        with patch.object(verify, "INSTRUMENTED", {"demo.Tests": ("select", "layout")}):
+            self.assertEqual(verify.verify_instrumented(first + second), 2)
+            for trial in (first, first[:-1] + second, first + second[:-1], first + second * 2,
+                          first + result("layout", 0) + end,
+                          first + result("select", 1) + result("layout", 0) + end,
+                          first + result("layout", 1) + result("layout", -4) + end,
+                          first + result("layout", 1) + result("layout", -2) + end):
+                with self.assertRaises(ValueError):
+                    verify.verify_instrumented(trial)
+
     def test_android_skips_and_duplicate_reports_do_not_count_as_passes(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(verify, "ANDROID", {"Demo": ("wait",)}):
             root = Path(folder)

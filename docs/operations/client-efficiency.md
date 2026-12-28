@@ -241,6 +241,14 @@ Windows 分别核对安装版、便携 Mixed 和便携 TUN 重新打开受保护
 Android 通过 `clients/android/scripts/test-mobile-native.sh` 以测试覆盖文件核对真实 Box 构造、
 接管前关闭和平台拒绝。该测试的 Android 接口拒绝交付文件描述符，无须接管主机网络。
 
+Android 设备测试使用隔离模拟器和同一源码构建的调试应用、测试 APK。经正式入口加入测试网络，
+启用至少两个可同时运行的范围，其中一个获授两条可执行策略。正常停止后保留该身份。
+在手机宽度运行 `SelectorOperationInstrumentedTest` 全组、`EncryptedWaitReadInstrumentedTest`
+和 `ConnectionLayoutInstrumentedTest` 的手机及通用用例。平板宽度运行剩余的
+`tabletPathsExtendThePageAndSwitchesTrackTheRunningProfile`。按 `verify.py` 的 `INSTRUMENTED`
+名单选择用例，分别保留 `am instrument -w -r` 的完整原始输出。选择写入后只丢弃一个范围的回读，
+核对该范围暂不签报、其余范围保持确认，下次成功回读恢复完整报告。
+
 涉及监听资源、策略或传输恢复时，在授权的隔离测试机上用本次已审核制品执行
 `bash scripts/client-cost/linux-mixed.sh "$binary" "$sha256"`。启动器先比对完整摘要，
 每项测试在新建的用户、网络和挂载命名空间内运行，禁止切换到宿主网络重试。
@@ -271,6 +279,9 @@ python3 scripts/client-cost/release.py check android
 新发现的差异也放在同一张表，按提交或可复核的实验来源作为键。所有 `evidence` 和 Go 测试
 `checks` 以 `path` 指向相对 `deploy/evidence/` 的文件，`sha256` 绑定完整内容。
 Android 单元测试使用 `directory` 指向同一根下的报告目录，`reports` 列出每份 JUnit XML 文件名及完整摘要。
+Android 的 `instrumented` 用 `path` 和 `sha256` 绑定上述设备测试依次拼接的原始输出，
+可用 `python3 scripts/client-cost/verify.py instrumented "$log"` 复核。缺少前置条件而跳过、
+指定用例重复、单项失败和运行中断均不能计入通过。
 原生普通运行和竞态运行分别合并同一次构建的传输、QUIC 和拥塞控制日志，对应
 `native` 与 `native-race`。两个报告各自检查指定用例，不得重复引用同一份结果。
 核查时重新执行各目标的用例检查。签发脚本拒绝缺项、证据变化、源码不符或未核销的问题，

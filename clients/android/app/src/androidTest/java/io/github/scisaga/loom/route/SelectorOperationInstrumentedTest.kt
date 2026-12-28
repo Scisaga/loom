@@ -52,18 +52,24 @@ class SelectorOperationInstrumentedTest {
                 }
             }
         }
-        val originalPolicy = JSONObject(Loomcore.androidPreference(joined.original).decodeToString()).optString("policy_id")
-        val replacement = policies.firstOrNull { it.getString("id") != originalPolicy &&
-            policies.any { original -> original.getString("id") == originalPolicy &&
-                original.getString("service_id") == it.getString("service_id") } }
-        assumeTrue("requires two authorized Internet Policies of one Service", replacement != null)
-        val next = checkNotNull(replacement)
+        val original = JSONObject(Loomcore.androidPreference(joined.original).decodeToString())
+        val choices = original.getJSONObject("service_policy_ids")
+        val enabled = original.getJSONArray("enabled_internet_service_ids")
+        val next = policies.firstOrNull { policy ->
+            val service = policy.getString("service_id")
+            (0 until enabled.length()).any { enabled.getString(it) == service } &&
+                choices.getString(service) != policy.getString("id")
+        }
+        assumeTrue("requires two authorized Internet Policies of one enabled Service", next != null)
+        val service = checkNotNull(next).getString("service_id")
+        val originalPolicy = choices.getString(service)
+        val expected = Loomcore.androidPreference(Loomcore.chooseAndroidPolicy(joined.original, next.getString("id")))
         SelectorServer(joined.profile).use { server ->
             val blocked = server.blockNextRead(holdAfterClose = true)
             val applying = async { runCatching { joined.routing.applyToRunning(joined.id, joined.profile) } }
             try {
                 await(blocked.entered, "startup did not reach its real loopback GET")
-                joined.routing.select(joined.id, next.getString("service_id"), next.getString("id"))
+                joined.routing.select(joined.id, service, next.getString("id"))
                 await(blocked.closed, "new Policy did not cancel the startup socket before the old server completed")
                 assertTrue(withTimeout(2_000) { applying.await() }.exceptionOrNull() is SelectionSuperseded)
                 withTimeout(10_000) {
@@ -71,8 +77,10 @@ class SelectorOperationInstrumentedTest {
                         JSONArray(joined.reportCurrent().selections.decodeToString()).length() == 0) delay(10)
                 }
                 assertEquals("old server must still be held after successor complete CAS/readback", 1L, blocked.release.count)
-                assertEquals(next.getString("id"), JSONObject(Loomcore.androidPreference(checkNotNull(joined.identity.state()))
-                    .decodeToString()).getString("policy_id"))
+                val saved = Loomcore.androidPreference(checkNotNull(joined.identity.state()))
+                assertEquals(next.getString("id"), JSONObject(saved.decodeToString())
+                    .getJSONObject("service_policy_ids").getString(service))
+                assertTrue("another service changed", expected.contentEquals(saved))
                 blocked.release.countDown()
                 server.assertHealthy()
             } finally {
@@ -120,21 +128,21 @@ class SelectorOperationInstrumentedTest {
         SelectorServer(joined.profile).use { server ->
             try {
                 val initial = withTimeout(10_000) { joined.routing.applyToRunning(joined.id, joined.profile) }
-                assertTrue("joined profile must provide an executable selection for this regression", initial.selectors.isNotEmpty())
-                assertTrue(JSONArray(joined.report().selections.decodeToString()).length() > 0)
-                // Explicit reapplication must PUT; its subsequent GET loses the reply.
-                server.rejectAll()
-                val committed = server.loseReadbackAfterNextPut()
-                val failed = runCatching {
-                    withTimeout(10_000) { joined.routing.applyToRunning(joined.id, joined.profile) }
-                }
-                assertTrue("the simulated post-PUT readback fault was not observed", failed.isFailure)
-                await(committed, "no selection PUT committed before the readback failed")
-                assertEquals("an ended IO call is not a confirmed selection", 0,
-                    JSONArray(joined.report().selections.decodeToString()).length())
+                val before = joined.report()
+                assertTrue(before.applicationComplete)
+                val confirmed = before.confirmedScopes()
+                assertTrue("requires independent running services", confirmed.size >= 2)
+                val affected = initial.selectors.first { it.selector in confirmed }.selector
+                val lost = server.rejectAndLoseReadbackAfterPut(affected)
                 withTimeout(10_000) { joined.routing.applyToRunning(joined.id, joined.profile) }
-                assertTrue("a later complete readback must restore confirmation",
-                    JSONArray(joined.report().selections.decodeToString()).length() > 0)
+                await(lost, "no readback lost after committing the selected scope")
+                val partial = joined.report()
+                assertFalse(partial.applicationComplete)
+                assertEquals(confirmed - affected, partial.confirmedScopes())
+                withTimeout(10_000) { joined.routing.applyToRunning(joined.id, joined.profile) }
+                val restored = joined.report()
+                assertTrue(restored.applicationComplete)
+                assertEquals(confirmed, restored.confirmedScopes())
                 joined.assertIdentityPreserved()
                 server.assertHealthy()
             } finally {
@@ -172,6 +180,12 @@ class SelectorOperationInstrumentedTest {
                 applying.cancel()
             }
         }
+    }
+
+    private fun RuntimeReportData.confirmedScopes(): Set<String> {
+        val rows = JSONArray(selections.decodeToString())
+        return (0 until rows.length()).map { rows.getJSONObject(it).getString("scope") }.toSet()
+            .also { assertEquals(rows.length(), it.size) }
     }
 
     private fun joinedProfile(): JoinedProfile {
@@ -219,6 +233,12 @@ class SelectorOperationInstrumentedTest {
         private val snapshots = linkedMapOf<String, JSONObject>()
         private var revision = 0
         private val permissions = permissionSnapshots()
+        // The test server stands in for the native process. Only its startup
+        // document contains the table, independently of selector permissions.
+        private val rangeSnapshot = JSONObject(Loomcore.androidNativeResourceBase(checkNotNull(profile.nativeConfig)))
+            .optJSONObject("loom_internet_ranges")?.let {
+                JSONObject().put("revision", "demo-ranges").put("config_hash", hash(it))
+            }
         private val senderTemplates = source.getJSONArray("outbounds").objects().filter {
             it.has("execution") && (it.optString("type") == "hysteria2" ||
                 it.optString("type") == "direct" && it.optString("detour") == "wg-shared")
@@ -229,7 +249,8 @@ class SelectorOperationInstrumentedTest {
             .put("authorization_revisions", JSONObject()).put("desired_config_hash", "").put("config_hash", "")
             .put("outbounds", JSONObject()).put("described_outbounds", JSONObject()).put("forwarding", JSONObject()).put("wireguard", false)
         private var blocked: BlockedRead? = null
-        private var committed: CountDownLatch? = null
+        private var affected: String? = null
+        private val lost = CountDownLatch(1)
         private var loseReadback = false
         @Volatile private var stopping = false
         @Volatile private var active: Socket? = null
@@ -257,12 +278,11 @@ class SelectorOperationInstrumentedTest {
             BlockedRead(holdAfterClose).also { check(blocked == null); blocked = it; gates += it }
         }
 
-        fun rejectAll() = synchronized(lock) {
-            snapshots.keys.toList().forEach { snapshots[it] = rejected() }
-        }
-
-        fun loseReadbackAfterNextPut(): CountDownLatch = synchronized(lock) {
-            CountDownLatch(1).also { check(committed == null); committed = it }
+        fun rejectAndLoseReadbackAfterPut(scope: String): CountDownLatch = synchronized(lock) {
+            check(affected == null && snapshots.containsKey(scope))
+            snapshots[scope] = rejected()
+            affected = scope
+            lost
         }
 
         fun assertHealthy() {
@@ -296,6 +316,11 @@ class SelectorOperationInstrumentedTest {
                 offset += count
             }
             when {
+                request[1] == "/loom/internet-ranges" -> {
+                    check(request[0] == "GET") { "policy selection must not rewrite the range table" }
+                    reply(socket, checkNotNull(rangeSnapshot).toString())
+                    return
+                }
                 request[1] == "/loom/resources" -> {
                     val response = synchronized(lock) {
                         if (request[0] == "GET") resources.toString()
@@ -335,7 +360,12 @@ class SelectorOperationInstrumentedTest {
                     return
                 }
                 val response = synchronized(lock) {
-                    if (loseReadback) { loseReadback = false; null }
+                    if (loseReadback && selector == affected) {
+                        affected = null
+                        loseReadback = false
+                        lost.countDown()
+                        null
+                    }
                     else snapshots.getOrPut(selector) { rejected() }.toString()
                 }
                 if (response != null) reply(socket, response)
@@ -373,7 +403,7 @@ class SelectorOperationInstrumentedTest {
                     .put("policy_id", desired.getString("policy_id")).put("choices", desired.getJSONObject("choices"))
                     .put("revision", "demo-${++revision}").also {
                         snapshots[selector] = it
-                        committed?.let { latch -> loseReadback = true; latch.countDown(); committed = null }
+                        if (selector == affected) loseReadback = true
                     }.toString()
             }
             reply(socket, response)
