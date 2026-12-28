@@ -16,6 +16,7 @@ if [[ -n "${LOOM_WINDOWS_SIGN_CERT:-}" || -n "${LOOM_WINDOWS_TIMESTAMP_URL:-}" |
     echo "signed builds require LOOM_WINDOWS_SIGN_CERT and LOOM_WINDOWS_TIMESTAMP_URL" >&2
     exit 1
   fi
+  python3 scripts/client-cost/release.py check windows
   command -v powershell.exe >/dev/null
   command -v wslpath >/dev/null
 fi

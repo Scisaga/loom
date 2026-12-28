@@ -4,6 +4,8 @@ set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 android_root=$(cd -- "$script_dir/.." && pwd)
 repo_root=$(cd -- "$android_root/../.." && pwd)
+python3 "$repo_root/scripts/client-cost/release.py" check android
+
 signing_env=${LOOM_ANDROID_SIGNING_ENV_FILE:-"$repo_root/deploy/android/android-signing.env"}
 
 if [[ ! -r "$signing_env" ]]; then
@@ -39,7 +41,7 @@ fi
 source_commit=$(git -C "$repo_root" rev-parse HEAD)
 # The AAR directly imports the root module's control, deviceclient and transport
 # packages as well as the mobile module. Include staged edits and module inputs.
-release_inputs=(mobile/loomcore clients/android internal protocol go.mod go.sum scripts/prepare-sing-box.py third_party/sing-box)
+release_inputs=(mobile/loomcore clients/android internal protocol go.mod go.sum scripts/prepare-sing-box.py scripts/client-cost third_party/sing-box)
 if ! git -C "$repo_root" diff --quiet HEAD -- "${release_inputs[@]}"; then
     echo "Android release inputs differ from source commit $source_commit" >&2
     exit 1

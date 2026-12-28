@@ -18,15 +18,39 @@ GO = {
             "TestDeviceConfigurationWaitDoesNotAdvertiseOnAnImmediateRead",
             "TestDeviceConfigurationWaitEndsOnClientDisconnect",
             "TestDeviceConfigurationWaitConfirmsIntervalsOnlyOnRequest",
+            "TestVerifiedRangeTableMatchesNativeCanonicalJSON",
         ),
         "loom/internal/deviceclient": (
             "TestConfigurationFollowDetectsChangedRangeFilesWithoutAuthorizingContent",
             "TestConfigurationFollowRejectsStaleAndDeniedHandoffs",
             "TestConfigurationFollowNeverRenewsAnUnusedSocket",
             "TestAwaitConfigurationDoesNotLetUnchangedMemberCancelFreshEnvelope",
+            "TestVerifiedRangeReadRequiresExactFileSize",
+            "TestDecodedInternetRangeCacheKeepsLargeRulesWithinBudget",
+            "TestVerifiedRangeReadRereadsTheFileAndKeepsRulesOwned",
+        ),
+        "loom/internal/clientruntime": (
+            "TestWindowsNativeResourceBaseKeepsCertifiedTemplateAndCapture",
+            "TestWindowsRangeCaptureMatchesCompleteAuthorization",
         ),
         "loom/internal/clientadapter": (
+            "TestScopedServiceSetPreservesAccessFacilities",
+            "TestNativeResourceBaseSeparatesAuthorityFromSenderDescriptions",
+            "TestSenderAdditionAndRevocationDoNotReplaceStableFacilities",
+            "TestResourceDescriptionsConfirmWithoutMaterializingUnusedSenders",
             "TestQuietStandbyHoldsUnneededProbeWithoutRenewingItsSample",
+            "TestShortLivedSelectorsReleaseCompletedControlConnections",
+            "TestInternetTargetAndServiceGrantsArePermissionOnlyUpdates",
+            "TestResourceProjectionsPreserveRangeOwnership",
+            "TestRuntimeDocumentRejectsAmbiguousProjections",
+            "TestRangeApplicationConfirmsCurrentContent",
+            "TestRangeApplicationRejectsDifferentFacilitiesBeforeIO",
+            "TestRuntimeRangeFieldPreservesExactValue",
+            "TestRuntimeConfigKeepsRulesOutOfHostAndConfirmsBeforeUse",
+            "TestRuntimeConfigSharesOnlyIdenticalRangeBytes",
+            "TestNativeRangeDigestUsesActualProcessKeyEncoding",
+            "TestNativeRangeServicesCompareDecodedKeysOnly",
+            "TestRangeProjectionDoesNotAllocatePerRule",
         ),
     },
     "windows": {
@@ -41,9 +65,16 @@ GO = {
             "TestAndroidDeviceRequestCancellationDuringCall",
             "TestAndroidReportReservationDoesNotChangeActiveProfileOrPermitStaleWrites",
             "TestOnlyConfigurationWaitSuppressesClientTCPKeepalive",
+            "TestAndroidNamedPolicyReusesOnlyUnchangedSource",
+            "TestMissingAndroidProjectionCannotPrepareOrAuthorize",
+            "TestAndroidCaptureKeepsVerifiedRangesAcrossLocalEdits",
+            "TestInternetOnlyActivationUsesTheAuthenticatedProjection",
         ),
     },
     "android-native": {
+        "github.com/sagernet/sing-box/experimental/libbox": (
+            "TestLoomCaptureRequiresExplicitActivation",
+        ),
         "github.com/sagernet/sing-box/common/nodeservice": (
             "TestScreenOffDrainsOnlyAdmittedStreams",
         ),
@@ -89,6 +120,15 @@ GO = {
     },
 }
 ANDROID = {
+    "io.github.scisaga.loom.vpn.RuntimeResourceApplicationTest": (
+        "pendingInitialReadbackDoesNotBlockReportOrStopAndCannotPublishForStoppedSession",
+        "onlyFirstConfirmedSelectionPublishesConnectedAndLaterMeasurementsKeepItConnected",
+        "resourceCompletionCannotReplacePermissionConfirmation",
+    ),
+    "io.github.scisaga.loom.enrollment.ManagedProfileStoreTest": (
+        "internetOnlyStartReusesCurrentProjectionButChecksProtectedIdentity",
+        "websiteOrLocalServiceStartRequiresUnderlayPreparation",
+    ),
     "io.github.scisaga.loom.vpn.RuntimeConfigurationLoopTest": (
         "continuedWaitResetsRetryAndDoesNotCrossBindingOrSessionChanges",
         "networkLossCancelsAnActiveWaitAndTheNextBindingResumesImmediately",
@@ -107,6 +147,8 @@ ANDROID = {
 def verify_go(suite, lines):
     expected = GO[suite]
     needed = {(package, test) for package, tests in expected.items() for test in (*tests, None)}
+    required = needed.copy()
+    started = set()
     logs = defaultdict(list)
     failed = set()
     for line in lines:
@@ -124,8 +166,20 @@ def verify_go(suite, lines):
             logs[package].append(event["Output"])
         if action in ("fail", "build-fail"):
             failed.add(package)
-        if action == "pass":
-            needed.discard((package, test))
+        key = package, test
+        if key in required:
+            if action == ("start" if test is None else "run"):
+                if key in started or (test and (package, None) not in started):
+                    failed.add(package)
+                started.add(key)
+            elif action == "skip":
+                failed.add(package)
+            elif action == "pass":
+                if key not in started or key not in needed or (test and (package, None) not in needed):
+                    failed.add(package)
+                needed.discard(key)
+        if action == "skip" and test and (package, test.split("/")[0]) in required:
+            failed.add(package)
         if test is None and action in ("pass", "skip"):
             logs.pop(package, None)
     for output in logs.values():

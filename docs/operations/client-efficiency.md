@@ -230,3 +230,31 @@ Git 忽略的部署材料、测量、签名包和构建输入须另行原位保�
 逐项检查脚本引用、依赖和使用情况后，`clean "$archive" --sha256 "$digest" --tree "$index"`
 会重做整批恢复验证，只移除指定的、未锁定且源码完全相符的干净 out 工作树。存在忽略文件、
 未提交修改或进程使用时保留，分支需另行核对。工作站保留归档、原始证据与复跑依赖，不清空共享缓存。
+
+## 客户端制品的继承检查
+
+共享、Android、Windows 和原生用例由 `scripts/client-cost/verify.py` 对照实际测试日志。
+Go 日志必须包含包开始、指定用例的运行及通过、包通过，拒绝重复、遗漏、跳过和失败。
+原生数据面分别保留传输、Hy2 及 QUIC 拥塞控制用例，普通与竞态两次运行分别核对。
+Android 通过 `clients/android/scripts/test-mobile-native.sh` 以测试覆盖文件核对真实 Box 构造、
+接管前关闭和平台拒绝。该测试的 Android 接口拒绝交付文件描述符，无须接管主机网络。
+
+`scripts/client-cost/history.json` 只列历史行为来源。用例和归档中的实测决定继承结果。
+签发正式制品前在源码根目录按目标生成本次核查表。以下示例的目标也可换为 `windows`。
+仅在首次填表时生成，避免覆盖已完成的核查。
+
+```bash
+review=deploy/evidence/client-efficiency/$(git rev-parse HEAD)
+mkdir -p -m 0700 "$review"
+(umask 077; set -C; python3 scripts/client-cost/release.py plan android > "$review/android.json")
+python3 scripts/client-cost/release.py check android
+```
+
+在 `review` 中逐项填写结论、依据与受保护证据。历史变化使用 `retained`、`reimplemented`、
+`retired` 或 `unaffected`，分别说明入口、实现、测试和实测，或淘汰及不影响本制品的依据。
+业务场景须经实际验收才可写 `passed`。尚未验证或仍有重要回归的行保持 `pending`。
+新发现的差异也放在同一张表，按提交或可复核的实验来源作为键。所有 `evidence` 和 Go 测试
+`checks` 以 `path` 指向相对 `deploy/evidence/` 的文件，`sha256` 绑定完整内容。
+Android 单元测试使用 `directory` 指向同一根下的报告目录，`reports` 列出每份 JUnit XML 文件名及完整摘要。
+核查时重新执行各目标的用例检查。签发脚本拒绝缺项、证据变化、源码不符或未核销的问题。
+签发后继续验签并核对实际分发及进程回读。

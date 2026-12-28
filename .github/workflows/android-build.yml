@@ -54,7 +54,7 @@ jobs:
           sdkmanager "platforms;android-35" "build-tools;35.0.1" "ndk;28.0.13004108"
       - name: Test shared mobile trust core
         shell: bash
-        run: go -C mobile/loomcore test -json ./... | python3 scripts/client-cost/verify.py mobile
+        run: go -C mobile/loomcore test -count=1 -json ./... | python3 scripts/client-cost/verify.py mobile
       - name: Test emulator-only smoke guard
         run: |
           clients/android/scripts/test-emulator-smoke-preflight.sh
@@ -65,9 +65,7 @@ jobs:
       - name: Verify node reception and TUN teardown in the Android source tree
         shell: bash
         run: |
-          go -C clients/android/.build/sing-box-patched test -json -tags with_gvisor,http2legacy \
-            -run '^Test(ScreenOffDrainsOnlyAdmittedStreams|FilteredReaderStopsBeforeDescriptorRelease)$' \
-            ./common/nodeservice github.com/sagernet/sing-tun |
+          clients/android/scripts/test-mobile-native.sh |
             python3 scripts/client-cost/verify.py android-native
       - name: Build and unit test APK
         working-directory: clients/android

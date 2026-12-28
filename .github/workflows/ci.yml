@@ -44,7 +44,10 @@ jobs:
           sudo mkdir -m 0700 /ci
           test "$(sudo stat -c '%u:%g:%a' /ci)" = 0:0:700
           sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" \
-            TMPDIR=/ci go test -json ./... | python3 scripts/client-cost/verify.py shared
+            TMPDIR=/ci go test -count=1 -json ./... | python3 scripts/client-cost/verify.py shared
+
+      - name: Record rule projection costs
+        run: go test ./internal/clientadapter -run '^$' -bench '^BenchmarkRuntimeRangeProjection$' -count=2 -benchmem
 
       - name: Vet
         run: |
@@ -104,7 +107,7 @@ jobs:
       - name: Test and build pinned native data plane
         run: |
           python3 scripts/test-native-dataplane.py
-          cat out/native-dataplane-tests/run-*/logs/{execution-and-transports,quic-congestion}.log |
+          cat out/native-dataplane-tests/run-*/logs/{execution-and-transports,quic,quic-congestion}.log |
             python3 scripts/client-cost/verify.py native
 
       - name: Add native test summary
@@ -147,7 +150,7 @@ jobs:
       - name: Native client tests
         shell: bash
         run: |
-          go test -json -vet=off ./clients/windows ./internal/clientadapter ./internal/clientmodel ./internal/clientruntime ./internal/clientsecret ./internal/clientjoin ./internal/deviceclient |
+          go test -count=1 -json -vet=off ./clients/windows ./internal/clientadapter ./internal/clientmodel ./internal/clientruntime ./internal/clientsecret ./internal/clientjoin ./internal/deviceclient |
             python scripts/client-cost/verify.py windows
       - name: Vet client packages
         run: go vet -unsafeptr=false ./clients/windows ./internal/clientadapter ./internal/clientmodel ./internal/clientruntime ./internal/clientsecret ./internal/clientjoin ./internal/deviceclient

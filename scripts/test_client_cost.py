@@ -22,6 +22,7 @@ def load(name):
 lineage = load("lineage")
 playback = load("playback")
 verify = load("verify")
+release = load("release")
 
 
 class PlaybackTests(unittest.TestCase):
@@ -109,8 +110,13 @@ class ClientCostTests(unittest.TestCase):
         def event(test=None, action="pass", package="demo"):
             return json.dumps({"Package": package, "Test": test, "Action": action})
         with patch.object(verify, "GO", {"demo": {"demo": ("TestWait",)}}):
-            self.assertEqual(verify.verify_go("demo", [event("TestWait"), event()]), 1)
-            for events in ([event("TestWait")], [event("TestWait", "skip"), event()],
+            start = [event(action="start"), event("TestWait", "run")]
+            passed = [*start, event("TestWait"), event()]
+            self.assertEqual(verify.verify_go("demo", passed), 1)
+            for events in (passed * 2, passed[2:], passed[1:], passed[:-1],
+                           [*start, event("TestWait/early", "skip"), *passed[2:]],
+                           [*start, event("TestWait", "skip"), *passed[2:]],
+                           [*start, event(), event("TestWait")], [event("TestWait")], [event("TestWait", "skip"), event()],
                            [event("TestWait", package="another"), event()],
                            [event("TestWait"), event("TestFailure", "fail"), event()]):
                 with self.assertRaises(ValueError):
@@ -130,6 +136,41 @@ class ClientCostTests(unittest.TestCase):
             ET.ElementTree(case).write(root / "TEST-demo.xml")
             with self.assertRaises(ValueError):
                 verify.verify_android(root)
+
+
+class ReleaseTests(unittest.TestCase):
+    def test_candidate_history_and_unresolved_rows_block_signing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plan = release.template("demo-commit", "windows")
+            self.assertEqual(len(plan["review"]), 83 + len(release.SCENARIOS))
+            for source in ("demo-commit", "demo-other"):
+                with self.assertRaises(ValueError):
+                    release.check(plan, source, "windows", root)
+            del plan["review"]["startup"]
+            with self.assertRaisesRegex(ValueError, "missing review entries"):
+                release.check(plan, "demo-commit", "windows", root)
+
+    def test_reports_are_pinned_and_replayed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / "demo-report"
+            report.write_text("demo")
+            link = dict(path=report.name, sha256=release.file_digest(report))
+            plan = release.template("demo-commit", "windows")
+            for name, row in plan["review"].items():
+                row.update(outcome="passed" if name in release.SCENARIOS else "retained",
+                           reason="demo", evidence=link)
+            plan["checks"] = dict.fromkeys(release.SUITES["windows"], link)
+            with patch.object(release.subprocess, "run") as invoke:
+                release.check(plan, "demo-commit", "windows", root)
+                self.assertEqual([c.args[0][2] for c in invoke.call_args_list], ["shared", "native", "windows"])
+            with self.assertRaises(subprocess.CalledProcessError):
+                with patch.object(release.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "verify")):
+                    release.check(plan, "demo-commit", "windows", root)
+            report.write_text("changed")
+            with self.assertRaisesRegex(ValueError, "evidence changed"):
+                release.check(plan, "demo-commit", "windows", root)
 
 
 class NodeMemoryTests(unittest.TestCase):
@@ -157,6 +198,16 @@ class NodeMemoryTests(unittest.TestCase):
         self.assertIsNone(last["lifetime_peak_bytes"])
         self.assertEqual(last["stat_bytes"], dict(anon=4096, file=3072, shmem=1024))
         self.assertEqual(last["sockets"], 3)
+
+    def test_connections_belong_to_the_process_and_exclude_listeners(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            net = Path(tmp)
+            for name in ("tcp", "udp", "tcp6", "udp6"):
+                (net / name).write_text("sl local_address rem_address st inode\n"
+                                        "0: - - 0A - - - - - 10\n1: - - 01 - - - - - 11\n"
+                                        "2: - - 01 - - - - - 12\n")
+            self.assertEqual(self.memory.owned_sockets(net, {"10", "11"}),
+                             {"tcp": 1, "udp": 2, "tcp6": 1, "udp6": 2})
 
     def test_memory_stat_requires_anon_and_file_and_preserves_available_details(self):
         with tempfile.TemporaryDirectory() as tmp:
