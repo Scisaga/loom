@@ -709,17 +709,39 @@ new file mode 100644
 +	})
 +}
 diff --git a/experimental/libbox/service.go b/experimental/libbox/service.go
+index 8d42d26..3160dd7 100644
 --- a/experimental/libbox/service.go
 +++ b/experimental/libbox/service.go
-@@ -12,6 +12,7 @@
+@@ -10,8 +10,11 @@ import (
+ 	"syscall"
+ 	"time"
  
++	"loom/mobile/loomcore"
++
  	"github.com/sagernet/sing-box"
  	"github.com/sagernet/sing-box/adapter"
 +	"github.com/sagernet/sing-box/common/nodeservice"
  	"github.com/sagernet/sing-box/common/process"
  	"github.com/sagernet/sing-box/common/urltest"
  	C "github.com/sagernet/sing-box/constant"
-@@ -80,6 +81,12 @@
+@@ -43,6 +46,16 @@ type BoxService struct {
+ 	servicePauseFields
+ }
+ 
++// NewLoomService binds the already authenticated host and its range table
++// within the same Go runtime. Only the immutable handle crosses JNI.
++func NewLoomService(config *loomcore.AndroidRuntimeConfig, platformInterface PlatformInterface) (*BoxService, error) {
++	body, err := loomcore.AndroidNativeResourceBase(config)
++	if err != nil {
++		return nil, err
++	}
++	return NewService(body, platformInterface)
++}
++
+ func NewService(configContent string, platformInterface PlatformInterface) (*BoxService, error) {
+ 	ctx := box.Context(context.Background(), include.InboundRegistry(), include.OutboundRegistry(), include.EndpointRegistry())
+ 	ctx = filemanager.WithDefault(ctx, sWorkingPath, sTempPath, sUserID, sGroupID)
+@@ -80,6 +93,48 @@ func NewService(configContent string, platformInterface PlatformInterface) (*Box
  	}, nil
  }
  
@@ -729,6 +751,94 @@ diff --git a/experimental/libbox/service.go b/experimental/libbox/service.go
 +	}
 +}
 +
++// StartLoom prepares this Box and all local control endpoints. The Android
++// lifecycle serializes activation with Close and checks the selection again
++// before taking over traffic. No packet is captured or queued in between.
++func (s *BoxService) StartLoom() error {
++	var found bool
++	for _, inbound := range s.instance.Inbound().Inbounds() {
++		if inbound.Type() != C.TypeTun {
++			continue
++		}
++		tun, ok := inbound.(interface{ DeferPlatformTun() error })
++		if !ok || found {
++			return E.New("expected one Android platform TUN")
++		}
++		if err := tun.DeferPlatformTun(); err != nil {
++			return err
++		}
++		found = true
++	}
++	if !found {
++		return E.New("missing Android platform TUN")
++	}
++	return s.Start()
++}
++
++func (s *BoxService) StartLoomTun() error {
++	if err := s.ctx.Err(); err != nil {
++		return err
++	}
++	for _, inbound := range s.instance.Inbound().Inbounds() {
++		if tun, ok := inbound.(interface{ StartPlatformTun() error }); ok {
++			return tun.StartPlatformTun()
++		}
++	}
++	return E.New("missing Android platform TUN")
++}
++
  func (s *BoxService) Start() error {
  	if sFixAndroidStack {
  		var err error
+diff --git a/protocol/tun/inbound.go b/protocol/tun/inbound.go
+index 00cc056..0174767 100644
+--- a/protocol/tun/inbound.go
++++ b/protocol/tun/inbound.go
+@@ -36,11 +36,12 @@ func RegisterInbound(registry *inbound.Registry) {
+ }
+ 
+ type Inbound struct {
+-	tag            string
+-	ctx            context.Context
+-	router         adapter.Router
+-	networkManager adapter.NetworkManager
+-	logger         log.ContextLogger
++	deferredPlatformTun bool
++	tag                 string
++	ctx                 context.Context
++	router              adapter.Router
++	networkManager      adapter.NetworkManager
++	logger              log.ContextLogger
+ 	//nolint:staticcheck
+ 	inboundOptions              option.InboundOptions
+ 	tunOptions                  tun.Options
+@@ -296,7 +297,29 @@ func (t *Inbound) Tag() string {
+ 	return t.tag
+ }
+ 
++func (t *Inbound) DeferPlatformTun() error {
++	if t.platformInterface == nil || t.deferredPlatformTun || t.tunIf != nil {
++		return E.New("invalid platform TUN preparation")
++	}
++	t.deferredPlatformTun = true
++	return nil
++}
++
++func (t *Inbound) StartPlatformTun() error {
++	if !t.deferredPlatformTun {
++		return E.New("platform TUN was not prepared")
++	}
++	t.deferredPlatformTun = false
++	if err := t.Start(adapter.StartStateStart); err != nil {
++		return err
++	}
++	return t.Start(adapter.StartStatePostStart)
++}
++
+ func (t *Inbound) Start(stage adapter.StartStage) error {
++	if t.deferredPlatformTun {
++		return nil
++	}
+ 	switch stage {
+ 	case adapter.StartStateStart:
+ 		if C.IsAndroid && t.platformInterface == nil {

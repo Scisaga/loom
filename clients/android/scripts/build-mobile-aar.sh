@@ -85,7 +85,7 @@ shared_body = shared.read_bytes()
 if provenance["patch_sha256"] != hashlib.sha256(shared_body).hexdigest():
     raise ValueError("Android source must derive from the verified common patch")
 provenance["patch_sha256"] = hashlib.sha256(shared_body + android.read_bytes()).hexdigest()
-provenance["artifact_version"] = "1.11.4-loom.105"
+provenance["artifact_version"] = "1.11.4-loom.106"
 record.write_text(json.dumps(provenance, sort_keys=True))
 PY
 sing_box_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["artifact_version"])' "$source_dir/.loom-source-provenance.json")
@@ -96,7 +96,6 @@ env GOTOOLCHAIN="$go_toolchain" GOBIN="$go_bin" GOPATH="$go_path" GOCACHE="$go_c
     go install "github.com/sagernet/gomobile/cmd/gomobile@$gomobile_version"
 env GOTOOLCHAIN="$go_toolchain" GOBIN="$go_bin" GOPATH="$go_path" GOCACHE="$go_cache" \
     go install "github.com/sagernet/gomobile/cmd/gobind@$gomobile_version"
-GOWORK=off GOTOOLCHAIN="$go_toolchain" go -C "$source_dir" mod tidy
 (
     cd "$source_dir"
     env GOTOOLCHAIN="$go_toolchain" GOWORK=off PATH="$go_bin:$PATH" GOPATH="$go_path" GOCACHE="$go_cache" \
@@ -107,17 +106,11 @@ GOWORK=off GOTOOLCHAIN="$go_toolchain" go -C "$source_dir" mod tidy
 # 和一个 Go runtime。共享核心直接复用唯一的 control/deviceclient 契约与 transport。
 GOWORK=off GOTOOLCHAIN="$go_toolchain" go -C "$source_dir" mod edit \
     -replace="loom/mobile/loomcore=$repo_dir/mobile/loomcore" \
-    -replace="loom=$repo_dir"
-GOWORK=off GOTOOLCHAIN="$go_toolchain" go -C "$source_dir" get loom/mobile/loomcore@v0.0.0
-# 根模块会在首次上游 tidy 后提高已选 x/* 版本；应用两个本地 replace 后刷新摘要。
-GOWORK=off GOTOOLCHAIN="$go_toolchain" go -C "$source_dir" mod tidy
-# tidy 看不到 gomobile 命令行 bind 目标；刷新传递摘要后显式保留两个本地模块。
-GOWORK=off GOTOOLCHAIN="$go_toolchain" go -C "$source_dir" mod edit \
-    -require="loom@v0.0.0" \
+    -replace="loom=$repo_dir" \
     -require="loom/mobile/loomcore@v0.0.0"
-# The bind targets are outside sing-box sources; retain their complete module
-# checksums after tidy prunes packages it does not compile itself.
-GOWORK=off GOTOOLCHAIN="$go_toolchain" go -C "$source_dir" mod download all
+# libbox consumes the runtime handle directly. Resolve both local modules
+# before tidy so it cannot try to fetch Loom from a module proxy.
+GOWORK=off GOTOOLCHAIN="$go_toolchain" go -C "$source_dir" mod tidy
 
 (
     cd "$source_dir"

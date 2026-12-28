@@ -303,7 +303,18 @@ class LoomVpnService : VpnService(), PlatformInterface {
                         VpnRuntime.status.value.let { it.phase == ConnectionPhase.STARTING && it.requestedProfileId == owner.profileID }
                 },
                 connected = {
-                    RouteManager.get(this).confirmInitialSelection(owner.profileID, owner.profile) {
+                    RouteManager.get(this).confirmInitialSelection(owner.profileID, owner.profile) capture@{
+                        if (!ownsRuntime(owner) || !runtimePermissionCurrent) return@capture
+                        try {
+                            owner.box.startLoomTun()
+                            check(tunnel != null) { "未建立 VPN 接口" }
+                        } catch (error: Throwable) {
+                            Log.e(TAG, "start platform TUN", error)
+                            runtimePermissionCurrent = false
+                            VpnRuntime.transform { it.copy(phase = ConnectionPhase.ERROR, detail = "VPN 接口建立失败；正在停止") }
+                            scope.launch { stopTunnel(preserveFailure = true, expectedRuntime = owner) }
+                            return@capture
+                        }
                         connected(owner.profileID, owner.profile,
                             if (runtimeResourcesReady) "认证配置已应用并读回" else "已选路径；其余资源准备中", runtimeResourcesReady)
                     }
@@ -446,7 +457,7 @@ class LoomVpnService : VpnService(), PlatformInterface {
         VpnRuntime.update(
             VpnStatus(
                 phase = ConnectionPhase.STARTING,
-                detail = "正在验签并建立 TUN…",
+                detail = "正在验签并准备连接…",
                 requestedProfileId = profileID,
                 alwaysOn = alwaysOnEnabled(),
             ),
@@ -468,7 +479,7 @@ class LoomVpnService : VpnService(), PlatformInterface {
             activeManagedProfile = prepared
             runtimePermissionCurrent = false
             runtimeResourcesReady = false
-            VpnRuntime.transform { it.copy(detail = "VPN 已建立；正在准备首条路径…") }
+            VpnRuntime.transform { it.copy(detail = "正在确认权限和首条路径…") }
             startReporter(profileID)
             scope.launch { retryRuntimeResources(profileID, initializePermission = true) }
         } catch (error: Throwable) {
@@ -532,16 +543,14 @@ class LoomVpnService : VpnService(), PlatformInterface {
         check(prepared.viewDigest == profile.viewDigest) { "准备运行时认证配置已变化" }
         check(websiteNetwork == null || preparationNetwork() == websiteNetwork) { "准备网站入口时底层网络已变化，请重试" }
         ensureConnectionWanted(profileID)
-        val nativeBase = Loomcore.androidNativeResourceBase(checkNotNull(prepared.nativeConfig))
-        Libbox.checkConfig(nativeBase)
         routing.checkConfiguration(profileID, prepared)
         ensureConnectionWanted(profileID)
-        activate(nativeBase)
+        activate(checkNotNull(prepared.nativeConfig))
         check(websiteNetwork == null || selectedUnderlyingNetwork == websiteNetwork) { "启动网站入口时底层网络已变化，请重试" }
         ensureConnectionWanted(profileID)
         activeSourceConfig = checkNotNull(profile.nativeConfig)
         // The same Box owns cancellable first-route reconciliation after the
-        // lifecycle lock is released. A base VPN is not path readiness.
+        // lifecycle lock is released. No TUN exists before selector readback.
         return prepared
     }
 
@@ -593,16 +602,18 @@ class LoomVpnService : VpnService(), PlatformInterface {
         getSystemService<PowerManager>()?.isInteractive != false || VpnConnectionPreference(this).keepScreenOffInbound()
 
     @Synchronized
-    private fun activate(config: String) {
+    private fun activate(config: AndroidRuntimeConfig) {
         // libbox can register its interface monitor synchronously from start().
         // Publish the new generation first so those callbacks belong to this
         // service instance instead of becoming stale as soon as start returns.
         sessionID++
-        val candidate = Libbox.newService(config, this)
+        val candidate = Libbox.newLoomService(config, this)
         boxService = candidate
         try {
             candidate.setLoomReceiving(allowNodeReceiving())
-            candidate.start()
+            // newService parses the configuration and constructs the real Box.
+            // Prepare its control plane before requesting Android VPN ownership.
+            candidate.startLoom()
         } catch (error: Throwable) {
             // Box.Start closes its instance before returning a startup error.
             // Close the wrapper too, then let closeResources release our TUN
@@ -1516,7 +1527,8 @@ class LoomVpnService : VpnService(), PlatformInterface {
                     val owner = service?.runtimeOwner(profileId)
                     val ready = service?.runtimeResourcesReady == true
                     val same = owner != null && profile.executionDigest.isNotEmpty() &&
-                        profile.executionDigest == owner.profile.executionDigest && service.runtimePermissionCurrent
+                        profile.executionDigest == owner.profile.executionDigest && profile.recordID == owner.profile.recordID &&
+                        service.runtimePermissionCurrent
                     val priorResources = if (owner != null) service.resourceRetryJob else null
                     if (owner != null) {
                         service.resourceRetryRequest?.cancel()
