@@ -53,6 +53,10 @@ func runtimeWithCanonicalTable(host string, table jsontext.Value, previous *Runt
 // Host excludes the table, which is never needed for local selector access.
 func (r *RuntimeConfig) Host() string { return r.host }
 
+// ExpectedRangeDigest identifies the projected table. Only a readback from
+// the running selector can establish what the native process installed.
+func (r *RuntimeConfig) ExpectedRangeDigest() string { return r.expected }
+
 // WithRangeTable completes a prepared capture for a supervised process.
 // The captured host must not supply a table of its own.
 func (r *RuntimeConfig) WithRangeTable(host string) (string, error) {

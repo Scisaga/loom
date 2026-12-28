@@ -16,7 +16,7 @@ import (
 	"loom/internal/deviceclient"
 )
 
-func androidFixture(t *testing.T, sequence uint64, deny bool, changes ...func(*control.Projection)) (deviceclient.State, []byte) {
+func androidFixture(t testing.TB, sequence uint64, deny bool, changes ...func(*control.Projection)) (deviceclient.State, []byte) {
 	t.Helper()
 	members := []control.Member{}
 	keys := []ed25519.PrivateKey{}
@@ -240,7 +240,7 @@ func TestAndroidSharesAuthorityAndDerivesOnlyHostRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal("authenticated resolver did not enable the named endpoint", err)
 	}
-	if !strings.Contains(configured.Host(), `udp://192.0.2.53:53`) || !strings.Contains(configured.Host(), `"detour":"loom-underlay-dns"`) {
+	if !strings.Contains(configured.runtime.Host(), `udp://192.0.2.53:53`) || !strings.Contains(configured.runtime.Host(), `"detour":"loom-underlay-dns"`) {
 		t.Fatal("Android did not keep resolver sockets on its protected underlay")
 	}
 }

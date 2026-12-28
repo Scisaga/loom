@@ -709,39 +709,72 @@ new file mode 100644
 +	})
 +}
 diff --git a/experimental/libbox/service.go b/experimental/libbox/service.go
-index 8d42d26..3160dd7 100644
+index 8d42d26..79a648d 100644
 --- a/experimental/libbox/service.go
 +++ b/experimental/libbox/service.go
-@@ -10,8 +10,11 @@ import (
+@@ -10,8 +10,13 @@ import (
  	"syscall"
  	"time"
  
 +	"loom/mobile/loomcore"
++	"loom/protocol"
 +
  	"github.com/sagernet/sing-box"
  	"github.com/sagernet/sing-box/adapter"
++	P "github.com/sagernet/sing-box/common/loomprotocol"
 +	"github.com/sagernet/sing-box/common/nodeservice"
  	"github.com/sagernet/sing-box/common/process"
  	"github.com/sagernet/sing-box/common/urltest"
  	C "github.com/sagernet/sing-box/constant"
-@@ -43,6 +46,16 @@ type BoxService struct {
+@@ -43,7 +48,21 @@ type BoxService struct {
  	servicePauseFields
  }
  
 +// NewLoomService binds the already authenticated host and its range table
 +// within the same Go runtime. Only the immutable handle crosses JNI.
 +func NewLoomService(config *loomcore.AndroidRuntimeConfig, platformInterface PlatformInterface) (*BoxService, error) {
-+	body, err := loomcore.AndroidNativeResourceBase(config)
++	body, ranges, err := loomcore.AndroidNativeResourceBase(config)
 +	if err != nil {
 +		return nil, err
 +	}
-+	return NewService(body, platformInterface)
++	return newService(body, platformInterface, ranges)
 +}
 +
  func NewService(configContent string, platformInterface PlatformInterface) (*BoxService, error) {
++	return newService(configContent, platformInterface, nil)
++}
++
++func newService(configContent string, platformInterface PlatformInterface, ranges map[string]protocol.InternetRangeManifest) (*BoxService, error) {
  	ctx := box.Context(context.Background(), include.InboundRegistry(), include.OutboundRegistry(), include.EndpointRegistry())
  	ctx = filemanager.WithDefault(ctx, sWorkingPath, sTempPath, sUserID, sGroupID)
-@@ -80,6 +93,48 @@ func NewService(configContent string, platformInterface PlatformInterface) (*Box
+ 	service.MustRegister[deprecated.Manager](ctx, new(deprecatedManager))
+@@ -51,6 +70,25 @@ func NewService(configContent string, platformInterface PlatformInterface) (*Box
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if ranges != nil {
++		if options.LoomInternetRanges != nil {
++			return nil, E.New("unexpected duplicate Internet range input")
++		}
++		// The standalone data plane packages the same protocol under its
++		// own module path. Convert rule headers without copying their text.
++		table := make(map[string]P.InternetRangeManifest, len(ranges))
++		for id, m := range ranges {
++			var rules []P.InternetRule
++			if m.Rules != nil {
++				rules = make([]P.InternetRule, len(m.Rules))
++				for i, rule := range m.Rules {
++					rules[i] = P.InternetRule(rule)
++				}
++			}
++			table[id] = P.InternetRangeManifest{Schema: m.Schema, Rules: rules}
++		}
++		options.LoomInternetRanges = &table
++	}
+ 	runtimeDebug.FreeOSMemory()
+ 	ctx, cancel := context.WithCancel(ctx)
+ 	urlTestHistoryStorage := urltest.NewHistoryStorage()
+@@ -80,6 +118,48 @@ func NewService(configContent string, platformInterface PlatformInterface) (*Box
  	}, nil
  }
  

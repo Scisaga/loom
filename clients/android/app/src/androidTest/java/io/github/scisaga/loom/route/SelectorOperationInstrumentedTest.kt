@@ -233,11 +233,11 @@ class SelectorOperationInstrumentedTest {
         private val snapshots = linkedMapOf<String, JSONObject>()
         private var revision = 0
         private val permissions = permissionSnapshots()
-        // The test server stands in for the native process. Only its startup
-        // document contains the table, independently of selector permissions.
-        private val rangeSnapshot = JSONObject(Loomcore.androidNativeResourceBase(checkNotNull(profile.nativeConfig)))
-            .optJSONObject("loom_internet_ranges")?.let {
-                JSONObject().put("revision", "demo-ranges").put("config_hash", hash(it))
+        // Model an installed table without expanding it in Kotlin. The native
+        // service test independently checks the installed content and digest.
+        private val rangeSnapshot = checkNotNull(profile.nativeConfig).expectedRangeDigest()
+            .takeIf { it.isNotEmpty() }?.let { digest ->
+                JSONObject().put("revision", "demo-ranges").put("config_hash", digest)
             }
         private val senderTemplates = source.getJSONArray("outbounds").objects().filter {
             it.has("execution") && (it.optString("type") == "hysteria2" ||

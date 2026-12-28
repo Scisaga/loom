@@ -147,6 +147,9 @@ type AndroidProfileRender struct {
 type AndroidRuntimeConfig struct {
 	runtime         *clientadapter.RuntimeConfig
 	sourceExecution string
+	// Bound only after the host projection has verified every current
+	// Service reference. Keep the immutable content, never an active selector.
+	ranges map[string]control.VerifiedInternetRange
 }
 
 func (p *AndroidProfileRender) Details() []byte                      { return slices.Clone(p.details) }
@@ -230,11 +233,10 @@ func androidDeviceProfileWithRanges(state deviceclient.State, files deviceclient
 	}
 	config := previous
 	if prior == nil || previous.sourceExecution != execution || interfaceAddresses != nil {
-		source, err := androidRuntimeConfig(view, androidLocalRuntimeSecret(state), ranges, prior, interfaceAddresses)
+		config, err = androidRuntimeConfig(view, androidLocalRuntimeSecret(state), ranges, prior, interfaceAddresses)
 		if err != nil {
 			return nil, err
 		}
-		config = &AndroidRuntimeConfig{runtime: source}
 		if interfaceAddresses == nil {
 			config.sourceExecution = execution
 		}
@@ -260,7 +262,7 @@ func androidLocalRuntimeSecret(state deviceclient.State) string {
 
 // A pointer distinguishes source rendering from preparation even if a host
 // interface readback is missing. Missing prefixes still enforce isolation.
-func androidRuntimeConfig(view control.DeviceView, secret string, ranges map[string]control.VerifiedInternetRange, previous *clientadapter.RuntimeConfig, interfaceAddresses *[]byte) (*clientadapter.RuntimeConfig, error) {
+func androidRuntimeConfig(view control.DeviceView, secret string, ranges map[string]control.VerifiedInternetRange, previous *clientadapter.RuntimeConfig, interfaceAddresses *[]byte) (*AndroidRuntimeConfig, error) {
 	var websites []clientadapter.WebsiteAccess
 	if interfaceAddresses != nil {
 		ctx, cancel := context.WithTimeout(androidNetworkContext(), 15*time.Second)
@@ -275,7 +277,7 @@ func androidRuntimeConfig(view control.DeviceView, secret string, ranges map[str
 		}
 		websites = []clientadapter.WebsiteAccess{website}
 	}
-	return clientadapter.ManagedRuntimeForHost(view, secret, ranges, previous, func(raw string) (string, error) {
+	runtime, err := clientadapter.ManagedRuntimeForHost(view, secret, ranges, previous, func(raw string) (string, error) {
 		host, err := androidHostConfig(view, raw, websites...)
 		if err != nil || interfaceAddresses == nil {
 			return host, err
@@ -283,6 +285,17 @@ func androidRuntimeConfig(view control.DeviceView, secret string, ranges map[str
 		connected, _ := androidConnectedUnderlayPrefixes(*interfaceAddresses)
 		return clientadapter.WithLocalNetworkBoundary(host, connected)
 	}, websites...)
+	if err != nil {
+		return nil, err
+	}
+	config := &AndroidRuntimeConfig{runtime: runtime}
+	if view.InternetRanges != nil {
+		config.ranges = make(map[string]control.VerifiedInternetRange, len(*view.InternetRanges))
+		for _, ref := range *view.InternetRanges {
+			config.ranges[ref.ServiceID] = ranges[ref.Digest]
+		}
+	}
+	return config, nil
 }
 
 // Android and gVisor terminate TCP on the same device. A larger local

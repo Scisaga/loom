@@ -1,7 +1,13 @@
 package libbox
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"github.com/sagernet/sing-box/common/execution"
+	"github.com/sagernet/sing/service"
+	"loom/protocol"
 	"testing"
 )
 
@@ -80,6 +86,54 @@ func TestLoomCaptureRequiresExplicitActivation(t *testing.T) {
 		}
 		if err := s.StartLoomTun(); err == nil || (!activate && platform.opens != 0) {
 			t.Fatal("closed Box took ownership")
+		}
+	}
+}
+
+func TestLoomNativeServiceInstallsOnlyTheBoundTable(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := Setup(&SetupOptions{BasePath: dir, WorkingPath: dir, TempPath: dir}); err != nil {
+		t.Fatal(err)
+	}
+	const id = "demo-a&b"
+	ranges := map[string]protocol.InternetRangeManifest{
+		id: {Schema: protocol.Schema, Rules: []protocol.InternetRule{"+.demo.example"}},
+	}
+	for _, test := range []struct {
+		host  string
+		table map[string]protocol.InternetRangeManifest
+	}{
+		{`{"loom_internet_ranges":{}}`, ranges},
+		{`{}`, map[string]protocol.InternetRangeManifest{id: {Schema: protocol.Schema, Rules: []protocol.InternetRule{"Bad RULE"}}}},
+	} {
+		if s, err := newService(test.host, &deniedCapture{}, test.table); err == nil {
+			s.Close()
+			t.Fatal("accepted duplicate or invalid range input")
+		}
+	}
+	for _, table := range []map[string]protocol.InternetRangeManifest{nil, {}, ranges} {
+		s, err := newService(`{}`, &deniedCapture{}, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual := service.FromContext[*execution.RangeTable](s.ctx)
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if (actual == nil) != (table == nil) {
+			t.Fatal("lost distinction between missing and empty table")
+		}
+		if table == nil {
+			continue
+		}
+		body, err := json.Marshal(table)
+		if err != nil || actual.State().ConfigHash != fmt.Sprintf("sha256:%x", sha256.Sum256(body)) {
+			t.Fatal("native table did not preserve its canonical digest")
+		}
+		match, ok := actual.Index().Match("www.demo.example", 443, nil)
+		if ok != (len(table) != 0) || ok && match.ServiceID != id {
+			t.Fatal("native routing used a different Service binding")
 		}
 	}
 }

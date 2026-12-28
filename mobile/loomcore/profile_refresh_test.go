@@ -66,7 +66,7 @@ func TestAndroidNamedPolicyReusesOnlyUnchangedSource(t *testing.T) {
 
 func TestMissingAndroidProjectionCannotPrepareOrAuthorize(t *testing.T) {
 	for _, config := range []*AndroidRuntimeConfig{nil, {}} {
-		if _, err := AndroidNativeResourceBase(config); err != errMissingRuntime {
+		if _, _, err := AndroidNativeResourceBase(config); err != errMissingRuntime {
 			t.Fatal("missing startup render", err)
 		}
 		if _, err := NewAndroidRuntimeAuthorizationRequest(config, config, "{}"); err != errMissingRuntime {

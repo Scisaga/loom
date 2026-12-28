@@ -117,6 +117,7 @@ GO = {
     "android-native": {
         "github.com/sagernet/sing-box/experimental/libbox": (
             "TestLoomCaptureRequiresExplicitActivation",
+            "TestLoomNativeServiceInstallsOnlyTheBoundTable",
         ),
         "github.com/sagernet/sing-box/common/nodeservice": (
             "TestScreenOffDrainsOnlyAdmittedStreams",

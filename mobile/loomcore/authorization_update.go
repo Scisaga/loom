@@ -6,6 +6,7 @@ import (
 	"errors"
 	"loom/internal/clientadapter"
 	"loom/internal/clientmodel"
+	"loom/protocol"
 	"time"
 )
 
@@ -37,13 +38,31 @@ func NewAndroidRuntimeResourcesRequest(source *AndroidRuntimeConfig, running str
 	}}, nil
 }
 
-// AndroidNativeResourceBase is a pure execution projection. The accepted
-// profile retains its full description; this value alone starts native objects.
-func AndroidNativeResourceBase(config *AndroidRuntimeConfig) (string, error) {
-	if !config.valid() {
+// ExpectedRangeDigest exposes only the expected hash to local contract
+// fixtures. It carries no native revision or confirmation.
+func (c *AndroidRuntimeConfig) ExpectedRangeDigest() (string, error) {
+	if !c.valid() {
 		return "", errMissingRuntime
 	}
-	return config.runtime.NativeResourceBase()
+	return c.runtime.ExpectedRangeDigest(), nil
+}
+
+// AndroidNativeResourceBase is a Go-only handoff. The generic option parser
+// sees only the host. The native constructor receives its own rule slices and
+// still validates, indexes and reports the actual table it installs.
+func AndroidNativeResourceBase(config *AndroidRuntimeConfig) (string, map[string]protocol.InternetRangeManifest, error) {
+	if !config.valid() {
+		return "", nil, errMissingRuntime
+	}
+	host, err := clientadapter.NativeResourceBase(config.runtime.Host())
+	if err != nil || config.ranges == nil {
+		return host, nil, err
+	}
+	table := make(map[string]protocol.InternetRangeManifest, len(config.ranges))
+	for id, content := range config.ranges {
+		table[id] = content.Manifest()
+	}
+	return host, table, nil
 }
 
 func NewAndroidSelectionResourcesRequest(source *AndroidRuntimeConfig, host string, body []byte) (*AndroidDeviceRequest, error) {

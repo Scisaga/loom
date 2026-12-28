@@ -55,6 +55,8 @@ jobs:
       - name: Test shared mobile trust core
         shell: bash
         run: go -C mobile/loomcore test -count=1 -json ./... | python3 scripts/client-cost/verify.py mobile
+      - name: Record verified rule handoff costs
+        run: go -C mobile/loomcore test -run '^$' -bench '^BenchmarkAndroidNativeHandoff$' -count=2 -benchmem
       - name: Test emulator-only smoke guard
         run: |
           clients/android/scripts/test-emulator-smoke-preflight.sh
