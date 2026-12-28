@@ -1,10 +1,13 @@
 package io.github.scisaga.loom.route
 
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketAddress
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
@@ -24,6 +27,44 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class SelectorLoopbackHttpTest {
+    @Test
+    fun smallSelectorPutWritesHeaderAndBodyTogetherOnReusedSocket() {
+        val writes = mutableListOf<Int>()
+        val sent = object : ByteArrayOutputStream() {
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                writes += length
+                super.write(bytes, offset, length)
+            }
+        }
+        val replies = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".repeat(3).byteInputStream()
+        val socket = object : Socket() {
+            override fun connect(endpoint: SocketAddress, timeout: Int) = Unit
+            override fun setSoTimeout(timeout: Int) = Unit
+            override fun getInputStream() = replies
+            override fun getOutputStream() = sent
+        }
+        socket.use {
+            val connection = LoopbackHttpConnection("127.0.0.1", 61800, socket)
+            val path = "/proxies/access"
+            fun send(method: String, body: ByteArray?) {
+                val result = connection.request("demo-secret", method, path, body, SELECTOR_READBACK_LIMIT, true)
+                assertEquals(200, result.status)
+            }
+            send("GET", null)
+            for (size in listOf(16, DEFAULT_BUFFER_SIZE + 1)) {
+                sent.reset()
+                writes.clear()
+                val body = """{"name":"demo-${"a".repeat(size)}"}""".encodeToByteArray()
+                send("PUT", body)
+                val request = sent.toString(StandardCharsets.US_ASCII.name())
+                assertTrue(request.startsWith("PUT $path HTTP/1.1\r\n"))
+                assertTrue(request.endsWith("Content-Length: ${body.size}\r\n\r\n${body.decodeToString()}"))
+                if (body.size <= DEFAULT_BUFFER_SIZE) assertEquals(listOf(sent.size()), writes)
+                else assertEquals(listOf(sent.size() - body.size, body.size), writes)
+            }
+        }
+    }
+
     @Test
     fun selectorOperationReusesOneSocketForFreshReadbacksAndClosesItOnRelease() = runBlocking {
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->

@@ -409,8 +409,14 @@ internal class LoopbackHttpConnection(
             append("\r\n")
         }.toByteArray(StandardCharsets.US_ASCII)
         socket.getOutputStream().apply {
-            write(header)
-            if (body != null) write(body)
+            // Keep a short PUT together on the reused loopback connection.
+            // Sending the body separately can stall it behind the header's ACK.
+            if (body != null && body.size <= DEFAULT_BUFFER_SIZE) {
+                write(header + body)
+            } else {
+                write(header)
+                if (body != null) write(body)
+            }
             flush()
         }
         return readResponse(input, maximum, keepAlive)

@@ -185,6 +185,7 @@ ANDROID = {
         "noEarlyWakeupForPartialMillisecondsAndNoTimerAfterLeavingThePage",
     ),
     "io.github.scisaga.loom.route.SelectorLoopbackHttpTest": (
+        "smallSelectorPutWritesHeaderAndBodyTogetherOnReusedSocket",
         "selectorOperationReusesOneSocketForFreshReadbacksAndClosesItOnRelease",
         "twoReadbacksReconnectAfterTheServerRequestsClosure",
         "cancellationClosesARealBlockedSelectorSocket",
