@@ -199,7 +199,7 @@ func testOfficialLinuxWGListenerRuntime(t *testing.T, entryScopeExpansion bool) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertOfficialAccessPolicies(t, configuration, []string{"demo-policy", "demo-spare-policy"})
+	assertNativeAccessPolicies(t, ctx, options.Config, configuration, []string{"demo-policy", "demo-spare-policy"})
 	diagnostic, err := clientadapter.WithNativeDiagnostic(ctx, string(configuration), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -261,7 +261,7 @@ func testOfficialLinuxWGListenerRuntime(t *testing.T, entryScopeExpansion bool) 
 		t.Fatal(err)
 	}
 	if entryScopeExpansion {
-		assertOfficialAccessPolicies(t, configuration, []string{"demo-policy", "demo-spare-policy"})
+		assertNativeAccessPolicies(t, ctx, options.Config, configuration, []string{"demo-policy", "demo-spare-policy"})
 		checkStream("demo-after-entry-expansion")
 		if officialNativeChildPID(t, executable) != pid {
 			t.Fatal("entry permission expansion replaced unchanged native facilities")
@@ -274,7 +274,7 @@ func testOfficialLinuxWGListenerRuntime(t *testing.T, entryScopeExpansion bool) 
 		}
 		return
 	}
-	assertOfficialAccessPolicies(t, configuration, []string{"demo-policy"})
+	assertNativeAccessPolicies(t, ctx, options.Config, configuration, []string{"demo-policy"})
 	for i := range inputs.Listeners {
 		if inputs.Listeners[i].ResourceID == "demo-wg" {
 			inputs.Listeners[i].ListenPort = blockedPort
@@ -322,10 +322,10 @@ func testOfficialLinuxWGListenerRuntime(t *testing.T, entryScopeExpansion bool) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertOfficialAccessPolicies(t, configuration, []string{"demo-policy"})
+	assertNativeAccessPolicies(t, ctx, options.Config, configuration, []string{"demo-policy"})
 }
 
-func assertOfficialAccessPolicies(t *testing.T, configuration []byte, want []string) {
+func checkAccessPolicies(t *testing.T, configuration []byte, want []string) bool {
 	t.Helper()
 	var document struct {
 		Outbounds []struct {
@@ -342,8 +342,8 @@ func assertOfficialAccessPolicies(t *testing.T, configuration []byte, want []str
 	if err := json.Unmarshal(configuration, &document); err != nil {
 		t.Fatal(err)
 	}
-	forward := false
 	var policies []string
+	forward := false
 	for _, outbound := range document.Outbounds {
 		if outbound.Tag == control.ForwardSelectorTag("demo-spare-policy") {
 			forward = true
@@ -354,8 +354,36 @@ func assertOfficialAccessPolicies(t *testing.T, configuration []byte, want []str
 			}
 		}
 	}
-	if !slices.Equal(policies, want) || !forward {
-		t.Fatal("local access grants or shared forwarding facilities differ from the current View")
+	if !slices.Equal(policies, want) {
+		t.Fatalf("access policies %v, want %v", policies, want)
+	}
+	return forward
+}
+
+func assertOfficialAccessPolicies(t *testing.T, configuration []byte, want []string) {
+	t.Helper()
+	if !checkAccessPolicies(t, configuration, want) {
+		t.Fatal("shared forwarding missing from the source projection")
+	}
+}
+
+func assertNativeAccessPolicies(t *testing.T, ctx context.Context, path string, configuration []byte, want []string) {
+	t.Helper()
+	checkAccessPolicies(t, configuration, want)
+	// The native resource pool owns forwarding descriptions. They may stay
+	// available for other origins after this node loses its access grant.
+	api, err := nativeForwardReadAPI(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resources struct {
+		Forwarding map[string]string `json:"forwarding"`
+	}
+	if err := api.get(ctx, "/loom/resources", &resources); err != nil {
+		t.Fatal(err)
+	}
+	if control.ValidateDigest(resources.Forwarding[control.ForwardSelectorTag("demo-spare-policy")]) != nil {
+		t.Fatal("native pool lost the shared forwarding description")
 	}
 }
 

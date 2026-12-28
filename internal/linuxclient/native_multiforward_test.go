@@ -486,11 +486,23 @@ func testOfficialLinuxNativeMultiForward(t *testing.T, fixed *nativeFixedExitCas
 			if fixed.name == "" {
 				interrupt = accessPaths[r2]
 			}
-			nativeFixedExitDownload(t, ctx, nodes[access], nodes[exit], business, configs[access], record, expectedPaths, fixed.fast, interrupt, func() *protocol.MultipathReadback {
+			nativeFixedExitDownload(t, ctx, nodes[access], nodes[exit], business, configs[access], record, expectedPaths, fixed.fast, interrupt, func() *control.DeviceEvidence {
 				if !refresh() {
 					return nil
 				}
-				return current[access].Multipath
+				// Pure access nodes sign applied choices. Traffic counters stay local.
+				v := current[access]
+				if v.Multipath != nil {
+					t.Fatal("access node sent transient traffic counters to control")
+				}
+				for _, selected := range v.Selections {
+					for _, route := range execution.Routes {
+						if selected.PolicyID == "demo-policy" && selected.CandidateID == route.ID && route.FinalExit == exit {
+							return v
+						}
+					}
+				}
+				return nil
 			})
 		}
 		if fixed.datagrams {
@@ -827,7 +839,7 @@ func nativeFixedExitDatagrams(t *testing.T, access, exit *nativeMultiForwardNS, 
 	t.Log("native fixed-exit UDP preserved a fragmented datagram, a short datagram, and the exit mapping")
 }
 
-func nativeFixedExitDownload(t *testing.T, ctx context.Context, access, exit *nativeMultiForwardNS, business netip.Addr, config, evidence string, expected []string, fast string, interrupt *nativeMultiForwardBridge, signed func() *protocol.MultipathReadback) {
+func nativeFixedExitDownload(t *testing.T, ctx context.Context, access, exit *nativeMultiForwardNS, business netip.Addr, config, evidence string, expected []string, fast string, interrupt *nativeMultiForwardBridge, signed func() *control.DeviceEvidence) {
 	t.Helper()
 	listener, err := exit.ListenTCP(net.JoinHostPort(business.String(), "0"))
 	if err != nil {
@@ -916,14 +928,14 @@ func nativeFixedExitDownload(t *testing.T, ctx context.Context, access, exit *na
 		}
 		download <- downloadResult{time.Since(start), count, err}
 	}()
-	pathsDelivered := func(value *protocol.MultipathReadback, active bool) bool {
+	pathsDelivered := func(value *protocol.MultipathReadback) bool {
 		if value == nil || value.ObservedAt < start.UnixMilli() || value.Validate() != nil {
 			return false
 		}
 		delivered := map[string]bool{}
 		for _, path := range value.Paths {
 			count, _ := strconv.ParseUint(path.Download, 10, 64)
-			if path.FinalExit != exit.label || len(path.Nodes) != 2 || count < 64<<10 || active && path.Connections == 0 {
+			if path.FinalExit != exit.label || len(path.Nodes) != 2 || count < 64<<10 || path.Connections == 0 {
 				continue
 			}
 			delivered[path.FirstResource] = true
@@ -935,7 +947,8 @@ func nativeFixedExitDownload(t *testing.T, ctx context.Context, access, exit *na
 		}
 		return true
 	}
-	var local, report *protocol.MultipathReadback
+	var local *protocol.MultipathReadback
+	var report *control.DeviceEvidence
 	var compareAt time.Time
 	compared := fast == ""
 	var elapsed time.Duration
@@ -960,7 +973,7 @@ func nativeFixedExitDownload(t *testing.T, ctx context.Context, access, exit *na
 			}
 			if local == nil {
 				var value protocol.MultipathReadback
-				if nativeMultiForwardGet(ctx, access, config, "/loom/multipath", &value) == nil && pathsDelivered(&value, true) {
+				if nativeMultiForwardGet(ctx, access, config, "/loom/multipath", &value) == nil && pathsDelivered(&value) {
 					local = &value
 					// Wait for two complete one-second windows including the
 					// boundaries, while the original transfer is still in progress.
@@ -976,10 +989,8 @@ func nativeFixedExitDownload(t *testing.T, ctx context.Context, access, exit *na
 					}
 				}
 			}
-			if report == nil {
-				if value := signed(); pathsDelivered(value, false) {
-					report = value
-				}
+			if local != nil && report == nil {
+				report = signed()
 			}
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
@@ -990,10 +1001,10 @@ func nativeFixedExitDownload(t *testing.T, ctx context.Context, access, exit *na
 	if accepted.Load() != 1 {
 		t.Fatalf("one application connection opened %d target sockets", accepted.Load())
 	}
-	if err := writeNativeForwardEvidence(evidence, map[string]any{"runtime": local, "signed_readback": report, "bytes": len(wanted), "elapsed_ms": elapsed.Milliseconds(), "target_sockets": accepted.Load(), "transfer_started_unix_ns": start.UnixNano(), "transfer_finished_unix_ns": start.Add(elapsed).UnixNano()}); err != nil {
+	if err := writeNativeForwardEvidence(evidence, map[string]any{"runtime": local, "signed_selection": report.Selections, "view_digest": report.ViewDigest, "report_sequence": report.ReportSequence, "bytes": len(wanted), "elapsed_ms": elapsed.Milliseconds(), "target_sockets": accepted.Load(), "transfer_started_unix_ns": start.UnixNano(), "transfer_finished_unix_ns": start.Add(elapsed).UnixNano()}); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("one target TCP accepted, %d real carriers delivered, Linux and control agreed, %d bytes in %v", len(expected), len(wanted), elapsed)
+	t.Logf("one target TCP accepted, %d real carriers delivered, control confirmed a signed selection to the same exit, %d bytes in %v", len(expected), len(wanted), elapsed)
 }
 
 // Cut the carrier that actually delivered the warm-up response. A fresh

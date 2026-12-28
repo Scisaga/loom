@@ -26,6 +26,10 @@ func linuxAcceptanceFixture(t *testing.T, change ...func(uint64, *control.Device
 }
 
 func linuxAcceptanceProjectionFixture(t *testing.T, project func(*control.Projection), change ...func(uint64, *control.DeviceView)) (*deviceclient.Store, string, func(uint64, bool) control.DeviceViewEnvelope) {
+	return linuxSignedProjectionFixture(t, project, nil, change...)
+}
+
+func linuxSignedProjectionFixture(t *testing.T, project func(*control.Projection), ranges func(*control.DeviceViewEnvelope, control.ControlConfig, ed25519.PrivateKey), change ...func(uint64, *control.DeviceView)) (*deviceclient.Store, string, func(uint64, bool) control.DeviceViewEnvelope) {
 	t.Helper()
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -91,7 +95,11 @@ func linuxAcceptanceProjectionFixture(t *testing.T, project func(*control.Projec
 			t.Fatal(err)
 		}
 		tip := sha256.Sum256([]byte(fmt.Sprintf("demo-fact-%d", sequence)))
-		envelope, err := control.SignDeviceViewEnvelope(control.DeviceViewEnvelope{Schema: 3, NetworkID: config.NetworkID, GenesisDigest: genesisID, IssuerControlID: member.ControlID, IssuerKeyID: keyID, ControlProof: proof, FactFrontier: []control.FactFrontier{{KeyID: keyID, Sequence: control.U64(sequence), TipMaterialID: "sha256:" + hex.EncodeToString(tip[:])}}, View: view}, private)
+		unsigned := control.DeviceViewEnvelope{Schema: 3, NetworkID: config.NetworkID, GenesisDigest: genesisID, IssuerControlID: member.ControlID, IssuerKeyID: keyID, ControlProof: proof, FactFrontier: []control.FactFrontier{{KeyID: keyID, Sequence: control.U64(sequence), TipMaterialID: "sha256:" + hex.EncodeToString(tip[:])}}, View: view}
+		if ranges != nil {
+			ranges(&unsigned, config, private)
+		}
+		envelope, err := control.SignDeviceViewEnvelope(unsigned, private)
 		if err != nil {
 			t.Fatal(err)
 		}

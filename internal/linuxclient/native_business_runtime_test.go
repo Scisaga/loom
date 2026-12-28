@@ -41,6 +41,10 @@ func TestOfficialLinuxNativeBusinessBackgroundRecoveryKeepsExistingTCP(t *testin
 	nativeBusinessRecoveryFixture(t, true, "hysteria2")
 }
 
+func TestOfficialLinuxNativeWGFailureChangesOnlyNewTargetConnections(t *testing.T) {
+	nativeBusinessRecoveryFixture(t, false, "wireguard")
+}
+
 func TestOfficialLinuxNativeWGBackgroundRecoveryKeepsExistingTCP(t *testing.T) {
 	nativeBusinessRecoveryFixture(t, true, "wireguard")
 }
@@ -190,6 +194,11 @@ func nativeBusinessRecoveryFixture(t *testing.T, recovery bool, entryKind string
 	}
 	store, identityPath, makeView := linuxAcceptanceProjectionFixture(t, func(projection *control.Projection) {
 		source := projection.DeviceAuthorizations[0]
+		if recovery {
+			// Only a node with independent measurement duties performs
+			// background calibration. The pure access case uses real requests.
+			source.Responsibilities = []string{"access", "internet_egress"}
+		}
 		source.WireGuardPublicKey = registered
 		source.DNSServers = []string{"127.0.0.1"}
 		projection.DeviceAuthorizations = append([]control.DeviceAuthorization{source}, p.DeviceAuthorizations[1:]...)
@@ -254,7 +263,7 @@ func nativeBusinessRecoveryFixture(t *testing.T, recovery bool, entryKind string
 			}
 			select {
 			case <-ctx.Done():
-				t.Fatal("normal runtime did not reach the required business selection")
+				t.Fatalf("runtime did not reach business selection, runtime=%q, selections=%d", status.Runtime, len(status.Selections))
 			case <-time.After(20 * time.Millisecond):
 			}
 		}
@@ -262,19 +271,12 @@ func nativeBusinessRecoveryFixture(t *testing.T, recovery bool, entryKind string
 	initial := wait(func(status Status) bool {
 		return len(status.Selections) == 1 && status.Selections[0].FinalExit == "demo-entry"
 	})
-	// The initial full measurement update saves its ordinary probe cache only
-	// after the final activation. Issue the fault after that observable point,
-	// so another startup completion cannot stand in for the local-only worker.
-	for {
-		var cached observationCache
-		if readStrict(options.LocalState, 1<<20, &cached) == nil && len(cached.ResourceObservations) > 0 {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("initial probe results were not durably cached")
-		case <-time.After(20 * time.Millisecond):
-		}
+	// Pure access does not wait for periodic probe results. Check that the
+	// authenticated view and underlay match the local runtime before injecting
+	// business traffic, then compare the actual native selection below.
+	var initialCache observationCache
+	if err := readStrict(options.LocalState, 1<<20, &initialCache); err != nil || initialCache.NetworkGeneration != initial.NetworkGeneration || initialCache.ObservationViewDigest != lkg.ViewDigest {
+		t.Fatal("initial observation context differs from the authenticated runtime", err)
 	}
 	configuration, err := os.ReadFile(options.Config)
 	if err != nil {
@@ -285,8 +287,8 @@ func nativeBusinessRecoveryFixture(t *testing.T, recovery bool, entryKind string
 		t.Fatal(err)
 	}
 	before, err := selector.ReadSelection(ctx, "access")
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || before.PolicyID != "demo-policy" || before.CandidateID != initial.Selections[0].CandidateID {
+		t.Fatal("native selection differs from the initial readback", err)
 	}
 	dialer, err := proxy.SOCKS5("tcp", "127.0.0.1:1080", nil, &net.Dialer{Timeout: time.Second})
 	if err != nil {
