@@ -4,42 +4,229 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
+	"io"
+	P "loom/protocol"
 	"net/http"
 	"reflect"
 	"sort"
 	"strings"
 
 	"loom/internal/control"
-	P "loom/protocol"
 )
 
 const runtimeRangeTableKey = "loom_internet_ranges"
 const runtimeRangeTablePath = "/loom/internet-ranges"
 
-func sameNativeRangeServices(before, after any) bool {
-	if before == nil || after == nil {
-		return before == nil && after == nil
-	}
-	previous, p := before.(map[string]any)
-	next, n := after.(map[string]any)
-	if !p || !n || len(previous) != len(next) {
-		return false
-	}
-	for id := range previous {
-		if _, ok := next[id]; !ok {
-			return false
+// RuntimeDocument decodes the disposable host projection. Host and resource
+// edits never inspect individual Internet rules. Keep their exact JSON in the
+// document for the native range table and its independent digest check.
+func RuntimeDocument(config string) (map[string]any, error) {
+	doc := make(map[string]any)
+	err := eachRuntimeField(config, func(name string, raw json.RawMessage) error {
+		if name == runtimeRangeTableKey {
+			doc[name] = raw
+			return nil
 		}
-	}
-	return true
-}
-
-func runtimeRangeTable(source string) (json.RawMessage, error) {
-	var document map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(source), &document); err != nil {
+		var value any
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return err
+		}
+		doc[name] = value
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	return document[runtimeRangeTableKey], nil
+	return doc, nil
+}
+
+func runtimeJSONFields(config string) (map[string]json.RawMessage, error) {
+	fields := make(map[string]json.RawMessage)
+	err := eachRuntimeField(config, func(name string, raw json.RawMessage) error { fields[name] = raw; return nil })
+	if err != nil {
+		return nil, err
+	}
+	return fields, nil
+}
+
+// ReadValue checks nested objects, including duplicate names. Take field
+// slices from our own input using the decoder offsets. The decoder's returned
+// value itself is only valid until the next read.
+func eachRuntimeField(config string, visit func(string, json.RawMessage) error) error {
+	return eachObjectField([]byte(config), func(name string, value json.RawMessage) error {
+		if name == runtimeRangeTableKey && value[0] != '{' {
+			return errors.New("invalid runtime range table")
+		}
+		return visit(name, value)
+	})
+}
+
+func eachObjectField(body []byte, visit func(string, json.RawMessage) error) error {
+	dec := jsontext.NewDecoder(bytes.NewBuffer(body))
+	start, err := dec.ReadToken()
+	if err != nil || start.Kind() != '{' {
+		return errors.New("invalid runtime object")
+	}
+
+	for dec.PeekKind() != '}' {
+		key, err := dec.ReadToken()
+		if err != nil {
+			return err
+		}
+		name := key.String()
+		raw, err := dec.ReadValue()
+		if err != nil {
+			return err
+		}
+		end := int(dec.InputOffset())
+		if err := visit(name, body[end-len(raw):end:end]); err != nil {
+			return err
+		}
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return err
+	}
+	if _, err := dec.ReadToken(); err != io.EOF {
+		return errors.New("trailing runtime content")
+	}
+	return nil
+}
+
+func sameNativeRangeServices(a, b json.RawMessage) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	if bytes.Equal(a, b) {
+		return true
+	}
+	// The two documents already own their rule bytes. Compare their
+	// decoded service names without copying either set of nested values.
+	services := make(map[string]struct{})
+	if err := eachObjectField(a, func(id string, _ json.RawMessage) error {
+		services[id] = struct{}{}
+		return nil
+	}); err != nil {
+		return false
+	}
+	err := eachObjectField(b, func(id string, _ json.RawMessage) error {
+		if _, ok := services[id]; !ok {
+			return errors.New("different runtime range service")
+		}
+		delete(services, id)
+		return nil
+	})
+	return err == nil && len(services) == 0
+}
+
+// A table is independent of local facilities, selector permissions and sender
+// descriptions. Only the complete native configuration and the range endpoint
+// need its contents. Keep it out of the intervening edits and comparisons.
+func splitRuntimeRanges(source string) (string, json.RawMessage, error) {
+	fields, err := runtimeJSONFields(source)
+	if err != nil {
+		return "", nil, err
+	}
+	table := fields[runtimeRangeTableKey]
+	if table == nil {
+		return source, nil, nil
+	}
+	delete(fields, runtimeRangeTableKey)
+	body, err := json.Marshal(fields)
+	return string(body), table, err
+}
+
+func withRuntimeRangeTable(host string, table json.RawMessage) (string, error) {
+	fields, err := runtimeJSONFields(host)
+	if err != nil {
+		return "", err
+	}
+	if fields[runtimeRangeTableKey] != nil {
+		return "", errors.New("host edit supplied a runtime range table")
+	}
+	if table == nil {
+		return host, nil
+	}
+	fields[runtimeRangeTableKey] = table
+	body, err := json.Marshal(fields)
+	return string(body), err
+}
+
+func nativeRangeDigest(table json.RawMessage) (jsontext.Value, string, error) {
+	if table == nil {
+		return nil, "", nil
+	}
+	// The native process hashes encoding/json output. Rule values are
+	// canonical ASCII, but Service IDs may contain HTML or JS separators.
+	canonical := jsontext.Value(table)
+	if err := canonical.Canonicalize(jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true)); err != nil {
+		return nil, "", err
+	}
+	// JSON canonical order and native UTF-8 key order can differ only
+	// with supplementary code points. Preserve duplicate-name rejection
+	// above before sorting such a table through the native map encoder.
+	// Valid UTF-8 uses one of five leading bytes for those characters.
+	// IndexByte skips the large ASCII rule arrays without decoding each rune.
+	for lead := byte(0xf0); lead <= 0xf4; lead++ {
+		if bytes.IndexByte(canonical, lead) < 0 {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(canonical, &fields); err != nil {
+			return nil, "", err
+		}
+		body, err := json.Marshal(fields)
+		if err != nil {
+			return nil, "", err
+		}
+		canonical = body
+		break
+	}
+	return canonical, control.ReleaseDigest(canonical), nil
+}
+
+func (selector *HTTPSelector) confirmRuntimeRangeTable(ctx context.Context, canonical jsontext.Value, expected string, apply bool) error {
+	return selector.updateRuntimeTable(ctx, canonical, expected, "", apply)
+}
+
+func (selector *HTTPSelector) updateRuntimeTable(ctx context.Context, canonical jsontext.Value, expected, prior string, apply bool) error {
+	if canonical == nil {
+		return nil
+	}
+	body, err := selector.request(ctx, http.MethodGet, runtimeRangeTablePath, nil)
+	if err != nil {
+		return err
+	}
+	current, err := decodeReceiverReadback(body)
+	if err != nil || current.ConfigHash == expected {
+		return err
+	}
+	if !apply || prior != "" && current.ConfigHash != prior {
+		return ErrSelectionSuperseded
+	}
+	// Only the revision needs encoding. Send the exact validated table
+	// whose digest is checked after the write and on the independent GET.
+	revision, err := json.Marshal(current.Revision)
+	if err != nil {
+		return err
+	}
+	const prefix, middle = `{"expected_revision":`, `,"ranges":`
+	update := make([]byte, 0, len(prefix)+len(revision)+len(middle)+len(canonical)+1)
+	update = append(update, prefix...)
+	update = append(update, revision...)
+	update = append(update, middle...)
+	update = append(update, canonical...)
+	update = append(update, '}')
+	body, err = selector.request(ctx, http.MethodPut, runtimeRangeTablePath, update)
+	if err != nil {
+		return err
+	}
+	updated, err := decodeReceiverReadback(body)
+	if err != nil || updated.ConfigHash != expected || updated.Revision == current.Revision {
+		return ErrSelectionSuperseded
+	}
+	return nil
 }
 
 // Only the canonical per-Service selectors and their one dispatcher are
@@ -51,11 +238,14 @@ type internetDispatch struct {
 	entries   []any
 }
 
-func splitInternetDispatch(document map[string]any) (internetDispatch, error) {
+func splitInternetDispatch(document map[string]any, table json.RawMessage) (internetDispatch, error) {
 	bad := errors.New("invalid scoped Internet dispatch")
 	var result internetDispatch
-	ranges, ok := document[runtimeRangeTableKey].(map[string]any)
-	if !ok {
+	ranges := make(map[string]bool)
+	if err := eachObjectField(table, func(id string, _ json.RawMessage) error {
+		ranges[id] = true
+		return nil
+	}); err != nil {
 		return result, bad
 	}
 	ids := make([]string, 0, len(ranges))
@@ -87,7 +277,7 @@ func splitInternetDispatch(document map[string]any) (internetDispatch, error) {
 			if len(entry) != 5 || entry["type"] != "selector" || entry["default"] != "reject" ||
 				access["kind"] != "internet" || access["service_id"] != id || access["forward"] != false ||
 				P.ValidateID(owner) != nil || result.owner != "" && result.owner != owner ||
-				ranges[id] == nil || result.selectors[tag] != nil || validateAccessMemberReferences(entry) != nil {
+				!ranges[id] || result.selectors[tag] != nil || validateAccessMemberReferences(entry) != nil {
 				return result, bad
 			}
 			result.owner = owner
@@ -110,128 +300,26 @@ func splitInternetDispatch(document map[string]any) (internetDispatch, error) {
 	return result, nil
 }
 
-// Keep large rule bodies and unrelated platform fields in their original
-// representation. Only a change of membership needs a new dispatcher.
-func withRuntimeRangeTable(running, after string) (string, bool, error) {
-	var current, source map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(after), &source); err != nil {
-		return "", false, err
-	}
-	wanted := source[runtimeRangeTableKey]
-	if wanted == nil {
-		return running, false, nil
-	}
-	if err := json.Unmarshal([]byte(running), &current); err != nil {
-		return "", false, err
-	}
-	previous := current[runtimeRangeTableKey]
-	if bytes.Equal(previous, wanted) {
-		return running, false, nil
-	}
-	dispatch := func(document map[string]json.RawMessage) (map[string]any, error) {
-		var rules map[string]json.RawMessage
-		if err := json.Unmarshal(document[runtimeRangeTableKey], &rules); err != nil {
-			return nil, err
-		}
-		ids := make(map[string]any, len(rules))
-		for id := range rules {
-			ids[id] = true
-		}
-		return map[string]any{runtimeRangeTableKey: ids}, nil
-	}
-	left, err := dispatch(current)
+// Only the validated dispatcher may change when a Service is added or removed.
+// Keep the prepared host's network boundaries and all unrelated facilities.
+func replaceInternetDispatch(host string, previous, current *RuntimeConfig) (string, error) {
+	left, err := RuntimeDocument(host)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
-	right, err := dispatch(source)
+	right, err := RuntimeDocument(current.host)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
-	changed := !sameNativeRangeServices(left[runtimeRangeTableKey], right[runtimeRangeTableKey])
-	if changed {
-		split := func(fields map[string]any, entries json.RawMessage) (internetDispatch, error) {
-			var list []any
-			if err := json.Unmarshal(entries, &list); err != nil {
-				return internetDispatch{}, err
-			}
-			fields["outbounds"] = list
-			return splitInternetDispatch(fields)
-		}
-		a, err := split(left, current["outbounds"])
-		if err != nil {
-			return "", false, err
-		}
-		b, err := split(right, source["outbounds"])
-		if err != nil || a.owner == "" || b.owner != "" && a.owner != b.owner {
-			return "", false, errors.New("inconsistent Internet scope owner")
-		}
-		current["outbounds"], err = json.Marshal(append(left["outbounds"].([]any), b.entries...))
-		if err != nil {
-			return "", false, err
-		}
-	}
-	current[runtimeRangeTableKey] = wanted
-	body, err := json.Marshal(current)
-	return string(body), changed, err
-}
-
-func (selector *HTTPSelector) confirmRuntimeRangeTable(ctx context.Context, source string, apply bool) error {
-	return selector.checkRuntimeRanges(ctx, "", source, apply)
-}
-
-func (selector *HTTPSelector) replaceRuntimeRanges(ctx context.Context, before, after string) error {
-	return selector.checkRuntimeRanges(ctx, before, after, true)
-}
-
-func (selector *HTTPSelector) checkRuntimeRanges(ctx context.Context, before, source string, apply bool) error {
-	raw, err := runtimeRangeTable(source)
-	if err != nil || raw == nil {
-		return err
-	}
-	// The native box hashes the canonical nested map. Hash the same value
-	// regardless of which platform transformed the capture-related fields.
-	var ranges map[string]any
-	if err := json.Unmarshal(raw, &ranges); err != nil || ranges == nil {
-		return errors.New("invalid local Internet range table")
-	}
-	canonical, err := json.Marshal(ranges)
+	a, err := splitInternetDispatch(left, json.RawMessage(previous.ranges))
 	if err != nil {
-		return err
+		return "", err
 	}
-	expected := control.ReleaseDigest(canonical)
-	body, err := selector.request(ctx, http.MethodGet, runtimeRangeTablePath, nil)
-	if err != nil {
-		return err
+	b, err := splitInternetDispatch(right, json.RawMessage(current.ranges))
+	if err != nil || a.owner == "" || b.owner != "" && a.owner != b.owner {
+		return "", errors.New("inconsistent Internet scope owner")
 	}
-	current, err := decodeReceiverReadback(body)
-	if err != nil || current.ConfigHash == expected {
-		return err
-	}
-	if before != "" {
-		previous, e := runtimeRangeTable(before)
-		var prior map[string]any
-		if e != nil || json.Unmarshal(previous, &prior) != nil {
-			return ErrSelectionSuperseded
-		}
-		canonical, e := json.Marshal(prior)
-		if e != nil || current.ConfigHash != control.ReleaseDigest(canonical) {
-			return ErrSelectionSuperseded
-		}
-	}
-	if !apply {
-		return ErrSelectionSuperseded
-	}
-	update, err := json.Marshal(map[string]any{"expected_revision": current.Revision, "ranges": json.RawMessage(canonical)})
-	if err != nil {
-		return err
-	}
-	body, err = selector.request(ctx, http.MethodPut, runtimeRangeTablePath, update)
-	if err != nil {
-		return err
-	}
-	updated, err := decodeReceiverReadback(body)
-	if err != nil || updated.ConfigHash != expected || updated.Revision == current.Revision {
-		return ErrSelectionSuperseded
-	}
-	return nil
+	left["outbounds"] = append(left["outbounds"].([]any), b.entries...)
+	body, err := json.Marshal(left)
+	return string(body), err
 }

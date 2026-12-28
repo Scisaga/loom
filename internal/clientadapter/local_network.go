@@ -101,8 +101,8 @@ func UnderlayNetworkReport(prefixes *[]string) *[]control.LocalNetworkPrefix {
 // readback blocks LAN scopes; it never disables unrelated Internet services.
 // It only changes process configuration, never host routes or signed input.
 func WithLocalNetworkBoundary(config string, connected *[]string, localNetworks ...control.LocalNetworkPrefix) (string, error) {
-	var document map[string]any
-	if err := json.Unmarshal([]byte(config), &document); err != nil {
+	document, err := RuntimeDocument(config)
+	if err != nil {
 		return "", err
 	}
 	route, ok := document["route"].(map[string]any)
@@ -366,8 +366,8 @@ func hasPublicInternetMatcher(rule map[string]any) bool {
 // WithTUNCapture projects the existing access rules into positive capture
 // ranges. Local conflict guards, when present, only narrow those ranges.
 func WithTUNCapture(config string) (string, error) {
-	var document map[string]any
-	if err := json.Unmarshal([]byte(config), &document); err != nil {
+	document, err := RuntimeDocument(config)
+	if err != nil {
 		return "", err
 	}
 	if err := applyTUNCapture(document); err != nil {

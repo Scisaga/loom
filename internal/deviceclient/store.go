@@ -676,7 +676,7 @@ func (store *Store) SaveLKG(envelope control.DeviceViewEnvelope) error {
 	if err != nil {
 		return err
 	}
-	if _, err := store.InternetRangeFiles().Content(envelope.View); err != nil {
+	if _, err := store.InternetRangeFiles().VerifiedContent(envelope.View); err != nil {
 		return err
 	}
 	return store.save(next, nil, false)

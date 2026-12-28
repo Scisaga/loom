@@ -147,6 +147,57 @@ func AccessRuntimeProjection(view control.DeviceView, selected []string, secret 
 }
 
 func ManagedRuntimeWithRanges(view control.DeviceView, secret string, ranges map[string]protocol.InternetRangeManifest, websites ...WebsiteAccess) (string, error) {
+	source, err := AccessRuntimeSource(view, secret, ranges)
+	if err != nil {
+		return "", err
+	}
+	return withManagedHost(source, view, websites...)
+}
+
+// ManagedRuntimeForHost keeps the verified table separate from local edits.
+func ManagedRuntimeForHost(view control.DeviceView, secret string, ranges map[string]control.VerifiedInternetRange, previous *RuntimeConfig, capture func(string) (string, error), websites ...WebsiteAccess) (*RuntimeConfig, error) {
+	if capture == nil {
+		return nil, errors.New("missing capture editor")
+	}
+	return AccessRuntimeForHost(view, secret, ranges, previous, func(source string) (string, error) {
+		config, err := withManagedHost(source, view, websites...)
+		if err != nil {
+			return "", err
+		}
+		return capture(config)
+	})
+}
+
+// AccessRuntimeForHost edits only the local execution input. The table
+// comes directly from the same verified View, regardless of the editor.
+func AccessRuntimeForHost(view control.DeviceView, secret string, ranges map[string]control.VerifiedInternetRange, previous *RuntimeConfig, edit func(string) (string, error)) (*RuntimeConfig, error) {
+	if edit == nil {
+		return nil, errors.New("missing local runtime editor")
+	}
+	var previousTable []byte
+	if previous != nil {
+		previousTable = previous.ranges
+	}
+	profile, table, err := control.ProjectDeviceHost(view, ranges, previousTable)
+	if err != nil {
+		return nil, err
+	}
+	body, err := runtimeSourceForProfile(view, secret, true, profile)
+	if err != nil {
+		return nil, err
+	}
+	host, err := edit(body)
+	if err != nil {
+		return nil, err
+	}
+	fields, err := runtimeJSONFields(host)
+	if err != nil || fields[runtimeRangeTableKey] != nil {
+		return nil, errors.New("invalid host capture projection")
+	}
+	return runtimeWithCanonicalTable(host, table, previous), nil
+}
+
+func withManagedHost(source string, view control.DeviceView, websites ...WebsiteAccess) (string, error) {
 	if len(websites) > 1 {
 		return "", errors.New("runtime has more than one website execution input")
 	}
@@ -157,11 +208,7 @@ func ManagedRuntimeWithRanges(view control.DeviceView, secret string, ranges map
 			return "", errors.New("website execution differs from the certified entry projection")
 		}
 	}
-	config, err := runtimeSource(view, secret, true, ranges)
-	if err != nil {
-		return "", err
-	}
-	config, err = WithManagedDNS(config, view.DNSServers, true)
+	config, err := WithManagedDNS(source, view.DNSServers, true)
 	if err != nil {
 		return "", err
 	}
@@ -192,7 +239,11 @@ func runtimeSource(view control.DeviceView, secret string, access bool, ranges .
 	if err != nil {
 		return "", err
 	}
-	if execution.RuntimeProfile == nil || secret == "" || access && !slices.Contains(view.Responsibilities, "access") {
+	return runtimeSourceForProfile(view, secret, access, execution.RuntimeProfile)
+}
+
+func runtimeSourceForProfile(view control.DeviceView, secret string, access bool, profile *control.RuntimeProfile) (string, error) {
+	if profile == nil || secret == "" || access && !slices.Contains(view.Responsibilities, "access") {
 		return "", errors.New("runtime profile, role or local API secret is missing")
 	}
 	if err := ValidateOverlayUnderlay(view); err != nil {
@@ -205,15 +256,15 @@ func runtimeSource(view control.DeviceView, secret string, access bool, ranges .
 			}
 		}
 	}
-	var document map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(execution.RuntimeProfile.Config), &document); err != nil {
+	document, err := runtimeJSONFields(profile.Config)
+	if err != nil {
 		return "", err
 	}
 	if document["outbounds"] == nil || document["route"] == nil {
 		return "", errors.New("unsupported authorization runtime facilities")
 	}
 	for field := range document {
-		if field != "outbounds" && field != "route" && field != "endpoints" && field != "dns" && field != "loom_internet_ranges" && field != nodePortsKey {
+		if field != "outbounds" && field != "route" && field != "endpoints" && field != "dns" && field != runtimeRangeTableKey && field != nodePortsKey {
 			return "", errors.New("unsupported authorization runtime facilities")
 		}
 	}

@@ -48,6 +48,28 @@ func ProjectDeviceExecution(view DeviceView, selected []string, verifiedContent 
 			return DeviceExecution{}, err
 		}
 	}
+	return projectDeviceExecution(view, selected, ranges)
+}
+
+// ProjectDeviceHost renders the same authorization for local capture editing.
+// The separate native table is canonical JSON and never a local editing input.
+// An identical previous table may be shared. Both input and output are read-only.
+func ProjectDeviceHost(view DeviceView, verified map[string]VerifiedInternetRange, previous []byte) (*RuntimeProfile, []byte, error) {
+	if err := CheckInternetRangePolicies(view, verified); err != nil {
+		return nil, nil, err
+	}
+	execution, err := projectDeviceExecution(view, nil, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	table, err := verifiedRangeTable(view, verified, previous)
+	if err != nil {
+		return nil, nil, err
+	}
+	return execution.RuntimeProfile, table, nil
+}
+
+func projectDeviceExecution(view DeviceView, selected []string, ranges map[string]protocol.InternetRangeManifest) (DeviceExecution, error) {
 	execution, err := ProjectDeviceCandidates(view, selected)
 	if err != nil {
 		return DeviceExecution{}, err

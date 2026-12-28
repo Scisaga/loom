@@ -283,7 +283,7 @@ func policyMatchesHistoricalPreference(deviceID, kind string, policy control.Net
 // same completed cutover checks its protected original and monotonic progress.
 func MigratePolicySelectionFile(path, evidence string, replacement control.DeviceViewEnvelope, legacyPreference []byte, protector clientsecret.Protector) (clientmodel.Preference, error) {
 	var preference clientmodel.Preference
-	if _, err := InternetRangeFiles(path + ".ranges").Content(replacement.View); err != nil {
+	if _, err := InternetRangeFiles(path + ".ranges").VerifiedContent(replacement.View); err != nil {
 		return preference, err
 	}
 	err := migrateForwardState(path, evidence, replacement, protector, func(original []byte, next control.DeviceViewEnvelope) (State, error) {

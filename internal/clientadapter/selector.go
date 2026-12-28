@@ -22,15 +22,6 @@ import (
 	"time"
 )
 
-type profileControl struct {
-	Experimental struct {
-		ClashAPI struct {
-			ExternalController string `json:"external_controller"`
-			Secret             string `json:"secret"`
-		} `json:"clash_api"`
-	} `json:"experimental"`
-}
-
 type Selector interface {
 	Read(context.Context, string) (string, error)
 	Set(context.Context, string, string) error
@@ -52,21 +43,27 @@ type HTTPSelector struct {
 const SelectorReadbackLimit = 1 << 20
 
 func NewHTTPSelector(config string) (*HTTPSelector, error) {
-	var control profileControl
-	if err := json.Unmarshal([]byte(config), &control); err != nil {
+	document, err := RuntimeDocument(config)
+	if err != nil {
 		return nil, err
 	}
-	if control.Experimental.ClashAPI.ExternalController != "127.0.0.1:61800" ||
-		len(control.Experimental.ClashAPI.Secret) == 0 || len(control.Experimental.ClashAPI.Secret) > 4<<10 {
+	return newHTTPSelector(config, document)
+}
+
+func newHTTPSelector(config string, document map[string]any) (*HTTPSelector, error) {
+	experimental, _ := document["experimental"].(map[string]any)
+	api, _ := experimental["clash_api"].(map[string]any)
+	secret, _ := api["secret"].(string)
+	if api["external_controller"] != "127.0.0.1:61800" || len(secret) == 0 || len(secret) > 4<<10 {
 		return nil, errors.New("selector control is invalid")
 	}
-	for _, character := range control.Experimental.ClashAPI.Secret {
+	for _, character := range secret {
 		if character < 0x21 || character > 0x7e {
 			return nil, errors.New("selector secret is invalid")
 		}
 	}
 	dialer := &net.Dialer{Timeout: 3 * time.Second}
-	selector := &HTTPSelector{secret: control.Experimental.ClashAPI.Secret, started: time.Now(),
+	selector := &HTTPSelector{secret: secret, started: time.Now(),
 		// Callers also construct short-lived selectors for single metadata and
 		// diagnostic operations. Their local control sockets have no demand once
 		// the response is closed; an unowned idle pool would retain them forever.
@@ -74,11 +71,12 @@ func NewHTTPSelector(config string) (*HTTPSelector, error) {
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				return dialer.DialContext(ctx, "tcp", "127.0.0.1:61800")
 			}}}}
-	var document map[string]any
-	if json.Unmarshal([]byte(config), &document) == nil && document["outbounds"] != nil {
-		if err := selector.SetResourceSource(config); err != nil {
+	if document["outbounds"] != nil {
+		value, err := runtimeResources(config, document)
+		if err != nil {
 			return nil, err
 		}
+		selector.resourceSource.Store(&value)
 	}
 	return selector, nil
 }

@@ -8,8 +8,8 @@ import (
 // WithBlockedSelectors adds only a local rejection position. The signed profile,
 // authorized candidates and reported selections never contain this position.
 func WithBlockedSelectors(config string) (string, error) {
-	var document map[string]any
-	if err := json.Unmarshal([]byte(config), &document); err != nil {
+	document, err := RuntimeDocument(config)
+	if err != nil {
 		return "", err
 	}
 	outbounds, ok := document["outbounds"].([]any)

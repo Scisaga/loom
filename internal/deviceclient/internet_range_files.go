@@ -122,7 +122,7 @@ func (files InternetRangeFiles) loadVerifiedRange(digest string) (control.Verifi
 		return prior, nil
 	}
 
-	body, err := io.ReadAll(io.LimitReader(file, control.InternetRangeMaxBytes+1))
+	body, err := readInternetRangeFile(file, info.Size())
 	if err != nil {
 		return control.VerifiedInternetRange{}, err
 	}
@@ -131,6 +131,23 @@ func (files InternetRangeFiles) loadVerifiedRange(digest string) (control.Verifi
 		decodedInternetRanges.retain(digest, content)
 	}
 	return content, err
+}
+
+func readInternetRangeFile(file io.Reader, size int64) ([]byte, error) {
+	if size <= 0 || size > control.InternetRangeMaxBytes {
+		return nil, errors.New("invalid Internet range file size")
+	}
+	// The regular file is already open and bounded. Read into one buffer,
+	// rejecting both a short read and any bytes beyond the inspected size.
+	body := make([]byte, size)
+	if _, err := io.ReadFull(file, body); err != nil {
+		return nil, err
+	}
+	var extra [1]byte
+	if n, err := file.Read(extra[:]); n != 0 || err != io.EOF {
+		return nil, errors.New("Internet range file did not end at the inspected size")
+	}
+	return body, nil
 }
 
 func (files InternetRangeFiles) SaveInternetRange(digest string, manifest protocol.InternetRangeManifest) error {
@@ -163,7 +180,9 @@ func (files InternetRangeFiles) SaveInternetRange(digest string, manifest protoc
 	return syncProtectedDirectory(directory)
 }
 
-func (files InternetRangeFiles) Content(view control.DeviceView) (map[string]protocol.InternetRangeManifest, error) {
+// VerifiedContent checks the current file bytes and all current Policy bindings.
+// Callers that only need to check or render content need no mutable rule slices.
+func (files InternetRangeFiles) VerifiedContent(view control.DeviceView) (map[string]control.VerifiedInternetRange, error) {
 	if view.InternetRanges == nil {
 		return nil, nil
 	}
@@ -178,6 +197,14 @@ func (files InternetRangeFiles) Content(view control.DeviceView) (map[string]pro
 	}
 	if err := control.CheckInternetRangePolicies(view, verified); err != nil {
 		return nil, errors.Join(ErrInternetRangeContentUnavailable, err)
+	}
+	return verified, nil
+}
+
+func (files InternetRangeFiles) Content(view control.DeviceView) (map[string]protocol.InternetRangeManifest, error) {
+	verified, err := files.VerifiedContent(view)
+	if err != nil || verified == nil {
+		return nil, err
 	}
 	content := make(map[string]protocol.InternetRangeManifest, len(verified))
 	for digest, rangeContent := range verified {
@@ -195,14 +222,14 @@ func (files InternetRangeFiles) StageDelivery(delivery control.DeviceRangeDelive
 		return err
 	}
 	for _, digest := range delivery.Configuration.View.SortedInternetRangeDigests() {
-		if _, err := files.LoadInternetRange(digest); err == nil {
+		if _, err := files.loadVerifiedRange(digest); err == nil {
 			continue
 		}
 		if err := files.SaveInternetRange(digest, delivery.Manifests[digest]); err != nil {
 			return err
 		}
 	}
-	_, err := files.Content(delivery.Configuration.View)
+	_, err := files.VerifiedContent(delivery.Configuration.View)
 	return err
 }
 

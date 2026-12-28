@@ -169,3 +169,18 @@ func TestConfigurationFollowDetectsChangedRangeFilesWithoutAuthorizingContent(t 
 		t.Fatal("replacement file was missed")
 	}
 }
+
+func TestVerifiedRangeReadRequiresExactFileSize(t *testing.T) {
+	const data = `{"rules":["one.example:443"],"schema":3}`
+	const size = int64(len(data))
+	for _, n := range []int64{-1, 0, size - 1, size, size + 1, control.InternetRangeMaxBytes + 1} {
+		body, err := readInternetRangeFile(strings.NewReader(data), n)
+		if n == size {
+			if err != nil || string(body) != data {
+				t.Fatal("lost the original file", err)
+			}
+		} else if err == nil || body != nil {
+			t.Fatal("accepted a file with mismatched size", n)
+		}
+	}
+}

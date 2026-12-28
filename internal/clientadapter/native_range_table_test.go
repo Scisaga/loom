@@ -71,7 +71,15 @@ func TestScopedServiceSetPreservesAccessFacilities(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		same := sameNativeRangeServices(left[runtimeRangeTableKey], right[runtimeRangeTableKey])
+		leftTable, err := runtimeRangeTable(prev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rightTable, err := runtimeRangeTable(next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		same := sameNativeRangeServices(leftTable, rightTable)
 		t.Logf("scopes %d -> %d, same range keys %v, hot %v, changes %d", len(old), len(cur), same, hot, len(changes))
 		if same != (prev == next) || !hot {
 			t.Fatal("membership-only changes must retain the native box")

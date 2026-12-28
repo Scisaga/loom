@@ -500,7 +500,7 @@ func renderSegmentedRuntime(view DeviceExecution, credentials map[string]string,
 	if err != nil {
 		return nil, nil, err
 	}
-	if view.InternetRanges != nil {
+	if ranges != nil {
 		document["loom_internet_ranges"] = ranges
 	}
 	body, err := CanonicalEncode(document)

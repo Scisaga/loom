@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"loom/internal/clientmodel"
@@ -135,10 +136,13 @@ func senderResource(value map[string]any) bool {
 }
 
 func decodeRuntimeResources(config string) (runtimeResourceSource, error) {
-	var document map[string]any
-	if json.Unmarshal([]byte(config), &document) != nil || document == nil {
-		return runtimeResourceSource{}, errors.New("invalid runtime resource source")
+	document, err := RuntimeDocument(config)
+	if err != nil {
+		return runtimeResourceSource{}, err
 	}
+	return runtimeResources(config, document)
+}
+func runtimeResources(config string, document map[string]any) (runtimeResourceSource, error) {
 	value := runtimeResourceSource{source: config, base: document, outbounds: map[string]map[string]any{}, forwarding: map[string]map[string]any{}}
 	outbounds, ok := document["outbounds"].([]any)
 	if !ok {
@@ -238,9 +242,16 @@ func wireGuardWorkingPeers(wireguard map[string]any, sources map[string]bool) []
 // Sender descriptions remain in the accepted source; native leases create
 // their objects only when a selected connection or task needs them.
 func NativeResourceBase(config string) (string, error) {
+	return nativeResourceBase(config, nil)
+}
+
+func nativeResourceBase(config string, table json.RawMessage) (string, error) {
 	value, err := decodeRuntimeResources(config)
 	if err != nil {
 		return "", err
+	}
+	if table != nil {
+		value.base[runtimeRangeTableKey] = table
 	}
 	body, err := json.Marshal(value.base)
 	return string(body), err
@@ -452,10 +463,13 @@ func (selector *HTTPSelector) reconcileRuntimeResources(ctx context.Context, val
 // RuntimePermissionProjections are complete current authorization snapshots.
 // WG peers/routes/listener are facilities and are not resent as authorization.
 func RuntimePermissionProjections(config string) ([]ReceiverChange, error) {
-	var document map[string]any
-	if json.Unmarshal([]byte(config), &document) != nil {
+	document, err := RuntimeDocument(config)
+	if err != nil {
 		return nil, errors.New("invalid runtime authorization source")
 	}
+	return runtimePermissions(document)
+}
+func runtimePermissions(document map[string]any) ([]ReceiverChange, error) {
 	result := []ReceiverChange{}
 	seen := map[string]bool{}
 	if ports, ok := document[nodePortsKey]; ok {
@@ -533,30 +547,56 @@ func stripPoolBase(value *runtimeResourceSource) (map[string]map[string]any, err
 // them as a reason to replace the shared process. Real capture/listener/host
 // changes remain explicit unsupported facility changes.
 func RuntimePermissionChanges(before, after string) ([]ReceiverChange, bool, error) {
-	a, err := decodeRuntimeResources(before)
+	return runtimePermissionChanges(before, after, nil, nil)
+}
+
+// Compact mobile inputs supply the immutable tables separately. Desktop
+// callers can supply complete documents. Neither form expands individual rules.
+func runtimePermissionChanges(before, after string, oldTable, newTable json.RawMessage) ([]ReceiverChange, bool, error) {
+	previous, err := RuntimeDocument(before)
 	if err != nil {
 		return nil, false, err
 	}
-	b, err := decodeRuntimeResources(after)
+	old, err := runtimePermissions(previous)
 	if err != nil {
 		return nil, false, err
 	}
-	old, err := RuntimePermissionProjections(before)
+	a, err := runtimeResources(before, previous)
 	if err != nil {
 		return nil, false, err
 	}
-	next, err := RuntimePermissionProjections(after)
+	// Initial activation also uses this operation. Validate the entire
+	// source, then avoid deriving the identical projection a second time.
+	if before == after && sameNativeRangeServices(oldTable, newTable) {
+		if _, err := stripPoolBase(&a); err != nil {
+			return nil, false, err
+		}
+		return []ReceiverChange{}, true, nil
+	}
+	current, err := RuntimeDocument(after)
 	if err != nil {
 		return nil, false, err
 	}
-	if !sameNativeRangeServices(a.base[runtimeRangeTableKey], b.base[runtimeRangeTableKey]) {
+	next, err := runtimePermissions(current)
+	if err != nil {
+		return nil, false, err
+	}
+	b, err := runtimeResources(after, current)
+	if err != nil {
+		return nil, false, err
+	}
+	if oldTable == nil && newTable == nil {
+		oldTable, _ = a.base[runtimeRangeTableKey].(json.RawMessage)
+		newTable, _ = b.base[runtimeRangeTableKey].(json.RawMessage)
+	}
+	if !sameNativeRangeServices(oldTable, newTable) {
 		// A membership change is local to the authenticated access dispatcher.
 		// Non-Internet permissions and all static facilities still have to match.
-		left, err := splitInternetDispatch(a.base)
+		left, err := splitInternetDispatch(a.base, oldTable)
 		if err != nil {
 			return nil, false, nil
 		}
-		right, err := splitInternetDispatch(b.base)
+		right, err := splitInternetDispatch(b.base, newTable)
 		if err != nil || left.owner == "" || right.owner != "" && right.owner != left.owner {
 			return nil, false, nil
 		}
@@ -581,8 +621,8 @@ func RuntimePermissionChanges(before, after string) ([]ReceiverChange, bool, err
 	}
 	delete(a.base, nodePortsKey)
 	delete(b.base, nodePortsKey)
-	delete(a.base, "loom_internet_ranges")
-	delete(b.base, "loom_internet_ranges")
+	delete(a.base, runtimeRangeTableKey)
+	delete(b.base, runtimeRangeTableKey)
 	if !reflect.DeepEqual(a.base, b.base) || len(old) != len(next) {
 		return nil, false, nil
 	}
@@ -606,8 +646,8 @@ func RuntimePermissionChanges(before, after string) ([]ReceiverChange, bool, err
 // WithRuntimePermissions updates only permission values in the prepared local
 // configuration. A not-yet-created sender is never fabricated as running here.
 func WithRuntimePermissions(config string, changes []ReceiverChange) (string, error) {
-	var document map[string]any
-	if json.Unmarshal([]byte(config), &document) != nil {
+	document, err := RuntimeDocument(config)
+	if err != nil {
 		return "", errors.New("invalid prepared runtime")
 	}
 	pending := map[string]map[string]any{}
@@ -671,31 +711,55 @@ func ApplyRuntimeAuthorization(ctx context.Context, before, after, running strin
 
 func (selector *HTTPSelector) ApplyRuntimeAuthorization(ctx context.Context, before, after, running string) (RuntimeApplication, error) {
 	result := RuntimeApplication{Config: running}
-	changes, hot, err := RuntimePermissionChanges(before, after)
-	if err != nil || !hot {
-		return result, err
-	}
-	result.Supported = true
-	next, err := WithRuntimePermissions(running, changes)
+	previous, err := parseRuntimeConfig(before)
 	if err != nil {
 		return result, err
 	}
-	next, err = WithRuntimeResourceDescriptions(next, after)
-	if err != nil {
-		return result, err
-	}
-	next, membership, err := withRuntimeRangeTable(next, after)
-	if err != nil {
-		return result, err
-	}
-	if membership {
-		// A newly admitted scope starts with reject. Native removal invalidates
-		// its old authorization before the new grants can be installed.
-		if err = selector.replaceRuntimeRanges(ctx, before, after); err != nil {
+	current := previous
+	if before != after {
+		current, err = parseRuntimeConfig(after)
+		if err != nil {
 			return result, err
 		}
 	}
-	if err = selector.ApplyRuntimePermissions(ctx, after); err != nil {
+	prepared := previous.host
+	if running == after {
+		prepared = current.host
+	} else if running != before {
+		var table json.RawMessage
+		prepared, table, err = splitRuntimeRanges(running)
+		if err != nil || !sameNativeRangeServices(table, json.RawMessage(previous.ranges)) {
+			return result, err
+		}
+	}
+	return current.apply(ctx, selector, previous, running, prepared, true)
+}
+
+func prepareRuntimeHost(previous, current *RuntimeConfig, prepared string) (string, bool, error) {
+	before, after := json.RawMessage(previous.ranges), json.RawMessage(current.ranges)
+	changes, hot, err := runtimePermissionChanges(previous.host, current.host, before, after)
+	if err != nil || !hot || prepared == current.host {
+		return prepared, hot, err
+	}
+	if !sameNativeRangeServices(before, after) {
+		prepared, err = replaceInternetDispatch(prepared, previous, current)
+		if err != nil {
+			return "", false, err
+		}
+	}
+	if len(changes) > 0 {
+		prepared, err = WithRuntimePermissions(prepared, changes)
+		if err != nil {
+			return "", false, err
+		}
+	}
+	next, err := WithRuntimeResourceDescriptions(prepared, current.host)
+	return next, err == nil, err
+}
+
+func (r *RuntimeConfig) applyAuthorization(ctx context.Context, selector *HTTPSelector, running, next string) (RuntimeApplication, error) {
+	result := RuntimeApplication{Supported: true, Config: running}
+	if err := selector.applyRuntimePermissions(ctx, r.host, r.ranges, r.expected); err != nil {
 		return result, err
 	}
 	result.PermissionCurrent = true
@@ -704,7 +768,7 @@ func (selector *HTTPSelector) ApplyRuntimeAuthorization(ctx context.Context, bef
 	if err == nil {
 		state, decodeErr := decodeResourceReadback(body)
 		if decodeErr == nil {
-			value, sourceErr := decodeRuntimeResources(after)
+			value, sourceErr := decodeRuntimeResources(r.host)
 			if sourceErr == nil {
 				_, hash, requestErr := currentResourceRequest(value, state.AuthorizationRevisions)
 				forwarding, hashErr := forwardingResourceHashes(value)
@@ -793,8 +857,8 @@ func WithRuntimeResourceDescriptions(running, source string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var document map[string]any
-	if json.Unmarshal([]byte(running), &document) != nil {
+	document, err := RuntimeDocument(running)
+	if err != nil {
 		return "", errors.New("invalid prepared runtime")
 	}
 	outbounds, _ := document["outbounds"].([]any)
@@ -871,8 +935,8 @@ func runtimePermissionHashes(source string, permission ReceiverChange) ([]string
 	if permission.Projection["execution"] == nil || len(permission.Projection) != 1 {
 		return hashes, nil
 	}
-	var document map[string]any
-	if json.Unmarshal([]byte(source), &document) != nil {
+	document, err := RuntimeDocument(source)
+	if err != nil {
 		return nil, errors.New("invalid permission source")
 	}
 	endpoints, _ := document["endpoints"].([]any)
@@ -899,7 +963,16 @@ func (selector *HTTPSelector) readRuntimePermissions(ctx context.Context, source
 	if err != nil {
 		return nil, err
 	}
-	result := map[string]string{}
+	return selector.checkRuntimePermissions(ctx, source, permissions, false)
+}
+
+// A write can invalidate a previously read revision. Return revisions only
+// from a separate read-only pass against the complete expected permission.
+func (selector *HTTPSelector) checkRuntimePermissions(ctx context.Context, source string, permissions []ReceiverChange, apply bool) (map[string]string, error) {
+	var result map[string]string
+	if !apply {
+		result = make(map[string]string, len(permissions))
+	}
 	for _, permission := range permissions {
 		prefix := "/loom/receivers/"
 		if permission.Projection["access"] != nil {
@@ -918,51 +991,60 @@ func (selector *HTTPSelector) readRuntimePermissions(ctx context.Context, source
 			return nil, err
 		}
 		if !slices.Contains(allowed, state.ConfigHash) {
-			return nil, ErrSelectionSuperseded
+			if !apply {
+				return nil, ErrSelectionSuperseded
+			}
+			if err := selector.ApplyReceiverChanges(ctx, []ReceiverChange{permission}); err != nil {
+				return nil, err
+			}
 		}
-		result[permission.Tag] = state.Revision
+		if !apply {
+			result[permission.Tag] = state.Revision
+		}
 	}
 	return result, nil
 }
 
 func (selector *HTTPSelector) ConfirmRuntimePermissions(ctx context.Context, source string) error {
-	if _, err := selector.readRuntimePermissions(ctx, source); err != nil {
+	host, table, err := splitRuntimeRanges(source)
+	if err != nil {
 		return err
 	}
-	return selector.confirmRuntimeRangeTable(ctx, source, false)
+	if _, err := selector.readRuntimePermissions(ctx, host); err != nil {
+		return err
+	}
+	canonical, expected, err := nativeRangeDigest(table)
+	if err != nil {
+		return err
+	}
+	return selector.confirmRuntimeRangeTable(ctx, canonical, expected, false)
 }
 
 func (selector *HTTPSelector) ApplyRuntimePermissions(ctx context.Context, source string) error {
+	host, table, err := splitRuntimeRanges(source)
+	if err != nil {
+		return err
+	}
+	canonical, expected, err := nativeRangeDigest(table)
+	if err != nil {
+		return err
+	}
+	return selector.applyRuntimePermissions(ctx, host, canonical, expected)
+}
+
+func (selector *HTTPSelector) applyRuntimePermissions(ctx context.Context, source string, canonical jsontext.Value, expected string) error {
 	permissions, err := RuntimePermissionProjections(source)
 	if err != nil {
 		return err
 	}
-	for _, permission := range permissions {
-		prefix := "/loom/receivers/"
-		if permission.Projection["access"] != nil {
-			prefix = "/loom/access/"
-		}
-		body, err := selector.request(ctx, http.MethodGet, prefix+url.PathEscape(permission.Tag), nil)
-		if err != nil {
-			return err
-		}
-		state, err := decodeReceiverReadback(body)
-		if err != nil {
-			return err
-		}
-		hashes, err := runtimePermissionHashes(source, permission)
-		if err != nil {
-			return err
-		}
-		if slices.Contains(hashes, state.ConfigHash) {
-			continue
-		}
-		if err := selector.ApplyReceiverChanges(ctx, []ReceiverChange{permission}); err != nil {
-			return err
-		}
-	}
-	if err := selector.confirmRuntimeRangeTable(ctx, source, true); err != nil {
+	if _, err := selector.checkRuntimePermissions(ctx, source, permissions, true); err != nil {
 		return err
 	}
-	return selector.ConfirmRuntimePermissions(ctx, source)
+	if err := selector.confirmRuntimeRangeTable(ctx, canonical, expected, true); err != nil {
+		return err
+	}
+	if _, err = selector.checkRuntimePermissions(ctx, source, permissions, false); err != nil {
+		return err
+	}
+	return selector.confirmRuntimeRangeTable(ctx, canonical, expected, false)
 }

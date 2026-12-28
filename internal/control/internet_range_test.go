@@ -2,6 +2,7 @@ package control
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -273,5 +274,65 @@ func TestInternetRangeExitModeAndMigrationEquivalence(t *testing.T) {
 	grant, changed := preview.mapGrant("demo-device", []string{"demo-lan"})
 	if changed || !reflect.DeepEqual(grant.PolicyIDs, []string{"demo-lan"}) {
 		t.Fatal("a device without the original internet assignment got a new grant")
+	}
+}
+
+func TestVerifiedRangeTableMatchesNativeCanonicalJSON(t *testing.T) {
+	manifest := protocol.InternetRangeManifest{Schema: protocol.Schema, Rules: []protocol.InternetRule{"+.demo.example", "192.0.2.0/24"}}
+	body, err := CanonicalEncode(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := InternetRangeDigest(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := VerifyInternetRangeContent(body, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := map[string]VerifiedInternetRange{digest: value}
+	var view DeviceView
+	if absent, err := verifiedRangeTable(view, content, nil); err != nil || absent != nil {
+		t.Fatal("absent table was added", err)
+	}
+	refs := []InternetRangeReference{}
+	view.InternetRanges = &refs
+	if empty, err := verifiedRangeTable(view, content, nil); err != nil || string(empty) != "{}" {
+		t.Fatal("explicit empty table was lost", err)
+	}
+	want := make(map[string]protocol.InternetRangeManifest)
+	// Native map keys retain UTF-8 order and JSON HTML escaping.
+	for _, id := range []string{"demo-\"<&", "demo-\ue000", "demo-\U00010000"} {
+		view.Services = append(view.Services, Service{ID: id, Kind: "internet"})
+		refs = append(refs, InternetRangeReference{ServiceID: id, Digest: digest})
+		want[id] = manifest
+	}
+	if err := CheckInternetRangePolicies(view, content); err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, err := verifiedRangeTable(view, content, nil)
+	if err != nil || string(table) != string(canonical) || refs[1].ServiceID != "demo-\ue000" {
+		t.Fatal("native order, shared digest, quoting or signed order changed", err)
+	}
+	shared, err := verifiedRangeTable(view, content, table)
+	if err != nil || len(shared) == 0 || &shared[0] != &table[0] {
+		t.Fatal("matching table was rebuilt", err)
+	}
+	for _, old := range [][]byte{table[:len(table)-1], append([]byte(string(table)), '!'), []byte(strings.Replace(string(table), "demo-", "demo_", 1))} {
+		before := string(old)
+		next, err := verifiedRangeTable(view, content, old)
+		if err != nil || string(next) != string(canonical) || string(old) != before {
+			t.Fatal("different table was reused or mutated", err)
+		}
+	}
+	table[0] = '!'
+	recreated, err := verifiedRangeTable(view, content, table)
+	if err != nil || string(recreated) != string(canonical) {
+		t.Fatal("rendered bytes were retained", err)
 	}
 }

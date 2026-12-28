@@ -1,6 +1,7 @@
 package control
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"slices"
@@ -70,4 +71,48 @@ func (comparison *internetRangeByteComparison) Write(part []byte) (int, error) {
 	}
 	comparison.remaining = comparison.remaining[n:]
 	return n, nil
+}
+
+// After CheckInternetRangePolicies the references are sorted, unique and bound
+// to the verified digests. Copy only their canonical bytes into the native
+// projection. A missing field and an explicit empty object remain distinct.
+func verifiedRangeTable(view DeviceView, verified map[string]VerifiedInternetRange, previous []byte) ([]byte, error) {
+	if view.InternetRanges == nil {
+		return nil, nil
+	}
+	refs := *view.InternetRanges
+	// Native compileRangeTable marshals a map using encoding/json. Its
+	// decoded UTF-8 key order matches the certified Service references.
+	// Escape only those keys. The manifests are already ordered ASCII JSON.
+	parts := make([]string, 0, len(refs)*4+2)
+	parts = append(parts, "{")
+	for i, ref := range refs {
+		if i != 0 {
+			parts = append(parts, ",")
+		}
+		key, err := json.Marshal(ref.ServiceID)
+		if err != nil {
+			return nil, err
+		}
+		parts = append(parts, string(key), ":", verified[ref.Digest].body)
+	}
+	parts = append(parts, "}")
+
+	// Compare every byte, including escaped bindings and delimiters, before
+	// allocating a replacement. Never write through the old projection.
+	size := 0
+	same := previous != nil
+	for _, part := range parts {
+		end := size + len(part)
+		same = same && end <= len(previous) && string(previous[size:end]) == part
+		size = end
+	}
+	if same && size == len(previous) {
+		return previous, nil
+	}
+	table := make([]byte, 0, size)
+	for _, part := range parts {
+		table = append(table, part...)
+	}
+	return table, nil
 }
