@@ -9,11 +9,24 @@ import (
 // ReviewedSourceVersion identifies original source provenance bytes. It does
 // not certify an executable or infer that a component has been loaded.
 func ReviewedSourceVersion(body []byte) (string, error) {
-	digest := sha256Hex(body)
+	return reviewedSourceDigest(sha256Hex(body))
+}
+
+func reviewedSourceDigest(digest string) (string, error) {
+	var matched string
 	for _, version := range slices.Sorted(maps.Keys(reviewedArtifacts)) {
-		if reviewedArtifacts[version].sources["source-provenance.json"] == digest {
-			return version, nil
+		artifact := reviewedArtifacts[version]
+		if artifact.sources["source-provenance.json"] != digest &&
+			(version == AndroidDataPlaneVersion || !slices.Contains(artifact.historicalAndroid, digest)) {
+			continue
 		}
+		if matched != "" {
+			return "", errors.New("ambiguous data-plane source provenance")
+		}
+		matched = version
+	}
+	if matched != "" {
+		return matched, nil
 	}
 	return "", errors.New("data-plane source provenance is not a reviewed artifact")
 }
@@ -26,6 +39,9 @@ type reviewedArtifact struct {
 	sources map[string]string
 	windows map[string]string
 	linux   map[string]string
+	// Distinct, signed Android patch sets were delivered under the same
+	// version. Never substitute one for another in a desktop source bundle.
+	historicalAndroid []string
 }
 
 var reviewedArtifacts = map[string]reviewedArtifact{
@@ -258,6 +274,7 @@ var reviewedArtifacts = map[string]reviewedArtifact{
 			"arm64": "cad5b08297004f12425d69bf1760653ddc6eae2796e48e0f8b761575098e9033",
 		},
 	},
+	"1.11.4-loom.78": {sources: map[string]string{"source-provenance.json": "5ee5b51e7fb9d2756d45c42b796c1d4011d5e023d44f5dbfb7e6b8029ae2a113"}},
 	"1.11.4-loom.76": {sources: map[string]string{
 		"source-provenance.json": "b7114729735d55be1a3d578841656fda6c2adb7ee6e69258c450d2d204424c4a",
 	}},
@@ -279,6 +296,7 @@ var reviewedArtifacts = map[string]reviewedArtifact{
 		},
 	},
 	"1.11.4-loom.74": {sources: map[string]string{"source-provenance.json": "8da599bee39b67a399f152998b05b00249892332522846c7d790042751d4c21a"}},
+	"1.11.4-loom.72": {sources: map[string]string{"source-provenance.json": "806c97fb18320e3d664697718776f7797a3c2f2ae370d791719e58847368fe3b"}},
 	"1.11.4-loom.56": {
 		sources: map[string]string{"source-provenance.json": "d276b35b71f58a6fad71663c78cee527170275a99961c16f0788244cc0485ac9"},
 	},
@@ -407,6 +425,7 @@ var reviewedArtifacts = map[string]reviewedArtifact{
 		},
 	},
 	"1.11.4-loom.41": {
+		historicalAndroid: []string{"371b4d4bd447e8d1bb2b939621a35dd71b4c6986d7f270040affa19bafec5c62"},
 		sources: map[string]string{
 			"source-provenance.json": "ba078f2fae2a7fdf619cb5a7fa479814a6b8c4b3401fdb55a1f1d37c91a67934",
 		},

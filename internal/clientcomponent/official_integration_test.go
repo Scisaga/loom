@@ -165,6 +165,19 @@ func TestReviewedDataPlaneMatchesRepositoryInputs(t *testing.T) {
 // Older signed catalogs still refer to these builds when the producer moves on.
 // Keep the exact coordinates independent of the current build targets.
 func TestPublishedReleaseInputsRemainVerifiable(t *testing.T) {
+	for digest, want := range map[string]string{
+		"5ee5b51e7fb9d2756d45c42b796c1d4011d5e023d44f5dbfb7e6b8029ae2a113": "1.11.4-loom.78",
+		"806c97fb18320e3d664697718776f7797a3c2f2ae370d791719e58847368fe3b": "1.11.4-loom.72",
+		"371b4d4bd447e8d1bb2b939621a35dd71b4c6986d7f270040affa19bafec5c62": "1.11.4-loom.41",
+		"ba078f2fae2a7fdf619cb5a7fa479814a6b8c4b3401fdb55a1f1d37c91a67934": "1.11.4-loom.41",
+	} {
+		if got, err := reviewedSourceDigest(digest); err != nil || got != want {
+			t.Errorf("lost Android provenance for %s: got %s, %v", want, got, err)
+		}
+	}
+	if _, err := ReviewedSourceVersion([]byte(`{"artifact_version":"1.11.4-loom.41"}`)); err == nil {
+		t.Fatal("unreviewed source accepted by version alone")
+	}
 	for version, want := range map[string]string{
 		"1.11.4-loom.74": "8da599bee39b67a399f152998b05b00249892332522846c7d790042751d4c21a",
 		"1.11.4-loom.56": "d276b35b71f58a6fad71663c78cee527170275a99961c16f0788244cc0485ac9",
