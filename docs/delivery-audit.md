@@ -1,13 +1,10 @@
 # 产品交付功能对账
 
-Internet Service 的现行目标及迁移边界见[服务与策略的当前业务基线](core/control-model.md#服务与策略的当前业务基线)。
-本次[范围重建](progress.md#internet-service-范围重建)继续开放，以下历史结果按当时的授权模型保留。
-
 [设计入口](README.md) · [实施历史](progress.md) · [三端原型](clients/prototype-review.md)
 
-当前业务目标以[服务与策略的当前业务基线](core/control-model.md#服务与策略的当前业务基线)及用户
-后续明确纠正为准。以下验收记录保留原日期、源码和范围；不把当时通过误记为新目标已经完成。
-历史文档中的部署、删旧和前向接管授权只覆盖原任务，不能自动授权当前操作。
+Internet Service 的[范围重建](progress.md#internet-service-范围重建)继续开放，目标与迁移边界见
+[当前业务基线](core/control-model.md#服务与策略的当前业务基线)。各节结论只适用于所列版本和验收范围，旧授权只覆盖原任务。
+客户端性能对照与未验项统一查[验收文档](operations/client-efficiency.md)所列的工作站总记录。
 
 ## 当前修复与发布判定
 

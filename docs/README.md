@@ -77,7 +77,8 @@ LAN mapping 属于局域网 Service，Services 统一管理，节点详情按网
 - [本机部署配置模型](operations/configuration-model.md)：严格 `.env` 输入及其与控制权威的关系。
 - [管理员证书交付与 Web 访问](operations/admin-access.md)：control 生成交付包、离网调试与入网访问。
 - [Linux 客户端安装与运行安全](operations/linux-client-install.md)。
-- [客户端性能与功耗验收及交接提示词](operations/client-efficiency.md)，先在模拟器和虚拟机收敛，最后集中真机对照。
+- [客户端性能与功耗验收](operations/client-efficiency.md)说明如何做对照、复跑和检查制品。
+  最近结论与实测数据只查工作站的 `deploy/evidence/client-efficiency/README.md`。
 - [同机 Windows 测试虚拟机](operations/windows-test-vm.md)。
 - [Windows 代码签名策略](operations/code-signing-policy.md)。
 - [代码提取白名单](migration-whitelist.md)、[实施状态](progress.md)与
