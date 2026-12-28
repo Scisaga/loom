@@ -193,6 +193,25 @@ mkdir -p -m 0700 "$review"
 python3 scripts/client-cost/release.py check android
 ```
 
+Android 的 `startup` 用同一测试 APK 分别核对已打开页面、同进程重连和冷进程。
+在同一台模拟器、同一身份和出口上，只增删不命中测试请求的规则。先等签报确认换表生效，
+再正常断开。重新打开页面后点击连接，核对正确正文，然后在同一进程断开再连。
+按大表先、小表先、小表先、大表先的顺序做至少四对。冷进程另测两种规模，单列打开页面耗时。
+
+```bash
+(umask 077; set -C; python3 scripts/client-cost/release.py startup android \
+    --candidate "$label" --runs "$paired" "$cold_large" "$cold_small" > "$review/startup.json")
+sha256sum "$review/startup.json"
+```
+
+将路径和摘要写到 `startup.evidence`。列入全部复测目录。每个目录保留原始 APK 摘要、
+`series/large-demo-range.json` 与源站请求日志。成对换表的样本为 `volume<序号>-large` 和
+`volume<序号>-small`，重连加前缀 `warm`。保留规则数、内容摘要、选择核对和进程连续性记录。
+冷进程用 `coldTap<序号>-<label>`。签发前重新读取设备的计时、已安装 APK 摘要、原始样本与
+验收结果，检查正反序、应用重试和源站交付次数。启动与提前请求的 APK 必须一致。
+任一场景同一规模内过半样本点击至界面超过三秒时，拦截该轮。单次长尾、正文变慢和其他未解释的
+回归仍须逐项核对并保留 `pending`。服务端索引速度和单次查表耗时不能替代手机连接测试。
+
 Android 的 `early-request` 还要绑定原始记录。用相同的测试 APK 在两条业务规则的小表和
 补齐至至少 119964 条的合成大表上分别实测，保留各次 `series/large-demo-range.json`
 内的实际规则数。将同一制品的全部复测目录一并传入，含失败轮次。示例中的目录变量指向

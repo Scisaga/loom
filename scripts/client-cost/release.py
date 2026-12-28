@@ -129,6 +129,149 @@ def check_early(root, commit, evidence):
             failures.append(f"{directory.name}: {detail[-1] if detail else 'verification failed'}")
     if failures:
         raise ValueError("early request verification failed for " + ", ".join(failures))
+    return record["apk"]
+
+
+def startup_run(directory, candidate, apk):
+    """Replay the observer's click times, independent of any edited summary."""
+    files, timings = {}, {}
+
+    def original(name):
+        path = directory / "series" / name
+        if path.resolve(strict=True) != path or not path.is_file():
+            raise ValueError(f"expected original startup file {name}")
+        body = path.read_bytes()
+        files[name] = hashlib.sha256(body).hexdigest()
+        return body.decode()
+
+    def data(name):
+        return json.loads(original(name + ".json"), object_pairs_hook=unique)
+
+    origin = original("origin-requests.log")
+    previous = 0
+    identities = set()
+
+    def observe(label, case, size):
+        nonlocal previous
+        raw = data(label + "-ungated")
+        accepted = data(label + "-accepted")
+        timer = original(label + "-timer.stdout").splitlines()
+        prefix = "INSTRUMENTATION_RESULT: sample="
+        if len(timer) != 2 or not timer[0].startswith(prefix) or timer[1] != "INSTRUMENTATION_CODE: -1":
+            raise ValueError(f"{label} incomplete startup measurement")
+        row = json.loads(timer[0][len(prefix):], object_pairs_hook=unique)
+        cold = case == "cold"
+        installed = original(label + ("-apk-hash.stdout" if cold else "-digest.stdout")).split()
+        if cold and original(label + "-no-process.stdout").strip():
+            raise ValueError(f"{label} application already running at cold launch")
+        if (not installed or installed[0] != apk
+                or raw["sample"] != label or raw["apk"] != apk or raw["flavor"] != candidate
+                or any(raw.get(k) != v for k, v in row.items())
+                or any(accepted.get(k) != v for k, v in raw.items())
+                or accepted["verified"] is not True or accepted["services"] != 4
+                or row["mode"] != "on-ui" or row["cold"] is not cold
+                or (row["launchToTap"] > 0) != cold or row["tries"] != 1 or row["error"] != ""
+                or row["bytes"] < 256 * 1024 or not row["digest"]
+                or any(type(row[k]) is not int for k in ("t", "vpn", "ui", "start", "dns", "first", "done"))
+                or row["t"] <= previous
+                or not 0 < row["vpn"] <= row["ui"] <= row["start"] <= row["dns"] <= row["first"] <= row["done"]
+                or re.findall(r"GET /first-" + re.escape(label) + r"(\?\S*)? ", origin) != ["?try=1"]):
+            raise ValueError(f"{label} inconsistent startup timing, APK or delivery")
+        previous = row["t"] + row["done"]
+        identities.add((accepted["uid"], accepted["receiver"], accepted["kind"], row["bytes"], row["digest"]))
+        timings.setdefault(case + "-" + size, []).append(row["ui"])
+
+    count = data("large-demo-range")["rules"]
+    if type(count) is not int or (count != 2 and count < 119964):
+        raise ValueError("unexpected startup rule count")
+    series = directory / "series"
+    paired = any(series.glob("*volume*-*.json"))
+    pattern = "*volume*-" if paired else "coldTap[0-9]*-" + candidate + "-"
+    members = list(series.glob(pattern + "timer.stdout"))
+    group = 4 if paired else 1
+    if len(members) < 4 * group or len(members) % group:
+        raise ValueError("incomplete Android startup series")
+    rounds = range(1, len(members) // group + 1)
+    if paired:
+        content = {}
+        prior = data("sizing-start-scoped")
+        last_size = "large"
+        for index in rounds:
+            # Alternate which size goes first without reinstalling the app.
+            for size in (("large", "small") if index % 4 in (1, 0) else ("small", "large")):
+                label = f"volume{index}-{size}"
+                meta = data(label + "-size")
+                if (meta["size"] != (count if size == "large" else 2) or count < 119964
+                        or meta["app"] != apk or meta["equal_selection"] is not True
+                        or not re.fullmatch(r"sha256:[a-f0-9]{64}", meta["content"])
+                        or content.setdefault(size, meta["content"]) != meta["content"]
+                        or data("warm" + label + "-pid")["stable"] is not True):
+                    raise ValueError(f"{label} invalid paired startup inputs")
+                page = data(label + "-end-scoped")
+                warm = data("warm" + label + "-end-scoped")
+                if (not prior["selected"] == page["selected"] == warm["selected"]
+                        or len(page["selected"]) != 4 or page["proc"] != warm["proc"]
+                        or not int(prior["report"]) < int(page["report"]) < int(warm["report"])
+                        or (page["view"] == prior["view"]) != (size == last_size)
+                        or warm["view"] != page["view"]):
+                    raise ValueError(f"{label} unconfirmed startup selection or changed process")
+                prior, last_size = warm, size
+                observe(label, "page", size)
+                observe("warm" + label, "warm", size)
+        if content["small"] == content["large"]:
+            raise ValueError("same rules for both startup sizes")
+    else:
+        for index in rounds:
+            observe(f"coldTap{index}-{candidate}", "cold", "small" if count == 2 else "large")
+    for suffix in ("timer.stdout", "ungated.json", "accepted.json"):
+        if any(path.name not in files for path in series.glob(pattern + suffix)):
+            raise ValueError("unreviewed startup samples")
+    if len(identities) != 1:
+        raise ValueError("startup app, workload or exit changed")
+    return dict(files=files, ui_ms=timings)
+
+
+def check_startup_times(name, run):
+    for case, values in run["ui_ms"].items():
+        if sum(ms > 3000 for ms in values) > len(values) // 2:
+            raise ValueError(f"repeated slow Android startup in {name} {case}: {values} ms")
+
+
+def startup_evidence(root, commit, candidate, directories):
+    if not isinstance(candidate, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", candidate):
+        raise ValueError("invalid startup candidate")
+    runs, cases, samples = {}, set(), set()
+    apk = None
+    for directory in directories:
+        source = directory / (candidate + ".apk.sha")
+        if (not directory.is_relative_to(root) or directory == root or source.resolve(strict=True) != source
+                or not source.is_file() or str(directory.relative_to(root)) in runs):
+            raise ValueError("expected distinct private startup directories")
+        fields = source.read_text().split()
+        if not fields or not re.fullmatch("[a-f0-9]{64}", fields[0]) or apk not in (None, fields[0]):
+            raise ValueError("startup runs must use the same APK")
+        apk = fields[0]
+        run = startup_run(directory, candidate, apk)
+        runs[str(directory.relative_to(root))] = run
+        cases.update(run["ui_ms"])
+        for name, digest in run["files"].items():
+            if name.endswith("-timer.stdout"):
+                if digest in samples:
+                    raise ValueError("reused startup sample")
+                samples.add(digest)
+    if cases != {case + "-" + size for case in ("page", "warm", "cold") for size in ("small", "large")}:
+        raise ValueError("need paired page, warm and cold startup at both sizes")
+    return dict(commit=commit, candidate=candidate, apk=apk, runs=runs)
+
+
+def check_startup(root, commit, evidence):
+    record = read(check_file(root, evidence))
+    directories = [root / name for name in record["runs"]]
+    if record != startup_evidence(root, commit, record["candidate"], directories):
+        raise ValueError("startup inputs changed")
+    for name, run in record["runs"].items():
+        check_startup_times(name, run)
+    return record["apk"]
 
 
 def check(review, commit, platform, root):
@@ -138,8 +281,14 @@ def check(review, commit, platform, root):
     required = set(requirements())
     if missing := required.difference(rows):
         raise ValueError(f"missing review entries: {sorted(missing)}")
-    if platform == "android" and rows["early-request"]["outcome"] == "passed":
-        check_early(root, commit, rows["early-request"]["evidence"])
+    if platform == "android":
+        startup_apk = None
+        if rows["startup"]["outcome"] == "passed":
+            startup_apk = check_startup(root, commit, rows["startup"]["evidence"])
+        if rows["early-request"]["outcome"] == "passed":
+            early_apk = check_early(root, commit, rows["early-request"]["evidence"])
+            if startup_apk is not None and startup_apk != early_apk:
+                raise ValueError("startup and early requests must use the same APK")
     unresolved = []
     for name, row in rows.items():
         allowed = {"passed"} if name in SCENARIOS else {"retained", "reimplemented", "retired", "unaffected"}
@@ -171,25 +320,26 @@ def check(review, commit, platform, root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("plan", "check", "early"))
+    parser.add_argument("action", choices=("plan", "check", "early", "startup"))
     parser.add_argument("platform", choices=tuple(SUITES))
-    parser.add_argument("--candidate", help="APK label for the Android early request evidence")
+    parser.add_argument("--candidate", help="tested Android APK label")
     parser.add_argument("--runs", nargs="+", type=Path, help="original Android run directories")
     args = parser.parse_args()
-    if args.action == "early":
+    if args.action in ("early", "startup"):
         if args.platform != "android" or not args.runs or not args.candidate:
-            parser.error("early requires android, --candidate and --runs")
+            parser.error(f"{args.action} requires android, --candidate and --runs")
     elif args.runs is not None or args.candidate is not None:
-        parser.error("--runs and --candidate are only valid for early")
+        parser.error("--runs and --candidate are only valid for early or startup")
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     if args.action == "plan":
         print(json.dumps(template(head, args.platform), indent=2))
         return
     path = EVIDENCE / "client-efficiency" / head / (args.platform + ".json")
     try:
-        if args.action == "early":
-            print(json.dumps(early_evidence(EVIDENCE.resolve(strict=True), head, args.candidate,
-                                            [p.absolute() for p in args.runs]), indent=2))
+        if args.action in ("early", "startup"):
+            collect = startup_evidence if args.action == "startup" else early_evidence
+            print(json.dumps(collect(EVIDENCE.resolve(strict=True), head, args.candidate,
+                                     [p.absolute() for p in args.runs]), indent=2))
             return
         clean_inputs(head, args.platform)
         check(read(path), head, args.platform, EVIDENCE.resolve(strict=True))

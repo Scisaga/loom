@@ -269,6 +269,127 @@ class EarlyRequestTests(unittest.TestCase):
                 record()
 
 
+class StartupTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.runs = [self.root / name for name in ("paired", "small", "large")]
+        self.apk = hashlib.sha256(b"demo").hexdigest()
+        self.plan = release.template("demo-commit", "android")
+        self.row = self.plan["review"]["startup"]
+        self.evidence = self.root / "startup.json"
+        for directory, count in zip(self.runs, (119964, 2, 119964)):
+            series = directory / "series"
+            series.mkdir(parents=True)
+            (directory / "demo.apk.sha").write_text(self.apk)
+            (series / "large-demo-range.json").write_text(json.dumps(dict(rules=count)))
+            self.time = count + (100 if directory == self.runs[0] else 0)
+            if directory == self.runs[0]:
+                self.report(series, "sizing-start", "large")
+            for i in range(1, 5):
+                if directory != self.runs[0]:
+                    self.observe(series, f"coldTap{i}-demo", cold=True)
+                    continue
+                for size in (("large", "small") if i in (1, 4) else ("small", "large")):
+                    label = f"volume{i}-{size}"
+                    data = dict(size=count if size == "large" else 2, equal_selection=True,
+                                content="sha256:" + hashlib.sha256(size.encode()).hexdigest(), app=self.apk)
+                    (series / (label + "-size.json")).write_text(json.dumps(data))
+                    self.observe(series, label)
+                    self.report(series, label + "-end", size)
+                    self.observe(series, "warm" + label)
+                    self.report(series, "warm" + label + "-end", size)
+                    (series / ("warm" + label + "-pid.json")).write_text('{"stable":true}')
+
+    def report(self, series, label, size):
+        values = dict(report=str(self.time), proc=[1], view=size,
+                      selected={f"demo-{i}": "demo-policy" for i in range(4)})
+        (series / (label + "-scoped.json")).write_text(json.dumps(values))
+
+    def observe(self, series, label, cold=False):
+        self.time += 10000
+        sample = dict(t=self.time, cold=cold, launchToTap=100 if cold else -1, mode="on-ui",
+                      vpn=40, ui=60, start=62, dns=65, first=73, done=82, tries=1, error="", bytes=262144, digest="demo")
+        (series / (label + ("-apk-hash.stdout" if cold else "-digest.stdout"))).write_text(self.apk)
+        if cold:
+            (series / (label + "-no-process.stdout")).touch()
+        timer = series / (label + "-timer.stdout")
+        timer.write_text(f"INSTRUMENTATION_RESULT: sample={json.dumps(sample)}\nINSTRUMENTATION_CODE: -1\n")
+        raw = dict(sample, sample=label, apk=self.apk, flavor="demo")
+        (series / (label + "-ungated.json")).write_text(json.dumps(raw))
+        accepted = dict(raw, verified=True, uid="demo", services=4, receiver="demo-exit", kind="hysteria2")
+        (series / (label + "-accepted.json")).write_text(json.dumps(accepted))
+        with (series / "origin-requests.log").open("a") as stream:
+            stream.write(f"GET /first-{label}?try=1 HTTP/1.1\n")
+
+    def seal(self):
+        record = release.startup_evidence(self.root, self.plan["commit"], "demo", self.runs)
+        self.evidence.write_text(json.dumps(record))
+        self.row.update(outcome="passed", reason="demo", evidence=dict(
+            path=self.evidence.name, sha256=release.file_digest(self.evidence)))
+
+    def test_recompute_startup_instead_of_accepting_a_summary(self):
+        self.seal()
+        with self.assertRaisesRegex(ValueError, "unresolved client"):
+            release.check(self.plan, self.plan["commit"], "android", self.root)
+        timer = self.runs[0] / "series/volume1-large-timer.stdout"
+        timer.write_text(timer.read_text().replace('"ui": 60', '"ui": 20'))
+        with self.assertRaisesRegex(ValueError, "volume1-large"):
+            release.check(self.plan, self.plan["commit"], "android", self.root)
+
+    def test_missing_cold_size_changed_apk_and_duplicate_delivery(self):
+        with self.assertRaisesRegex(ValueError, "cold"):
+            release.startup_evidence(self.root, self.plan["commit"], "demo", self.runs[:2])
+        apk = self.runs[1] / "demo.apk.sha"
+        apk.write_text(hashlib.sha256(b"demo-other").hexdigest())
+        with self.assertRaisesRegex(ValueError, "APK"):
+            self.seal()
+        apk.write_text(self.apk)
+        with (self.runs[0] / "series/origin-requests.log").open("a") as stream:
+            stream.write("GET /first-warmvolume2-small?try=1 HTTP/1.1\n")
+        with self.assertRaisesRegex(ValueError, "warmvolume2-small"):
+            self.seal()
+
+    def test_incomplete_pairs_and_mixed_app_measurements_are_rejected(self):
+        series = self.runs[0] / "series"
+        for label, value in (("volume4-large-digest.stdout", "demo-other"),
+                             ("warmvolume1-large-pid.json", '{"stable":false}'),
+                             ("volume3-large-end-scoped.json", (series / "volume1-large-end-scoped.json").read_text()),
+                             ("volume1-small-size.json", (series / "volume1-large-size.json").read_text())):
+            path = series / label
+            original = path.read_text()
+            path.write_text(value)
+            with self.subTest(file=label), self.assertRaises(ValueError):
+                self.seal()
+            path.write_text(original)
+        (series / "volume4-small-timer.stdout").unlink()
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            self.seal()
+
+    def test_startup_and_first_request_must_cover_one_apk(self):
+        self.seal()
+        self.plan["review"]["early-request"]["outcome"] = "passed"
+        with patch.object(release, "check_early", return_value="demo-other"), self.assertRaisesRegex(
+                ValueError, "same APK"):
+            release.check(self.plan, self.plan["commit"], "android", self.root)
+
+    def test_repeated_slow_toggles_block_even_when_every_body_arrives(self):
+        series = self.runs[0] / "series"
+        for i in range(1, 5):
+            label = f"volume{i}-large"
+            for suffix in ("-timer.stdout", "-ungated.json", "-accepted.json"):
+                path = series / (label + suffix)
+                text = path.read_text()
+                for key, ms in [("ui", 60), ("start", 62), ("dns", 65), ("first", 73), ("done", 82)]:
+                    text = text.replace(f'"{key}": {ms}', f'"{key}": {ms + 4000}')
+                path.write_text(text)
+            self.seal()
+            expected = "slow.*page.*large" if i > 2 else "unresolved client"
+            with self.assertRaisesRegex(ValueError, expected):
+                release.check(self.plan, self.plan["commit"], "android", self.root)
+
+
 class ReleaseTests(unittest.TestCase):
     def test_uncommitted_platform_and_review_inputs_block_signing(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(release, "ROOT", Path(tmp)):
