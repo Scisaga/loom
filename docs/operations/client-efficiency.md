@@ -193,6 +193,22 @@ mkdir -p -m 0700 "$review"
 python3 scripts/client-cost/release.py check android
 ```
 
+Android 的 `early-request` 还要绑定原始记录。用相同的测试 APK 在两条业务规则的小表和
+补齐至至少 119964 条的合成大表上分别实测，保留各次 `series/large-demo-range.json`
+内的实际规则数。将同一制品的全部复测目录一并传入，含失败轮次。示例中的目录变量指向
+`deploy/evidence/` 下各自独立的实验目录。
+
+```bash
+(umask 077; set -C; python3 scripts/client-cost/release.py early android \
+    --candidate "$label" --runs "$large" "$small" "$repeat" > "$review/early.json")
+sha256sum "$review/early.json"
+```
+
+把清单的相对路径和摘要写到 `early-request.evidence`。建清单只固定输入。填报 `passed` 后，
+签发检查会核对提交、测试 APK、规则规模、每份计时和抓包、源站记录的摘要，再逐轮执行
+`android-early`。同一计时文件不能重复计入。审核者仍要核对清单与试验全量记录、测试 APK
+与源码的对应关系，以及基线可比性。
+
 - 历史来源逐行注明已继承 `retained`、重新实现 `reimplemented`、淘汰 `retired` 或不影响本制品 `unaffected` 的依据。
   业务场景取得实测证据后才填 `passed`。缺证据或回归未解释时保留 `pending`，写清缺哪项结果。
 - `evidence` 和日志用相对 `deploy/evidence/` 的 `path` 与完整 `sha256`。Android 单测用 `directory` 和

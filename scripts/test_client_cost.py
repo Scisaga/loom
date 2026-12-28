@@ -187,25 +187,34 @@ class EarlyRequestTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 verify.verify_early_packets(dict(self.sample, **change), self.trace)
 
+    def write_series(self, root, offset=0):
+        series = root / "series"
+        series.mkdir(parents=True)
+        apk = hashlib.sha256(b"demo").hexdigest()
+        (root / "demo.apk.sha").write_text(apk)
+        origin = series / "origin-requests.log"
+        for index in range(1, 5):
+            label = f"first{index}-demo"
+            raw = dict(self.sample, t=index * 100 + offset, sample=label, apk=apk, flavor="demo")
+            del raw["verified"]
+            (series / (label + "-ungated.json")).write_text(json.dumps(raw))
+            receipt = series / (label + "-accepted.json")
+            receipt.write_text(json.dumps(dict(raw, verified=True)))
+            packet_log = series / (label + "-timeline")
+            packet_log.write_text("\n".join(str(index + offset // 100) + line[1:] for line in self.trace))
+            with origin.open("a") as stream:
+                stream.write(f"GET /first-{label}?try=1 HTTP/1.1\n")
+
     def test_requires_original_series_matching_apk_and_one_delivery(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
+            self.write_series(root)
             series = root / "series"
-            series.mkdir()
-            apk = hashlib.sha256(b"demo").hexdigest()
-            (root / "demo.apk.sha").write_text(apk)
             origin = series / "origin-requests.log"
-            for index in range(1, 5):
-                label = f"first{index}-demo"
-                raw = dict(self.sample, t=index * 100, sample=label, apk=apk, flavor="demo")
-                del raw["verified"]
-                (series / (label + "-ungated.json")).write_text(json.dumps(raw))
-                receipt = series / (label + "-accepted.json")
-                receipt.write_text(json.dumps(dict(raw, verified=True)))
-                packet_log = series / (label + "-timeline")
-                packet_log.write_text("\n".join(str(index) + line[1:] for line in self.trace))
-                with origin.open("a") as stream:
-                    stream.write(f"GET /first-{label}?try=1 HTTP/1.1\n")
+            label = "first4-demo"
+            receipt = series / (label + "-accepted.json")
+            raw = json.loads(receipt.read_bytes())
+            packet_log = series / (label + "-timeline")
             self.assertEqual(verify.verify_early_requests(root, "demo"), 4)
             for path, replacement in ((origin, origin.read_text() * 2), (packet_log, ""),
                                       (receipt, json.dumps(dict(raw, apk="other", verified=True)))):
@@ -218,6 +227,46 @@ class EarlyRequestTests(unittest.TestCase):
                 (series / (label + suffix)).unlink()
             with self.assertRaisesRegex(ValueError, "missing early"):
                 verify.verify_early_requests(root, "demo")
+
+    def test_android_signing_rechecks_all_early_runs_even_if_marked_passed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            small, large, repeat = (root / name for name in ("small", "large", "repeat"))
+            for folder, offset, rules in [(small, 0, 2), (large, 1000, 119964), (repeat, 2000, 2)]:
+                self.write_series(folder, offset)
+                (folder / "series/large-demo-range.json").write_text(json.dumps(dict(rules=rules)))
+            plan = release.template("demo-commit", "android")
+            evidence = root / "early.json"
+            row = plan["review"]["early-request"]
+
+            def record():
+                data = release.early_evidence(root, plan["commit"], "demo", [large, small, repeat])
+                evidence.write_text(json.dumps(data))
+                row.update(outcome="passed", reason="demo", evidence=dict(
+                    path=evidence.name, sha256=release.file_digest(evidence)))
+
+            record()
+            with self.assertRaisesRegex(ValueError, "unresolved client"):
+                release.check(plan, plan["commit"], "android", root)
+            with self.assertRaisesRegex(ValueError, "inputs changed"):
+                release.check_early(root, "demo-other-commit", row["evidence"])
+            duplicate = root / "duplicate"
+            self.write_series(duplicate)
+            (duplicate / "series/large-demo-range.json").write_text(json.dumps(dict(rules=119964)))
+            with self.assertRaisesRegex(ValueError, "reused early request sample"):
+                release.early_evidence(root, plan["commit"], "demo", [small, duplicate])
+            trace = repeat / "series/first1-demo-timeline"
+            trace.write_text(trace.read_text().replace("tun0", "wlan0", 1))
+            with self.assertRaisesRegex(ValueError, "inputs changed"):
+                release.check(plan, plan["commit"], "android", root)
+            record()
+            with self.assertRaisesRegex(ValueError, "repeat: .*first request left the VPN"):
+                release.check(plan, plan["commit"], "android", root)
+            with self.assertRaisesRegex(ValueError, "small and large"):
+                release.early_evidence(root, plan["commit"], "demo", [small, repeat])
+            (large / "demo.apk.sha").write_text(hashlib.sha256(b"demo-other").hexdigest())
+            with self.assertRaisesRegex(ValueError, "same APK"):
+                record()
 
 
 class ReleaseTests(unittest.TestCase):

@@ -75,6 +75,62 @@ def check_file(root, link):
     return path
 
 
+def early_evidence(root, commit, candidate, directories):
+    """Pin the raw inputs consumed by android-early, including failed repeats."""
+    if not isinstance(candidate, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", candidate):
+        raise ValueError("invalid early request candidate")
+    runs, apks, sizes, samples = {}, set(), set(), set()
+    for directory in directories:
+        if (directory.resolve(strict=True) != directory or not directory.is_relative_to(root)
+                or directory == root or not directory.is_dir()):
+            raise ValueError("expected a private early request directory")
+        name = str(directory.relative_to(root))
+        if name in runs:
+            raise ValueError("duplicate early request directory")
+        apk = directory / (candidate + ".apk.sha")
+        series = directory / "series"
+        scale = series / "large-demo-range.json"
+        files = [apk, scale, series / "origin-requests.log"]
+        for suffix in ("-ungated.json", "-accepted.json", "-timeline"):
+            files.extend(sorted(series.glob("first[0-9]*-" + candidate + suffix)))
+        if any(path.resolve(strict=True) != path or not path.is_file() for path in files):
+            raise ValueError("expected original early request files")
+        fields = apk.read_text().split(maxsplit=1)
+        if not fields or not re.fullmatch(r"[a-f0-9]{64}", fields[0]):
+            raise ValueError("invalid early request APK digest")
+        apks.add(fields[0])
+        rules = read(scale)["rules"]
+        if type(rules) is not int or rules < 1:
+            raise ValueError("invalid early request rule count")
+        sizes.add(rules)
+        runs[name] = {str(path.relative_to(directory)): file_digest(path) for path in files}
+        raw = {digest for filename, digest in runs[name].items() if filename.endswith("-ungated.json")}
+        if not raw or samples.intersection(raw):
+            raise ValueError("missing or reused early request sample")
+        samples.update(raw)
+    # The small fixture has just the two business rules. The full fixture
+    # adds synthetic names without changing the selected service.
+    if 2 not in sizes or max(sizes) < 119_964 or len(apks) != 1:
+        raise ValueError("need small and large early request runs of the same APK")
+    return dict(commit=commit, candidate=candidate, apk=apks.pop(), runs=runs)
+
+
+def check_early(root, commit, evidence):
+    record = read(check_file(root, evidence))
+    directories = [root / name for name in record["runs"]]
+    if record != early_evidence(root, commit, record["candidate"], directories):
+        raise ValueError("early request inputs changed")
+    failures = []
+    for directory in directories:
+        result = subprocess.run(["python3", HERE / "verify.py", "android-early", directory,
+                                 "--candidate", record["candidate"]], capture_output=True, text=True)
+        if result.returncode:
+            detail = result.stderr.strip().splitlines()
+            failures.append(f"{directory.name}: {detail[-1] if detail else 'verification failed'}")
+    if failures:
+        raise ValueError("early request verification failed for " + ", ".join(failures))
+
+
 def check(review, commit, platform, root):
     if (review["commit"], review["platform"]) != (commit, platform):
         raise ValueError("review does not cover this candidate")
@@ -82,6 +138,8 @@ def check(review, commit, platform, root):
     required = set(requirements())
     if missing := required.difference(rows):
         raise ValueError(f"missing review entries: {sorted(missing)}")
+    if platform == "android" and rows["early-request"]["outcome"] == "passed":
+        check_early(root, commit, rows["early-request"]["evidence"])
     unresolved = []
     for name, row in rows.items():
         allowed = {"passed"} if name in SCENARIOS else {"retained", "reimplemented", "retired", "unaffected"}
@@ -113,15 +171,26 @@ def check(review, commit, platform, root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("plan", "check"))
+    parser.add_argument("action", choices=("plan", "check", "early"))
     parser.add_argument("platform", choices=tuple(SUITES))
+    parser.add_argument("--candidate", help="APK label for the Android early request evidence")
+    parser.add_argument("--runs", nargs="+", type=Path, help="original Android run directories")
     args = parser.parse_args()
+    if args.action == "early":
+        if args.platform != "android" or not args.runs or not args.candidate:
+            parser.error("early requires android, --candidate and --runs")
+    elif args.runs is not None or args.candidate is not None:
+        parser.error("--runs and --candidate are only valid for early")
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     if args.action == "plan":
         print(json.dumps(template(head, args.platform), indent=2))
         return
     path = EVIDENCE / "client-efficiency" / head / (args.platform + ".json")
     try:
+        if args.action == "early":
+            print(json.dumps(early_evidence(EVIDENCE.resolve(strict=True), head, args.candidate,
+                                            [p.absolute() for p in args.runs]), indent=2))
+            return
         clean_inputs(head, args.platform)
         check(read(path), head, args.platform, EVIDENCE.resolve(strict=True))
         if subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip() != head:
