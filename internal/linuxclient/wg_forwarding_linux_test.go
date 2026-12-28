@@ -106,7 +106,9 @@ func TestNativeWGPeerAlternateKeepsAnotherPeerOnPrimary(t *testing.T) {
 	t.Cleanup(func() { run("nft", "delete", "table", "inet", "demo_wg") })
 	alternate := 51832
 	alternateText := strconv.Itoa(alternate)
-	run("nft", "add", "chain", "inet", "demo_wg", "drop_ports", "{ type filter hook output priority -150; policy accept; }")
+	// A loopback OUTPUT drop returns EPERM to sendmsg. Drop on INPUT so
+	// the sender must notice the missing response on an otherwise valid socket.
+	run("nft", "add", "chain", "inet", "demo_wg", "drop_ports", "{ type filter hook input priority -150; policy accept; }")
 	run("nft", "add", "rule", "inet", "demo_wg", "drop_ports", "udp", "sport", "51821", "udp", "dport", "51822", "drop")
 	run("nft", "add", "rule", "inet", "demo_wg", "drop_ports", "udp", "sport", "51824", "udp", "dport", alternateText, "drop")
 

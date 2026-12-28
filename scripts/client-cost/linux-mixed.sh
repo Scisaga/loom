@@ -26,6 +26,8 @@ git rev-parse HEAD > "$report/commit"
 sha256sum "$scratch/linux.test" "$LOOM_MEMBER_CLI" "$LOOM_LINUX_MIXED_EXECUTABLE" > "$report/inputs"
 unset HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy
 cases=(
+    TestNativeWGPeerAlternateKeepsAnotherPeerOnPrimary
+    TestNativeHy2PeerAlternateKeepsAnotherPeerOnPrimary
     TestOfficialLinuxWGListenerFailureKeepsHy2AndTCPThenRecovers
     TestOfficialLinuxEntryScopeExpansionKeepsNativeAndExistingTCP
     TestOfficialLinuxNativeFixedExitPreservesDatagrams

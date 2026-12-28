@@ -79,7 +79,9 @@ func TestNativeHy2PeerAlternateKeepsAnotherPeerOnPrimary(t *testing.T) {
 	const alternate = 44944
 	run("nft", "add", "table", "inet", "demo_hy2")
 	t.Cleanup(func() { run("nft", "delete", "table", "inet", "demo_hy2") })
-	run("nft", "add", "chain", "inet", "demo_hy2", "blocked", "{ type filter hook output priority -150; policy accept; }")
+	// A loopback OUTPUT drop returns EPERM to sendmsg. Drop on INPUT so
+	// the sender must notice the missing response on an otherwise valid socket.
+	run("nft", "add", "chain", "inet", "demo_hy2", "blocked", "{ type filter hook input priority -150; policy accept; }")
 	run("nft", "add", "rule", "inet", "demo_hy2", "blocked", "ip", "saddr", "192.0.2.11", "udp", "dport", strconv.Itoa(hy2.DialPort), "drop")
 	run("nft", "add", "rule", "inet", "demo_hy2", "blocked", "ip", "saddr", "192.0.2.12", "udp", "dport", strconv.Itoa(alternate), "drop")
 
