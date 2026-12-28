@@ -13,8 +13,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 EVIDENCE = ROOT / "deploy/evidence"
 SUITES = {
-    "android": ("shared", "native", "mobile", "android-native", "android"),
-    "windows": ("shared", "native", "windows"),
+    "android": ("shared", "native", "native-race", "mobile", "android-native", "android"),
+    "windows": ("shared", "native", "native-race", "windows"),
 }
 SCENARIOS = ("startup", "early-request", "rules", "revoke", "idle", "transfer", "playback",
              "recovery", "upgrade", "memory", "inbound", "service-policy")
@@ -49,6 +49,20 @@ def template(commit, platform):
 def file_digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def clean_inputs(commit, platform):
+    # Sign exactly the reviewed client and the tools enforcing that review.
+    paths = ["internal", "protocol", "go.mod", "go.sum", "go.work", "go.work.sum",
+             "third_party", "scripts", "clients/" + platform]
+    if platform == "android":
+        paths.append("mobile/loomcore")
+    else:
+        paths.extend(("cmd", "assets"))
+    tracked = subprocess.check_output(["git", "diff", "--name-only", "-z", commit, "--", *paths], cwd=ROOT)
+    extra = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z", "--", *paths], cwd=ROOT)
+    if tracked or extra:
+        raise ValueError("client build or review inputs differ from the reviewed commit")
 
 
 def check_file(root, link):
@@ -92,7 +106,9 @@ def check(review, commit, platform, root):
             path = directory
         else:
             path = check_file(root, entry)
-        subprocess.run(["python3", HERE / "verify.py", suite, path], check=True)
+        subprocess.run(["python3", HERE / "verify.py", suite.removesuffix("-race"), path], check=True)
+    if checks["native"]["sha256"] == checks["native-race"]["sha256"]:
+        raise ValueError("native and race reports must be separate runs")
 
 
 def main():
@@ -106,7 +122,10 @@ def main():
         return
     path = EVIDENCE / "client-efficiency" / head / (args.platform + ".json")
     try:
+        clean_inputs(head, args.platform)
         check(read(path), head, args.platform, EVIDENCE.resolve(strict=True))
+        if subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip() != head:
+            raise ValueError("candidate changed during verification")
     except (TypeError, KeyError, ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(f"signing blocked: {exc}")
 

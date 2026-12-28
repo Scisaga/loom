@@ -109,6 +109,8 @@ jobs:
           python3 scripts/test-native-dataplane.py
           cat out/native-dataplane-tests/run-*/logs/{execution-and-transports,quic,quic-congestion}.log |
             python3 scripts/client-cost/verify.py native
+          cat out/native-dataplane-tests/run-*/logs/{execution-and-transports,quic,quic-congestion}-race.log |
+            python3 scripts/client-cost/verify.py native
 
       - name: Add native test summary
         if: always()

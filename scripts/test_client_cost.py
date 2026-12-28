@@ -139,11 +139,38 @@ class ClientCostTests(unittest.TestCase):
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_uncommitted_platform_and_review_inputs_block_signing(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(release, "ROOT", Path(tmp)):
+            root = Path(tmp)
+
+            def git(*args):
+                subprocess.run(["git", *args], cwd=root, check=True)
+
+            git("init", "-q")
+            source = root / "clients/windows/main.go"
+            source.parent.mkdir(parents=True)
+            source.write_text("package main")
+            git("add", ".")
+            git("-c", "user.name=demo", "-c", "user.email=demo@example.org",
+                "-c", "commit.gpgsign=false", "commit", "-qm", "demo")
+            release.clean_inputs("HEAD", "windows")
+            source.write_text("package demo")
+            with self.assertRaises(ValueError):
+                release.clean_inputs("HEAD", "windows")
+            git("add", ".")
+            with self.assertRaises(ValueError):
+                release.clean_inputs("HEAD", "windows")
+            release.clean_inputs("HEAD", "android")
+            (root / "scripts").mkdir()
+            (root / "scripts/demo.py").write_text("pass")
+            with self.assertRaises(ValueError):
+                release.clean_inputs("HEAD", "android")
+
     def test_candidate_history_and_unresolved_rows_block_signing(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             plan = release.template("demo-commit", "windows")
-            self.assertEqual(len(plan["review"]), 83 + len(release.SCENARIOS))
+            self.assertEqual(len(plan["review"]), 132 + len(release.SCENARIOS))
             for source in ("demo-commit", "demo-other"):
                 with self.assertRaises(ValueError):
                     release.check(plan, source, "windows", root)
@@ -162,9 +189,14 @@ class ReleaseTests(unittest.TestCase):
                 row.update(outcome="passed" if name in release.SCENARIOS else "retained",
                            reason="demo", evidence=link)
             plan["checks"] = dict.fromkeys(release.SUITES["windows"], link)
+            with patch.object(release.subprocess, "run"), self.assertRaisesRegex(ValueError, "separate runs"):
+                release.check(plan, "demo-commit", "windows", root)
+            race = root / "demo-race-report"
+            race.write_text("demo race")
+            plan["checks"]["native-race"] = dict(path=race.name, sha256=release.file_digest(race))
             with patch.object(release.subprocess, "run") as invoke:
                 release.check(plan, "demo-commit", "windows", root)
-                self.assertEqual([c.args[0][2] for c in invoke.call_args_list], ["shared", "native", "windows"])
+                self.assertEqual([c.args[0][2] for c in invoke.call_args_list], ["shared", "native", "native", "windows"])
             with self.assertRaises(subprocess.CalledProcessError):
                 with patch.object(release.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "verify")):
                     release.check(plan, "demo-commit", "windows", root)

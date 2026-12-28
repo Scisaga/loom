@@ -239,7 +239,8 @@ Go 日志必须包含包开始、指定用例的运行及通过、包通过，�
 Android 通过 `clients/android/scripts/test-mobile-native.sh` 以测试覆盖文件核对真实 Box 构造、
 接管前关闭和平台拒绝。该测试的 Android 接口拒绝交付文件描述符，无须接管主机网络。
 
-`scripts/client-cost/history.json` 只列历史行为来源。用例和归档中的实测决定继承结果。
+`scripts/client-cost/history.json` 列出历史行为来源，含原来三条对照线和独立实验归档中的变更。
+已放弃的试验也保留淘汰理由和反例。用例和归档中的实测决定继承结果。
 签发正式制品前在源码根目录按目标生成本次核查表。以下示例的目标也可换为 `windows`。
 仅在首次填表时生成，避免覆盖已完成的核查。
 
@@ -256,5 +257,8 @@ python3 scripts/client-cost/release.py check android
 新发现的差异也放在同一张表，按提交或可复核的实验来源作为键。所有 `evidence` 和 Go 测试
 `checks` 以 `path` 指向相对 `deploy/evidence/` 的文件，`sha256` 绑定完整内容。
 Android 单元测试使用 `directory` 指向同一根下的报告目录，`reports` 列出每份 JUnit XML 文件名及完整摘要。
-核查时重新执行各目标的用例检查。签发脚本拒绝缺项、证据变化、源码不符或未核销的问题。
+原生普通运行和竞态运行分别合并同一次构建的传输、QUIC 和拥塞控制日志，对应
+`native` 与 `native-race`。两个报告各自检查指定用例，不得重复引用同一份结果。
+核查时重新执行各目标的用例检查。签发脚本拒绝缺项、证据变化、源码不符或未核销的问题，
+包括影响目标构建和审核的已暂存、未暂存及未跟踪改动。
 签发后继续验签并核对实际分发及进程回读。
