@@ -709,7 +709,7 @@ new file mode 100644
 +	})
 +}
 diff --git a/experimental/libbox/service.go b/experimental/libbox/service.go
-index 8d42d26..79a648d 100644
+index 8d42d26..0f8135e 100644
 --- a/experimental/libbox/service.go
 +++ b/experimental/libbox/service.go
 @@ -10,8 +10,13 @@ import (
@@ -774,7 +774,17 @@ index 8d42d26..79a648d 100644
  	runtimeDebug.FreeOSMemory()
  	ctx, cancel := context.WithCancel(ctx)
  	urlTestHistoryStorage := urltest.NewHistoryStorage()
-@@ -80,6 +118,48 @@ func NewService(configContent string, platformInterface PlatformInterface) (*Box
+@@ -59,6 +97,9 @@ func NewService(configContent string, platformInterface PlatformInterface) (*Box
+ 		iif:       platformInterface,
+ 		useProcFS: platformInterface.UseProcFS(),
+ 	}
++	if options.DNS != nil {
++		platformWrapper.fakeIP = options.DNS.FakeIP
++	}
+ 	service.MustRegister[platform.Interface](ctx, platformWrapper)
+ 	instance, err := box.New(box.Options{
+ 		Context:           ctx,
+@@ -80,6 +121,48 @@ func NewService(configContent string, platformInterface PlatformInterface) (*Box
  	}, nil
  }
  
@@ -823,6 +833,107 @@ index 8d42d26..79a648d 100644
  func (s *BoxService) Start() error {
  	if sFixAndroidStack {
  		var err error
+@@ -123,6 +206,7 @@ var (
+ )
+ 
+ type platformInterfaceWrapper struct {
++	fakeIP                 *option.DNSFakeIPOptions
+ 	iif                    PlatformInterface
+ 	useProcFS              bool
+ 	networkManager         adapter.NetworkManager
+@@ -157,6 +241,7 @@ func (w *platformInterfaceWrapper) OpenTun(options *tun.Options, platformOptions
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	routeRanges = mappedRoutesFirst(routeRanges, w.fakeIP)
+ 	tunFd, err := w.iif.OpenTun(&tunOptions{options, routeRanges, platformOptions})
+ 	if err != nil {
+ 		return nil, err
+diff --git a/experimental/libbox/tun.go b/experimental/libbox/tun.go
+index 18b7910..aa10d97 100644
+--- a/experimental/libbox/tun.go
++++ b/experimental/libbox/tun.go
+@@ -21,8 +21,7 @@ type TunOptions interface {
+ 	GetInet6RouteAddress() RoutePrefixIterator
+ 	GetInet4RouteExcludeAddress() RoutePrefixIterator
+ 	GetInet6RouteExcludeAddress() RoutePrefixIterator
+-	GetInet4RouteRange() RoutePrefixIterator
+-	GetInet6RouteRange() RoutePrefixIterator
++	GetRouteRanges() string
+ 	GetIncludePackage() StringIterator
+ 	GetExcludePackage() StringIterator
+ 	IsHTTPProxyEnabled() bool
+@@ -90,6 +89,20 @@ func (o *tunOptions) GetInet6Address() RoutePrefixIterator {
+ }
+ 
+ func (o *tunOptions) GetDNSServerAddress() (*StringBox, error) {
++	// Android installs the connected IPv6 prefix with the TUN address.
++	// A resolver on that link can receive both A and AAAA questions before
++	// netd finishes adding the explicit routes. Never add a new destination.
++	if len(o.Inet6Address) > 0 {
++		link := o.Inet6Address[0]
++		peer := link.Addr().Next()
++		if link.Addr().Is6() && link.Contains(peer) {
++			for _, route := range o.routeRanges {
++				if route.Contains(peer) {
++					return wrapString(peer.String()), nil
++				}
++			}
++		}
++	}
+ 	if len(o.Inet4Address) == 0 || o.Inet4Address[0].Bits() == 32 {
+ 		return nil, E.New("need one more IPv4 address for DNS hijacking")
+ 	}
+@@ -124,16 +137,41 @@ func (o *tunOptions) GetInet6RouteExcludeAddress() RoutePrefixIterator {
+ 	return mapRoutePrefix(o.Inet6RouteExcludeAddress)
+ }
+ 
+-func (o *tunOptions) GetInet4RouteRange() RoutePrefixIterator {
+-	return mapRoutePrefix(common.Filter(o.routeRanges, func(it netip.Prefix) bool {
+-		return it.Addr().Is4()
+-	}))
++// Only change insertion order. The mapping ranges come from this Box's
++// DNS settings, and the positive routes already exclude underlay targets.
++func mappedRoutesFirst(routes []netip.Prefix, pool *option.DNSFakeIPOptions) []netip.Prefix {
++	if pool == nil || !pool.Enabled {
++		return routes
++	}
++	mapped := func(r netip.Prefix) bool {
++		return pool.Inet4Range != nil && r.Overlaps(*pool.Inet4Range) ||
++			pool.Inet6Range != nil && r.Overlaps(*pool.Inet6Range)
++	}
++	ordered := make([]netip.Prefix, 0, len(routes))
++	for _, r := range routes {
++		if mapped(r) {
++			ordered = append(ordered, r)
++		}
++	}
++	for _, r := range routes {
++		if !mapped(r) {
++			ordered = append(ordered, r)
++		}
++	}
++	return ordered
+ }
+ 
+-func (o *tunOptions) GetInet6RouteRange() RoutePrefixIterator {
+-	return mapRoutePrefix(common.Filter(o.routeRanges, func(it netip.Prefix) bool {
+-		return it.Addr().Is6()
+-	}))
++// GetRouteRanges hands Android the exact, already subtracted CIDRs in
++// installation order. No per-prefix gomobile objects are needed.
++func (o *tunOptions) GetRouteRanges() string {
++	routes := make([]byte, 0, len(o.routeRanges)*24)
++	for i, prefix := range o.routeRanges {
++		if i != 0 {
++			routes = append(routes, '\n')
++		}
++		routes = prefix.AppendTo(routes)
++	}
++	return string(routes)
+ }
+ 
+ func (o *tunOptions) GetIncludePackage() StringIterator {
 diff --git a/protocol/tun/inbound.go b/protocol/tun/inbound.go
 index 00cc056..0174767 100644
 --- a/protocol/tun/inbound.go

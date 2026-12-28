@@ -916,14 +916,7 @@ class LoomVpnService : VpnService(), PlatformInterface {
         // capture ranges. Use that same result on every Android version: sending
         // exclusions again can reject loopback prefixes in Builder.excludeRoute.
         // An empty family has no captured routes; it must not become a default.
-        val ipv4 = options.inet4RouteRange
-        while (ipv4.hasNext()) ipv4.next().also {
-            builder.addRoute(it.address(), it.prefix())
-        }
-        val ipv6 = options.inet6RouteRange
-        while (ipv6.hasNext()) ipv6.next().also {
-            builder.addRoute(it.address(), it.prefix())
-        }
+        forEachCaptureRoute(options.routeRanges) { address, prefix -> builder.addRoute(address, prefix) }
     }
 
     override fun useProcFS(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
@@ -1615,3 +1608,12 @@ internal fun shouldOfferAppDisconnect(alwaysOn: Boolean): Boolean = !alwaysOn
 
 internal fun canReuseVpnRuntime(hasBox: Boolean, sameProfile: Boolean, hasManagedProfile: Boolean, phase: ConnectionPhase): Boolean =
     hasBox && sameProfile && hasManagedProfile && phase in setOf(ConnectionPhase.STARTING, ConnectionPhase.CONNECTED)
+
+internal inline fun forEachCaptureRoute(ranges: String, add: (String, Int) -> Unit) {
+    if (ranges.isEmpty()) return
+    for (cidr in ranges.lineSequence()) {
+        val slash = cidr.indexOf('/')
+        require(slash > 0) { "缺少 VPN 路由前缀" }
+        add(cidr.substring(0, slash), cidr.substring(slash + 1).toInt())
+    }
+}

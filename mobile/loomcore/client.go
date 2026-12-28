@@ -135,8 +135,8 @@ func AndroidEnrollmentState(body []byte) ([]byte, error) {
 }
 
 // AndroidProfileRender returns the small UI/host projection alongside its
-// immutable Go execution input. Only the native startup path needs to send
-// the complete rule table through JNI.
+// immutable Go execution input. The native service consumes the rule table
+// directly from that input without a round trip through JNI.
 type AndroidProfileRender struct {
 	details []byte
 	config  *AndroidRuntimeConfig

@@ -116,7 +116,9 @@ GO = {
     },
     "android-native": {
         "github.com/sagernet/sing-box/experimental/libbox": (
+            "TestLoomDNSUsesCapturedLinkAndPrioritizesOnlyMappedRoutes",
             "TestLoomCaptureRequiresExplicitActivation",
+            "TestLoomCaptureRangesPreserveExclusionsAndOrder",
             "TestLoomNativeServiceInstallsOnlyTheBoundTable",
         ),
         "github.com/sagernet/sing-box/common/nodeservice": (
@@ -181,6 +183,9 @@ GO = {
     },
 }
 ANDROID = {
+    "io.github.scisaga.loom.vpn.LoomVpnServicePolicyTest": (
+        "captureUsesOnlyTheOrderedNativePrefixes",
+    ),
     "io.github.scisaga.loom.BusinessEvidenceTimeTest": (
         "stoppedRowsSkipDeadlinesAndResumeWithTheCurrentTime",
         "noEarlyWakeupForPartialMillisecondsAndNoTimerAfterLeavingThePage",
