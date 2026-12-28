@@ -235,6 +235,8 @@ Git 忽略的部署材料、测量、签名包和构建输入须另行原位保�
 
 共享、Android、Windows 和原生用例由 `scripts/client-cost/verify.py` 对照实际测试日志。
 Go 日志必须包含包开始、指定用例的运行及通过、包通过，拒绝重复、遗漏、跳过和失败。
+Windows 分别核对安装版、便携 Mixed 和便携 TUN 重新打开受保护偏好后的报告，另查本地通知、
+管道取消、配置文件替换、状态复用及界面刷新。三个交付形态的子用例都需独立执行并通过。
 原生数据面分别保留传输、Hy2 及 QUIC 拥塞控制用例，普通与竞态两次运行分别核对。
 Android 通过 `clients/android/scripts/test-mobile-native.sh` 以测试覆盖文件核对真实 Box 构造、
 接管前关闭和平台拒绝。该测试的 Android 接口拒绝交付文件描述符，无须接管主机网络。
