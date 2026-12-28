@@ -35,6 +35,12 @@ func (d *deniedCapture) OpenTun(TunOptions) (int32, error) {
 }
 
 func TestLoomCaptureRequiresExplicitActivation(t *testing.T) {
+	// Use the app's normal setup so the cache belongs to the calling user.
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := Setup(&SetupOptions{BasePath: dir, WorkingPath: dir, TempPath: dir}); err != nil {
+		t.Fatal(err)
+	}
 	const config = `{"inbounds":[{"type":"tun","address":["192.0.2.1/30"],"stack":"gvisor"}]}`
 	if _, err := NewLoomService(nil, &deniedCapture{}); err == nil {
 		t.Fatal("accepted missing profile")
