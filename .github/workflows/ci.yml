@@ -111,9 +111,9 @@ jobs:
       - name: Test and build pinned native data plane
         run: |
           python3 scripts/test-native-dataplane.py
-          cat out/native-dataplane-tests/run-*/logs/{execution-and-transports,quic,quic-congestion}.log |
+          cat out/native-dataplane-tests/run-*/logs/{execution-and-transports,quic,quic-congestion,wireguard}.log |
             python3 scripts/client-cost/verify.py native
-          cat out/native-dataplane-tests/run-*/logs/{execution-and-transports,quic,quic-congestion}-race.log |
+          cat out/native-dataplane-tests/run-*/logs/{execution-and-transports,quic,quic-congestion,wireguard}-race.log |
             python3 scripts/client-cost/verify.py native
 
       - name: Add native test summary

@@ -179,6 +179,9 @@ GO = {
         ),
     },
     "native": {
+        "github.com/sagernet/wireguard-go/device": (
+            "TestCloseSerializesLateUpBeforeWaitingForIPC",
+        ),
         "github.com/sagernet/sing-box/common/sourcepool": (
             "TestWGLastBusinessLeaseRemovesActualPeerAndColdBorrowRecreatesIt",
             "TestWGLateCleanupCannotDeleteNewPeerWithSameKey",

@@ -2981,7 +2981,19 @@
  	device.rate.limiter.Init()
  	device.indexTable.Init()
  
-@@ -400,6 +402,9 @@
+@@ -377,8 +379,9 @@
+ 
+ func (device *Device) Close() {
++	// Match upLocked. A late TUN up event may already hold state and need IPC.
++	device.state.Lock()
++	defer device.state.Unlock()
+ 	device.ipcMutex.Lock()
+ 	defer device.ipcMutex.Unlock()
+-	device.state.Lock()
+-	defer device.state.Unlock()
+ 	if device.isClosed() {
+ 		return
+@@ -400,6 +403,9 @@
  	device.queue.decryption.wg.Done()
  	device.queue.handshake.wg.Done()
  	device.state.stopping.Wait()
@@ -2991,7 +3003,7 @@
  
  	device.rate.limiter.Close()
  
-@@ -482,6 +487,7 @@
+@@ -482,6 +488,7 @@
  
  	// close existing sockets
  	if err := closeBindLocked(device); err != nil {
@@ -2999,7 +3011,7 @@
  		return err
  	}
  
-@@ -512,6 +518,10 @@
+@@ -512,6 +519,10 @@
  	if netc.fwmark != 0 {
  		err = netc.bind.SetMark(netc.fwmark)
  		if err != nil {
@@ -3010,6 +3022,48 @@
  			return err
  		}
  	}
+--- /dev/null
++++ b/.loom-wireguard/device/close_order_test.go
+@@ -0,0 +1,39 @@
++package device
++
++import (
++	"runtime"
++	"testing"
++	"time"
++)
++
++func TestCloseSerializesLateUpBeforeWaitingForIPC(t *testing.T) {
++	d := newCounterTestDevice(t)
++
++	// Hold a configuration write open. Close must exclude state changes
++	// before waiting for the writer, just as upLocked takes state before IPC.
++	d.ipcMutex.Lock()
++	closed := make(chan struct{})
++	go func() {
++		d.Close()
++		close(closed)
++	}()
++	deadline := time.Now().Add(3 * time.Second)
++	for d.state.TryLock() {
++		d.state.Unlock()
++		if time.Now().After(deadline) {
++			d.ipcMutex.Unlock()
++			t.Fatal("Close did not reserve the state transition while IPC was busy")
++		}
++		runtime.Gosched()
++	}
++
++	// A late TUN up event must observe the terminal state. The test bind
++	// returns an error if the event attempts to reopen the device.
++	up := make(chan error, 1)
++	go func() { up <- d.Up() }()
++	d.ipcMutex.Unlock()
++	<-closed
++	if err := <-up; err != nil || !d.isClosed() {
++		t.Fatalf("late Up after Close: state=%v err=%v", d.deviceState(), err)
++	}
++}
 --- /dev/null
 +++ b/.loom-wireguard/device/message_buffers.go
 @@ -0,0 +1,6 @@
