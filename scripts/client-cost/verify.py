@@ -291,6 +291,7 @@ INSTRUMENTED = {
         "currentPathDetailsShowEveryServiceInOrderDuringReadbacks",
         "serviceActionsShareTheNameRowAboveThePolicyGroup",
         "tabletPendingSwitchStaysOffAndCancellableWithoutContinuousAnimation",
+        "tabletDrawsConfirmedSwitchBeforePathsAndKeepsReopenedPageComplete",
         "tabletPathsExtendThePageAndSwitchesTrackTheRunningProfile",
     ),
     "io.github.scisaga.loom.security.EncryptedWaitReadInstrumentedTest": (

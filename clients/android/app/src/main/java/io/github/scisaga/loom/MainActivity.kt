@@ -58,6 +58,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -944,6 +945,13 @@ internal fun CurrentPathCard(
     modifier: Modifier = Modifier,
 ) {
     var showingDetails by rememberSaveable(profileId) { mutableStateOf(true) }
+    // Let the switch and the confirmed profile draw before laying out all
+    // service rows. Returning to an already connected page needs no deferral.
+    var detailsReady by remember { mutableStateOf(running) }
+    LaunchedEffect(running) {
+        if (running && !detailsReady) withFrameNanos { }
+        detailsReady = running
+    }
     val paths = if (running) route.currentPaths.associateBy(RoutePathStatus::service) else emptyMap()
     val serviceScopes = if (running) {
         (paths.keys + route.scopesWithoutPath).sortedWith(compareBy<String>({ it.substringAfter(':') }, { it }))
@@ -989,6 +997,7 @@ internal fun CurrentPathCard(
                         if (running) "当前没有已选业务路径" else "连接后显示各服务的实际路径",
                         color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = inset,
                     )
+                    showingDetails && !detailsReady -> Unit
                     showingDetails -> {
                         if (!wide && !hasFixedPaths) HorizontalDivider(divider, color = MaterialTheme.colorScheme.outlineVariant)
                         Column(Modifier.fillMaxWidth().testTag("route-details-inline"),
@@ -1041,7 +1050,7 @@ internal fun CurrentPathCard(
                     HorizontalDivider(divider, color = MaterialTheme.colorScheme.outlineVariant)
                     BusinessEvidenceRows(route.businessEvidence, running, evidenceTime, wide = wide, modifier = inset)
                 }
-                if (showingDetails && serviceScopes.isNotEmpty()) {
+                if (showingDetails && detailsReady && serviceScopes.isNotEmpty()) {
                     if (wide) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Row(Modifier.fillMaxWidth().then(inset), horizontalArrangement = if (wide) Arrangement.End else Arrangement.Center) {
                         if (wide) {

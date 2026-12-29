@@ -254,6 +254,56 @@ class ConnectionLayoutInstrumentedTest {
     }
 
     @Test
+    fun tabletDrawsConfirmedSwitchBeforePathsAndKeepsReopenedPageComplete() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        assumeTrue(instrumentation.targetContext.resources.configuration.screenWidthDp >= 1044)
+        val waiting = home(first).copy(
+            status = VpnStatus(ConnectionPhase.STARTING, requestedProfileId = first.id),
+            activeRoute = route, wideWindow = true, connectableProfiles = setOf(first.id),
+        )
+        val connected = waiting.copy(
+            status = VpnStatus(ConnectionPhase.CONNECTED, requestedProfileId = first.id, activeProfileId = first.id),
+        )
+        val state = mutableStateOf(waiting)
+        val toggle = compose.onNodeWithTag("tablet-switch-${first.id}")
+        val details = compose.onNodeWithTag("route-details-inline")
+        compose.setContent { LoomTheme { LoomHomeScreen(state.value) } }
+        // A route readback can arrive while the VPN is still starting.
+        toggle.assertIsOff()
+        details.assertDoesNotExist()
+        compose.mainClock.autoAdvance = false
+        try {
+            fun draw(next: HomeUiState) {
+                compose.runOnIdle { state.value = next }
+                compose.mainClock.advanceTimeByFrame()
+            }
+            draw(connected)
+            toggle.assertIsOn()
+            compose.onNodeWithTag("path-profile-name").assertTextEquals(first.name)
+            details.assertDoesNotExist()
+            // Finish a frame with the confirmed header before submitting the
+            // rows for recomposition. No timer or traffic observation is needed.
+            compose.mainClock.advanceTimeByFrame()
+            toggle.assertIsOn()
+            compose.mainClock.advanceTimeByFrame()
+            details.assertExists()
+            draw(connected.copy(selectedTab = HomeTab.CONFIGURATION))
+            details.assertDoesNotExist()
+            draw(connected)
+            details.assertExists()
+            draw(waiting)
+            draw(connected)
+            details.assertDoesNotExist()
+            draw(waiting)
+            compose.mainClock.advanceTimeByFrame()
+            toggle.assertIsOff()
+            details.assertDoesNotExist()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
     fun tabletPathsExtendThePageAndSwitchesTrackTheRunningProfile() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         assumeTrue(instrumentation.targetContext.resources.configuration.screenWidthDp >= 1044)
