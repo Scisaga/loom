@@ -421,12 +421,14 @@ diff --git a/experimental/libbox/loom_selection.go b/experimental/libbox/loom_se
 new file mode 100644
 --- /dev/null
 +++ b/experimental/libbox/loom_selection.go
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,59 @@
 +package libbox
 +
 +import (
++	"context"
 +	"encoding/json"
 +	"errors"
++	"time"
 +
 +	"github.com/sagernet/sing-box/protocol/group"
 +)
@@ -447,6 +449,37 @@ new file mode 100644
 +		return nil, err
 +	}
 +	return json.Marshal(snapshot)
++}
++
++// Overlap transport authentication with Android interface creation. Never
++// start alternative paths, open an execution stream or report availability.
++func (s *BoxService) prepareFirstHops() {
++	const limit = 3
++	seen := make(map[string]bool, limit)
++	for _, outbound := range s.instance.Outbound().Outbounds() {
++		selector, ok := outbound.(*group.Selector)
++		if !ok {
++			continue
++		}
++		lease := selector.SelectedInternetLease()
++		if lease == nil {
++			continue
++		}
++		sender := lease.Outbound()
++		transport, ok := sender.(interface{ PrepareConnection(context.Context) })
++		if !ok || seen[sender.Tag()] {
++			continue
++		}
++		seen[sender.Tag()] = true
++		ctx, cancel := context.WithTimeout(lease.Context(), 1500*time.Millisecond)
++		go func() {
++			defer cancel()
++			transport.PrepareConnection(ctx)
++		}()
++		if len(seen) == limit {
++			return
++		}
++	}
 +}
 diff --git a/common/nodeservice/hub.go b/common/nodeservice/hub.go
 --- a/common/nodeservice/hub.go
@@ -782,7 +815,7 @@ diff --git a/experimental/libbox/service.go b/experimental/libbox/service.go
  	}
  	service.MustRegister[platform.Interface](ctx, platformWrapper)
  	instance, err := box.New(box.Options{
-@@ -78,6 +119,63 @@
+@@ -78,6 +119,64 @@
  		pauseManager:          service.FromContext[pause.Manager](ctx),
  		clashServer:           service.FromContext[adapter.ClashServer](ctx),
  	}, nil
@@ -827,6 +860,7 @@ diff --git a/experimental/libbox/service.go b/experimental/libbox/service.go
 +	}
 +	for _, inbound := range s.instance.Inbound().Inbounds() {
 +		if tun, ok := inbound.(interface{ OpenPlatformTun() error }); ok {
++			s.prepareFirstHops()
 +			return tun.OpenPlatformTun()
 +		}
 +	}
@@ -846,7 +880,7 @@ diff --git a/experimental/libbox/service.go b/experimental/libbox/service.go
  }
  
  func (s *BoxService) Start() error {
-@@ -123,6 +221,7 @@
+@@ -123,6 +222,7 @@
  )
  
  type platformInterfaceWrapper struct {
@@ -854,7 +888,7 @@ diff --git a/experimental/libbox/service.go b/experimental/libbox/service.go
  	iif                    PlatformInterface
  	useProcFS              bool
  	networkManager         adapter.NetworkManager
-@@ -157,6 +256,7 @@
+@@ -157,6 +257,7 @@
  	if err != nil {
  		return nil, err
  	}
@@ -1440,5 +1474,327 @@ new file mode 100644
 +		}
 +	case <-time.After(time.Second):
 +		t.Fatal("reader started before the UDP forwarder was installed")
++	}
++}
+diff --git a/common/sourcepool/descriptions.go b/common/sourcepool/descriptions.go
+--- a/common/sourcepool/descriptions.go
++++ b/common/sourcepool/descriptions.go
+@@ -541,7 +541,16 @@
+ 
+ func (r *Prepared) CommitSelection(ctx context.Context, validate func() error, publish func([]*Lease)) error {
+ 	r.beforePublish = validate
+-	r.afterPublish = publish
++	// Both hot and cold commits publish under the pool lock. Only here
++	// does the selection outlive its HTTP request. A replacement or
++	// revocation releases its own reference; business leases are separate.
++	r.afterPublish = func(leases []*Lease) {
++		for _, lease := range leases {
++			lease.cancel()
++			lease.ctx, lease.cancel = context.WithCancel(r.pool.ctx)
++		}
++		publish(leases)
++	}
+ 	return r.Commit(ctx)
+ }
+ func (p *Pool) acquireDescription(ctx context.Context, tag string) (*Lease, error) {
+diff --git a/common/sourcepool/loom_start_test.go b/common/sourcepool/loom_start_test.go
+new file mode 100644
+--- /dev/null
++++ b/common/sourcepool/loom_start_test.go
+@@ -0,0 +1,40 @@
++package sourcepool_test
++
++import (
++	"context"
++	P "github.com/sagernet/sing-box/common/loomprotocol"
++	"github.com/sagernet/sing-box/protocol/group"
++	"testing"
++)
++
++func TestLoomOnlyCurrentSelectionOwnsStartupAuthentication(t *testing.T) {
++	_, selector, first, next := sourceLeaseFixture(t, "echo")
++	if selector.SelectedInternetLease() != nil {
++		t.Fatal("prepared before selection")
++	}
++	var previous context.Context
++	// Cold creation, same-sender hot commit, and replacement.
++	for _, snapshot := range []group.AccessSnapshot{first, first, next} {
++		request, finish := context.WithCancel(context.Background())
++		_, err := selector.CompareAndSelectAccess(request, snapshot, selector.AccessSnapshot())
++		finish()
++		if err != nil {
++			t.Fatal(err)
++		}
++		lease := selector.SelectedInternetLease()
++		if lease == nil || lease.Context().Err() != nil {
++			t.Fatal("selection died with the control call")
++		}
++		if previous != nil && previous.Err() == nil {
++			t.Fatal("old startup lease survived replacement")
++		}
++		previous = lease.Context()
++	}
++	reject := group.AccessSnapshot{Name: "reject", Targets: map[string]string{}, Choices: map[string]P.RouteChoice{}}
++	if _, err := selector.CompareAndSelectAccess(context.Background(), reject, selector.AccessSnapshot()); err != nil {
++		t.Fatal(err)
++	}
++	if previous.Err() == nil || selector.SelectedInternetLease() != nil {
++		t.Fatal("rejection kept startup authentication")
++	}
++}
+diff --git a/protocol/group/selector_access.go b/protocol/group/selector_access.go
+--- a/protocol/group/selector_access.go
++++ b/protocol/group/selector_access.go
+@@ -468,3 +468,30 @@
+ 	}
+ 	return selected
+ }
++
++// SelectedInternetLease borrows no new sender. Only an unambiguous current
++// first hop can authenticate before the destination of a flow is known.
++func (s *Selector) SelectedInternetLease() *sourcepool.Lease {
++	s.accessFence.RLock()
++	defer s.accessFence.RUnlock()
++	a, selected := s.access.Load(), s.selected.Load()
++	if a == nil || a.options.Kind != "internet" || selected == nil || selected.access == nil || len(selected.leases) != 1 {
++		return nil
++	}
++	snapshot := selected.access
++	policy, granted := a.policies[snapshot.PolicyID]
++	choice, found := snapshot.Choices[snapshot.Name]
++	if !granted || !found || choice.FirstResourceID == "" || len(snapshot.Choices) != 1 {
++		return nil
++	}
++	tag, err := a.choice(policy, choice)
++	lease := selected.leases[0]
++	if err != nil || lease.Context().Err() != nil || lease.Outbound().Tag() != tag {
++		return nil
++	}
++	actual, ok := lease.Outbound().(interface{ OutboundAuthenticationDigest() string })
++	if !ok || actual.OutboundAuthenticationDigest() != a.options.Entries[choice.FirstResourceID].AuthenticationDigest {
++		return nil
++	}
++	return lease
++}
+diff --git a/protocol/hysteria2/outbound.go b/protocol/hysteria2/outbound.go
+--- a/protocol/hysteria2/outbound.go
++++ b/protocol/hysteria2/outbound.go
+@@ -173,3 +173,7 @@
+ func (h *Outbound) PinExecution(metadata *adapter.InboundContext) error {
+ 	return execution.BindMetadata(metadata, h.execution)
+ }
++
++func (h *Outbound) PrepareConnection(ctx context.Context) {
++	h.client.PrepareConnection(ctx)
++}
+diff --git a/.loom-sing-quic/hysteria2/client.go b/.loom-sing-quic/hysteria2/client.go
+--- a/.loom-sing-quic/hysteria2/client.go
++++ b/.loom-sing-quic/hysteria2/client.go
+@@ -152,8 +152,7 @@
+ 	if err := c.ctx.Err(); err != nil {
+ 		return nil, err
+ 	}
+-	conn := c.conn.Load()
+-	if conn != nil && conn.active() {
++	if conn := c.claimConnection(); conn != nil {
+ 		return conn, nil
+ 	}
+ 	select {
+@@ -170,10 +169,69 @@
+ 	if err := c.ctx.Err(); err != nil {
+ 		return nil, err
+ 	}
+-	conn = c.conn.Load()
+-	if conn != nil && conn.active() {
++	if conn := c.claimConnection(); conn != nil {
+ 		return conn, nil
+ 	}
++	return c.connect(ctx, false)
++}
++
++// Only a real request can take ownership of the startup session.
++func (c *Client) claimConnection() *clientQUICConnection {
++	conn := c.conn.Load()
++	if conn == nil || !conn.active() {
++		return nil
++	}
++	if conn.unused.Load() {
++		c.connStateAccess.Lock()
++		defer c.connStateAccess.Unlock()
++		if c.conn.Load() != conn {
++			return nil
++		}
++		conn.unused.Store(false)
++	}
++	return conn
++}
++
++// PrepareConnection performs at most one authentication. It neither opens
++// an execution stream nor keeps an unused connection alive after ctx ends.
++func (c *Client) PrepareConnection(ctx context.Context) {
++	select {
++	case c.connAccess <- struct{}{}:
++	default:
++		return
++	}
++	if c.ctx.Err() != nil || ctx.Err() != nil || c.conn.Load() != nil {
++		<-c.connAccess
++		return
++	}
++	conn, err := c.connect(ctx, true)
++	<-c.connAccess
++	if err != nil {
++		return
++	}
++	select {
++	case <-ctx.Done():
++	case <-c.ctx.Done():
++	case <-conn.connDone:
++	}
++	c.expireUnused(conn)
++}
++
++// Serialize expiry with the first claim. A late deadline must never detach
++// a newer connection. An inactive, displaced session still owns its socket.
++func (c *Client) expireUnused(conn *clientQUICConnection) {
++	c.connStateAccess.Lock()
++	drop := conn.unused.Load()
++	if drop {
++		c.conn.CompareAndSwap(conn, nil)
++	}
++	c.connStateAccess.Unlock()
++	if drop {
++		conn.closeWithError(context.Canceled)
++	}
++}
++
++func (c *Client) connect(ctx context.Context, startup bool) (*clientQUICConnection, error) {
+ 	pending, cancel := context.WithCancel(ctx)
+ 	defer cancel()
+ 	runtimeCanceled := make(chan struct{})
+@@ -191,6 +249,9 @@
+ 	c.pendingCancel = cancel
+ 	c.connStateAccess.Unlock()
+ 	conn, err := c.offerNew(pending)
++	if err == nil && startup {
++		conn.unused.Store(true)
++	}
+ 	return c.completeOffer(pending, conn, err)
+ }
+ 
+@@ -384,6 +445,7 @@
+ }
+ 
+ type clientQUICConnection struct {
++	unused       atomic.Bool
+ 	quicConn     quic.Connection
+ 	rawConn      io.Closer
+ 	closeOnce    sync.Once
+diff --git a/.loom-sing-quic/hysteria2/loom_start_test.go b/.loom-sing-quic/hysteria2/loom_start_test.go
+new file mode 100644
+--- /dev/null
++++ b/.loom-sing-quic/hysteria2/loom_start_test.go
+@@ -0,0 +1,103 @@
++package hysteria2
++
++import (
++	"context"
++	"errors"
++	"testing"
++	"time"
++)
++
++func TestLoomStartupSessionClaimOrExpire(t *testing.T) {
++	c := &Client{ctx: context.Background(), connAccess: make(chan struct{}, 1)}
++	publish := func() (*clientQUICConnection, *offerRawCloser) {
++		ctx, cancel := context.WithCancel(context.Background())
++		raw := &offerRawCloser{}
++		conn := &clientQUICConnection{quicConn: &offerQUICConnection{ctx: ctx, cancel: cancel}, rawConn: raw, connDone: make(chan struct{})}
++		conn.unused.Store(true)
++		if _, err := c.completeOffer(ctx, conn, nil); err != nil {
++			t.Fatal(err)
++		}
++		return conn, raw
++	}
++	old, oldRaw := publish()
++	if c.ActiveSessionCount() != 1 {
++		t.Fatal("missing physical session")
++	}
++	c.expireUnused(old)
++	if !oldRaw.closed.Load() || c.ActiveSessionCount() != 0 || c.conn.Load() != nil {
++		t.Fatal("unclaimed session survived its budget")
++	}
++	current, raw := publish()
++	c.expireUnused(old)
++	got, err := c.offer(context.Background())
++	if err != nil || got != current {
++		t.Fatal("business lost the current session", err)
++	}
++	c.expireUnused(current)
++	if raw.closed.Load() || c.conn.Load() != current {
++		t.Fatal("deadline closed a business session")
++	}
++	c.CloseWithError(context.Canceled)
++	if !raw.closed.Load() || c.conn.Load() != nil {
++		t.Fatal("shutdown leaked a claimed session")
++	}
++	for i := 0; i < 64; i++ {
++		candidate, socket := publish()
++		done := make(chan struct{})
++		go func() { c.expireUnused(candidate); close(done) }()
++		claimed := c.claimConnection()
++		<-done
++		if claimed != nil {
++			if claimed != candidate || socket.closed.Load() || c.conn.Load() != candidate {
++				t.Fatal("expired a concurrent claim")
++			}
++		} else if !socket.closed.Load() || c.conn.Load() != nil {
++			t.Fatal("missed both claim and expiry")
++		}
++		c.CloseWithError(context.Canceled)
++	}
++}
++
++func TestLoomStartupHandshakeStopsWithSelection(t *testing.T) {
++	started := make(chan context.Context, 1)
++	resume := make(chan struct{})
++	c := &Client{ctx: context.Background(), connAccess: make(chan struct{}, 1), dialer: pendingOfferDialer{started: started, resume: resume}}
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	defer c.CloseWithError(context.Canceled)
++	done := make(chan struct{})
++	go func() { c.PrepareConnection(ctx); close(done) }()
++	var handshake context.Context
++	select {
++	case handshake = <-started:
++	case <-time.After(time.Second):
++		t.Fatal("no startup authentication")
++	}
++	// No second authentication on a shared sender.
++	other := make(chan struct{})
++	go func() { c.PrepareConnection(ctx); close(other) }()
++	select {
++	case <-other:
++	case <-time.After(time.Second):
++		t.Fatal("duplicate startup blocked")
++	}
++	cancel()
++	select {
++	case <-handshake.Done():
++	case <-time.After(time.Second):
++		t.Fatal("released selection kept its dial")
++	}
++	close(resume)
++	select {
++	case <-done:
++	case <-time.After(time.Second):
++		t.Fatal("offer slot leaked")
++	}
++	if !errors.Is(handshake.Err(), context.Canceled) || c.conn.Load() != nil || len(c.connAccess) != 0 || len(started) != 0 {
++		t.Fatal("retained or repeated authentication")
++	}
++	c.PrepareConnection(ctx)
++	if len(started) != 0 {
++		t.Fatal("started after revocation")
 +	}
 +}

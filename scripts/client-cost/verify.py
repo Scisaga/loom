@@ -126,6 +126,13 @@ GO = {
         ),
     },
     "android-native": {
+        "github.com/sagernet/sing-quic/hysteria2": (
+            "TestLoomStartupSessionClaimOrExpire",
+            "TestLoomStartupHandshakeStopsWithSelection",
+        ),
+        "github.com/sagernet/sing-box/common/sourcepool": (
+            "TestLoomOnlyCurrentSelectionOwnsStartupAuthentication",
+        ),
         "github.com/sagernet/sing-box/protocol/group": (
             "TestAccessRejectsForeignPolicyEntryExitAndTarget",
             "TestAccessRevocationCommitsBeforeUnmaterializedResourcePreparation",

@@ -73,19 +73,22 @@ android_patch="$android_dir/third_party/sing-box/runtime.patch"
     git apply "$android_patch"
     git apply --reverse --check "$android_patch"
 )
-python3 - "$source_dir/.loom-source-provenance.json" "$shared_patch" "$android_patch" <<'PY'
+python3 - "$source_dir/.loom-source-provenance.json" "$shared_patch" "$android_patch" "$repo_dir/internal/clientcomponent/package.go" <<'PY'
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
 
-record, shared, android = map(Path, sys.argv[1:])
+record, shared, android, component = map(Path, sys.argv[1:])
 provenance = json.loads(record.read_bytes())
 shared_body = shared.read_bytes()
 if provenance["patch_sha256"] != hashlib.sha256(shared_body).hexdigest():
     raise ValueError("Android source must derive from the verified common patch")
 provenance["patch_sha256"] = hashlib.sha256(shared_body + android.read_bytes()).hexdigest()
-provenance["artifact_version"] = "1.11.4-loom.116"
+# Use the same source coordinate as the Android package verifier.
+version, = re.findall(r'^const AndroidDataPlaneVersion = "([^"]+)"$', component.read_text(), re.MULTILINE)
+provenance["artifact_version"] = version
 record.write_text(json.dumps(provenance, sort_keys=True))
 PY
 sing_box_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["artifact_version"])' "$source_dir/.loom-source-provenance.json")
