@@ -1,5 +1,6 @@
 package io.github.scisaga.loom
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -16,7 +17,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -24,6 +24,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -123,7 +126,7 @@ private fun TabletProfileList(state: HomeUiState, actions: HomeUiActions, modifi
                                 stateDescription = if (pending && !status.alwaysOn && !stopping) "$label，可取消" else label
                             },
                             thumbContent = if (pending) {
-                                { CircularProgressIndicator(Modifier.size(12.dp), color = MaterialTheme.colorScheme.secondary, strokeWidth = 2.dp) }
+                                { PendingConnection() }
                             } else null,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
@@ -137,5 +140,18 @@ private fun TabletProfileList(state: HomeUiState, actions: HomeUiActions, modifi
                 }
             }
         }
+    }
+}
+
+// The adjacent label and switch semantics carry the real pending state.
+// A clock keeps the thumb visible without drawing a frame for every tick.
+@Composable
+private fun PendingConnection() {
+    val color = MaterialTheme.colorScheme.secondary
+    Canvas(Modifier.size(14.dp)) {
+        val stroke = 1.5.dp.toPx()
+        drawCircle(color, size.minDimension / 2 - stroke / 2, style = Stroke(stroke))
+        drawLine(color, center, center - Offset(0f, 3.dp.toPx()), stroke, StrokeCap.Round)
+        drawLine(color, center, center + Offset(2.dp.toPx(), 1.dp.toPx()), stroke, StrokeCap.Round)
     }
 }

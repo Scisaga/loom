@@ -261,6 +261,7 @@ INSTRUMENTED = {
         "phoneOneProfileStartsDirectlyAndShowsSelectorWhenThereAreTwo",
         "currentPathDetailsShowEveryServiceInOrderDuringReadbacks",
         "serviceActionsShareTheNameRowAboveThePolicyGroup",
+        "tabletPendingSwitchStaysOffAndCancellableWithoutContinuousAnimation",
         "tabletPathsExtendThePageAndSwitchesTrackTheRunningProfile",
     ),
     "io.github.scisaga.loom.security.EncryptedWaitReadInstrumentedTest": (

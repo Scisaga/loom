@@ -224,6 +224,36 @@ class ConnectionLayoutInstrumentedTest {
     }
 
     @Test
+    fun tabletPendingSwitchStaysOffAndCancellableWithoutContinuousAnimation() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        assumeTrue(instrumentation.targetContext.resources.configuration.screenWidthDp >= 1044)
+        val waiting = home(first).copy(
+            status = VpnStatus(ConnectionPhase.STARTING, requestedProfileId = first.id),
+            wideWindow = true, connectableProfiles = setOf(first.id),
+        )
+        val cancelled = mutableListOf<String>()
+        // Freeze before composition. Auto-advance otherwise cancels infinite
+        // animations on entry and two captures of a spinner can look identical.
+        compose.mainClock.autoAdvance = false
+        val toggle = compose.onNodeWithTag("tablet-switch-${first.id}")
+        try {
+            compose.setContent {
+                LoomTheme { LoomHomeScreen(waiting, HomeUiActions(onDisconnect = { cancelled += it })) }
+            }
+            compose.mainClock.advanceTimeBy(1_000)
+            compose.onNodeWithText("正在连接").assertIsDisplayed()
+            toggle.assertIsOff().assertIsEnabled()
+            val before = toggle.captureToImage().asAndroidBitmap()
+            compose.mainClock.advanceTimeBy(320)
+            assertTrue("pending switch kept animating", before.sameAs(toggle.captureToImage().asAndroidBitmap()))
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        toggle.assertIsOff().performClick()
+        compose.runOnIdle { assertEquals(listOf(first.id), cancelled) }
+    }
+
+    @Test
     fun tabletPathsExtendThePageAndSwitchesTrackTheRunningProfile() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         assumeTrue(instrumentation.targetContext.resources.configuration.screenWidthDp >= 1044)

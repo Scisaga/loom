@@ -167,7 +167,9 @@ Git 忽略的部署材料、测量、签名包和构建输入须另行原位保�
 | Linux 隔离业务 | 运行 `bash scripts/client-cost/linux-mixed.sh "$binary" "$sha256"`。逐项核对源码、制品、启动及通过。每项使用独立用户、网络和挂载命名空间。覆盖监听变化、范围撤权、原连接接替、两跳和 WG、Hy2 单发送方换口。静默在接收端注入，发送端拒绝另列 |
 
 手机宽度运行 `SelectorOperationInstrumentedTest`、`EncryptedWaitReadInstrumentedTest` 和
-`ConnectionLayoutInstrumentedTest` 的手机及通用用例。平板运行 `tabletPathsExtendThePageAndSwitchesTrackTheRunningProfile`。
+`ConnectionLayoutInstrumentedTest` 的手机及通用用例。平板运行 `INSTRUMENTED` 中所有以 `tablet` 开头的用例。
+连接耗时分别点击窄屏按钮和宽屏配置行的开关。宽屏从松手计时，等待开关实际选中且目标行显示当前连接。
+等待时核对开关未选中、提示可取消、点击确实取消。用相同显示尺寸和渲染后端交错复测，另记帧数与进程 CPU。
 按 `INSTRUMENTED` 名单保留并拼接各次 `am instrument -w -r` 完整输出，用
 `python3 scripts/client-cost/verify.py instrumented "$log"` 核对。写入后只丢失一个范围的回读时，
 该范围暂不签报，其他范围保持确认，成功重读后恢复完整报告。
