@@ -48,7 +48,7 @@ jobs:
 
       - name: Record rule write and projection costs
         run: |
-          go test ./internal/control -run '^$' -bench '^BenchmarkRangeWrite120K$' -count=2 -benchmem
+          go test ./internal/control -run '^$' -bench '^Benchmark(RangeWrite|CompileManualInternetRange)120K$' -count=2 -benchmem
           go test ./internal/clientadapter -run '^$' -bench '^BenchmarkRuntimeRangeProjection$' -count=2 -benchmem
 
       - name: Vet

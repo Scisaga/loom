@@ -32,6 +32,8 @@ GO = {
             "TestInternetRangeVotingReusesOnlyVerifiedOriginals",
             "TestRangeWriteCanonicalBytesAndRevalidation",
             "TestRangeRuleArrayBoundsAndAllocations",
+            "TestManualInternetRangeCompilation",
+            "TestInternetRangePresetImportAndManualEdits",
             "TestInternetRangeDeviceDeliveryAppliesDeltaFromAuthenticatedBase",
         ),
         "loom/internal/deviceclient": (

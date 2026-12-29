@@ -110,21 +110,24 @@ func compileInternetRange(definition InternetRangeDefinition, read func(Internet
 	if err := definition.Validate(); err != nil {
 		return protocol.InternetRangeManifest{}, err
 	}
+	if definition.Preset == nil {
+		// Removals apply to the empty starting set. Validation already
+		// proved that additions are sorted, unique and disjoint from them.
+		return protocol.InternetRangeManifest{Schema: 3, Rules: slices.Clone(definition.Additions)}, nil
+	}
 	rules := make(map[protocol.InternetRule]struct{})
 	excluded := make(map[protocol.InternetRule]struct{})
-	if definition.Preset != nil {
-		for _, source := range definition.Preset.Sources {
-			target := rules
-			if source.Mode == "exclude" {
-				target = excluded
-			}
-			body, err := read(source)
-			if err != nil {
-				return protocol.InternetRangeManifest{}, fmt.Errorf("%s: %w", source.Path, err)
-			}
-			if err := importInternetRangeSource(body, source, target); err != nil {
-				return protocol.InternetRangeManifest{}, fmt.Errorf("%s: %w", source.Path, err)
-			}
+	for _, source := range definition.Preset.Sources {
+		target := rules
+		if source.Mode == "exclude" {
+			target = excluded
+		}
+		body, err := read(source)
+		if err != nil {
+			return protocol.InternetRangeManifest{}, fmt.Errorf("%s: %w", source.Path, err)
+		}
+		if err := importInternetRangeSource(body, source, target); err != nil {
+			return protocol.InternetRangeManifest{}, fmt.Errorf("%s: %w", source.Path, err)
 		}
 	}
 	for rule := range excluded {

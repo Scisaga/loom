@@ -198,6 +198,56 @@ func TestInternetRangePresetImportAndManualEdits(t *testing.T) {
 	}
 }
 
+func TestManualInternetRangeCompilation(t *testing.T) {
+	check := func(n int) float64 {
+		t.Helper()
+		definition := InternetRangeDefinition{
+			Additions: demoRangeWriteRules(n),
+			Removals:  []protocol.InternetRule{"unused.example"},
+		}
+		var got protocol.InternetRangeManifest
+		allocs := testing.AllocsPerRun(3, func() {
+			var err error
+			got, err = CompileInternetRange(definition, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+		if got.Schema != 3 || !reflect.DeepEqual(got.Rules, definition.Additions) {
+			t.Fatal("manual range changed the canonical rules")
+		}
+		if n > 0 {
+			definition.Additions[0] = "other.example"
+			if got.Rules[0] == definition.Additions[0] {
+				t.Fatal("manifest retained a mutable input slice")
+			}
+		}
+		return allocs
+	}
+	check(0)
+	if small, large := check(2), check(4096); large > small+1 {
+		t.Fatalf("manual range compilation allocations grew with the rule count: %g -> %g", small, large)
+	}
+	for _, rules := range [][]protocol.InternetRule{
+		nil, {"invalid.EXAMPLE"}, {"b.example", "a.example"}, {"a.example", "a.example"}, {"unused.example"},
+	} {
+		definition := InternetRangeDefinition{Additions: rules, Removals: []protocol.InternetRule{"unused.example"}}
+		if got, err := CompileInternetRange(definition, nil); err == nil || got.Rules != nil {
+			t.Fatal("invalid manual edits returned a manifest")
+		}
+	}
+}
+
+func BenchmarkCompileManualInternetRange120K(b *testing.B) {
+	definition := InternetRangeDefinition{Additions: demoRangeWriteRules(120000), Removals: []protocol.InternetRule{}}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := CompileInternetRange(definition, nil); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestInternetRangeDeltaRequiresAnAuthenticatedBaseAndResult(t *testing.T) {
 	base := protocol.InternetRangeManifest{Schema: 3, Rules: []protocol.InternetRule{"+.example", "api.example:443"}}
 	next := protocol.InternetRangeManifest{Schema: 3, Rules: []protocol.InternetRule{"+.example", "api.example:8443"}}
