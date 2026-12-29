@@ -140,9 +140,7 @@ func testRealNativeProjectedSegments(t *testing.T, lan bool, shared ...bool) {
 	if executable == "" {
 		t.Skip("set LOOM_LINUX_MIXED_EXECUTABLE in a fresh network namespace")
 	}
-	if err := requireDifferentNetworkNamespace("/proc/self/ns/net", "/proc/1/ns/net"); err != nil {
-		t.Fatal(err)
-	}
+	requireIsolatedMixedNamespaces(t)
 	ifaces, err := net.Interfaces()
 	if err != nil || len(ifaces) != 1 || ifaces[0].Name != "lo" {
 		t.Fatal("requires a fresh loopback-only namespace")
@@ -240,7 +238,11 @@ func testRealNativeProjectedSegments(t *testing.T, lan bool, shared ...bool) {
 			t.Fatal(err)
 		}
 		path := filepath.Join(dir, "config.json")
-		if err := writeConfig(path, config); err != nil {
+		write := writeConfig
+		if name == "access" {
+			write = writeNativeResourceConfig
+		}
+		if err := write(path, config); err != nil {
 			t.Fatal(err)
 		}
 		if err := preflightRuntimeConfig(executable, config); err != nil {
@@ -370,9 +372,21 @@ func testRealNativeProjectedSegments(t *testing.T, lan bool, shared ...bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := waitSelector(ctx, selector, []string{scope}); err != nil {
-		t.Fatal(err)
+	// Every new access process starts without materialized senders. Apply
+	// the actual permissions and resources, including the conflicting boundary.
+	prepareAccess := func(config string) {
+		t.Helper()
+		if err := waitSelector(ctx, selector, []string{scope}); err != nil {
+			t.Fatal(err)
+		}
+		if err := selector.ApplyRuntimePermissions(ctx, config); err != nil {
+			t.Fatal("apply access permissions", err)
+		}
+		if ready, err := selector.ReconcileRuntimeResources(ctx, config); err != nil || !ready {
+			t.Fatal("prepare access senders", err)
+		}
 	}
+	prepareAccess(clientConfig)
 	selectCandidate := func(candidate control.RouteCandidate) error {
 		previous, err := selector.ReadSelection(ctx, scope)
 		if err != nil {
@@ -412,7 +426,7 @@ func testRealNativeProjectedSegments(t *testing.T, lan bool, shared ...bool) {
 		}
 		for _, host := range hosts {
 			if !request(host) {
-				t.Fatal("projected business path failed", candidate.FirstResourceID)
+				t.Fatal("projected business path failed", candidate.FirstResourceID, host, lastRequestError)
 			}
 		}
 		if request("192.0.2.81") || request("192.0.2.52") {
@@ -437,9 +451,7 @@ func testRealNativeProjectedSegments(t *testing.T, lan bool, shared ...bool) {
 	_, _, stopEntry = start("entry", entryConfig)
 	stopAccess()
 	_, _, stopAccess = start("access", clientConfig)
-	if err := waitSelector(ctx, selector, []string{scope}); err != nil {
-		t.Fatal(err)
-	}
+	prepareAccess(clientConfig)
 	if err := selectCandidate(testDeviceExecution(client).Routes[0]); err != nil {
 		t.Fatal(err)
 	}
@@ -466,9 +478,7 @@ func testRealNativeProjectedSegments(t *testing.T, lan bool, shared ...bool) {
 			t.Fatal(err)
 		}
 		_, _, stopAccess = start("access", bounded)
-		if err := waitSelector(ctx, selector, []string{scope}); err != nil {
-			t.Fatal(err)
-		}
+		prepareAccess(bounded)
 		for _, candidate := range testDeviceExecution(client).Routes {
 			if err := selectCandidate(candidate); err != nil {
 				t.Fatal(err)
@@ -479,9 +489,7 @@ func testRealNativeProjectedSegments(t *testing.T, lan bool, shared ...bool) {
 		}
 		stopAccess()
 		_, _, stopAccess = start("access", clientConfig)
-		if err := waitSelector(ctx, selector, []string{scope}); err != nil {
-			t.Fatal(err)
-		}
+		prepareAccess(clientConfig)
 		// A new data plane defaults to reject until the client selects an
 		// authorized path. Exercise both independent first hops after recovery.
 		for _, candidate := range testDeviceExecution(client).Routes {

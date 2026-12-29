@@ -25,9 +25,7 @@ func initialNamespaceInfo(kind string, offset int) (os.FileInfo, error) {
 	return os.Stat("/proc/self/fd/" + strconv.Itoa(*initialNamespaceFD+offset))
 }
 
-// The user-approved exception generates an address only after proving the
-// fixture has no interface or route to a real network. It never edits the host.
-func isolatedPublicFixtureAddress(t *testing.T) netip.Addr {
+func requireIsolatedMixedNamespaces(t *testing.T) {
 	t.Helper()
 	for i, kind := range []string{"user", "net"} {
 		current, err := os.Stat("/proc/self/ns/" + kind)
@@ -36,6 +34,13 @@ func isolatedPublicFixtureAddress(t *testing.T) netip.Addr {
 			t.Fatal("real Mixed transition requires separate user and network namespaces")
 		}
 	}
+}
+
+// The user-approved exception generates an address only after proving the
+// fixture has no interface or route to a real network. It never edits the host.
+func isolatedPublicFixtureAddress(t *testing.T) netip.Addr {
+	t.Helper()
+	requireIsolatedMixedNamespaces(t)
 	interfaces, err := net.Interfaces()
 	if err != nil || len(interfaces) != 1 || interfaces[0].Name != "lo" || interfaces[0].Flags&net.FlagLoopback == 0 {
 		t.Fatal("real Mixed transition requires only isolated loopback")
