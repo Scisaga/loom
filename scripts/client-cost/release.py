@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 EVIDENCE = ROOT / "deploy/evidence"
 SUITES = {
-    "android": ("shared", "native", "native-race", "mobile", "android-native", "android", "instrumented"),
+    "android": ("shared", "native", "native-race", "mobile", "android-native", "android-archive", "android", "instrumented"),
     "windows": ("shared", "native", "native-race", "windows"),
 }
 SCENARIOS = ("startup", "early-request", "rules", "revoke", "idle", "transfer", "playback",
@@ -117,6 +117,26 @@ def early_evidence(root, commit, candidate, directories):
     return dict(commit=commit, candidate=candidate, apk=apks.pop(), runs=runs)
 
 
+def observed_hy2_start(series, candidate):
+    """Replay only the selected sender's trace from the isolated workload."""
+    for receipt in series.glob("first[0-9]*-" + candidate + "-accepted.json"):
+        sample = read(receipt)
+        if sample.get("kind") != "hysteria2" or not sample.get("resource"):
+            continue
+        first = None
+        with (series / (sample["sample"] + "-timeline")).open() as lines:
+            for line in lines:
+                if match := re.fullmatch(r"(\d+) carrier out bytes=[1-9]\d*", line.strip()):
+                    stamp = int(match[1])
+                    if first is None and stamp >= sample["t"] * 1000:
+                        first = stamp
+                elif match := re.fullmatch(r"(\d+) tun\d+ syn fake[46]", line.strip()):
+                    if first is not None and first < int(match[1]):
+                        return True
+                    break
+    return False
+
+
 def check_early(root, commit, evidence):
     record = read(check_file(root, evidence))
     directories = [root / name for name in record["runs"]]
@@ -131,6 +151,12 @@ def check_early(root, commit, evidence):
             failures.append(f"{directory.name}: {detail[-1] if detail else 'verification failed'}")
     if failures:
         raise ValueError("early request verification failed for " + ", ".join(failures))
+    # Check that the real startup path still reaches the optimization.
+    # Do not impose a machine-dependent latency threshold on every request.
+    prepared = {read(d / "series/large-demo-range.json")["rules"] for d in directories
+                if observed_hy2_start(d / "series", record["candidate"])}
+    if 2 not in prepared or max(prepared) < 119_964:
+        raise ValueError("missing pre-SYN Hy2 startup traffic at small or large rule count")
     return record["apk"]
 
 

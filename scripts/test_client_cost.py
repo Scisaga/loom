@@ -199,9 +199,10 @@ class EarlyRequestTests(unittest.TestCase):
             del raw["verified"]
             (series / (label + "-ungated.json")).write_text(json.dumps(raw))
             receipt = series / (label + "-accepted.json")
-            receipt.write_text(json.dumps(dict(raw, verified=True)))
+            receipt.write_text(json.dumps(dict(raw, verified=True, kind="hysteria2", resource="demo-hop")))
             packet_log = series / (label + "-timeline")
-            packet_log.write_text("\n".join(str(index + offset // 100) + line[1:] for line in self.trace))
+            lines = ["105000 carrier out bytes=1200", *self.trace]
+            packet_log.write_text("\n".join(str(index + offset // 100) + line[1:] for line in lines))
             with origin.open("a") as stream:
                 stream.write(f"GET /first-{label}?try=1 HTTP/1.1\n")
 
@@ -227,6 +228,39 @@ class EarlyRequestTests(unittest.TestCase):
                 (series / (label + suffix)).unlink()
             with self.assertRaisesRegex(ValueError, "missing early"):
                 verify.verify_early_requests(root, "demo")
+
+    def test_signing_requires_startup_traffic_before_business_at_both_sizes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            small, large = root / "small", root / "large"
+            for folder, offset, rules in [(small, 0, 2), (large, 1000, 119964)]:
+                self.write_series(folder, offset)
+                (folder / "series/large-demo-range.json").write_text(json.dumps(dict(rules=rules)))
+
+            def check():
+                path = root / "early.json"
+                record = release.early_evidence(root, "demo", "demo", [small, large])
+                path.write_text(json.dumps(record))
+                return release.check_early(root, "demo", dict(path=path.name, sha256=release.file_digest(path)))
+
+            self.assertEqual(check(), hashlib.sha256(b"demo").hexdigest())
+            for folder in (small, large):
+                traces = {path: path.read_text() for path in (folder / "series").glob("*-timeline")}
+                for case in ("absent", "before click", "incoming", "after SYN"):
+                    for path, text in traces.items():
+                        first, rest = text.split("\n", 1)
+                        stamp, payload = first.split(" ", 1)
+                        packet = {
+                            "absent": "",
+                            "before click": f"1 {payload}",
+                            "incoming": first.replace("out", "in"),
+                            "after SYN": f"{int(stamp) + 13000} {payload}",
+                        }[case]
+                        path.write_text(packet + "\n" + rest)
+                    with self.subTest(folder=folder.name, case=case), self.assertRaisesRegex(ValueError, "pre-SYN"):
+                        check()
+                for path, text in traces.items():
+                    path.write_text(text)
 
     def test_android_signing_rechecks_all_early_runs_even_if_marked_passed(self):
         with tempfile.TemporaryDirectory() as temp:

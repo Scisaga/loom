@@ -1,6 +1,7 @@
 package androidrelease
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"loom/internal/clientcomponent"
 	"loom/internal/control"
 )
 
@@ -70,6 +72,45 @@ func TestApplicationManifestRoundTripAndDistinctRuntimeBoundaries(t *testing.T) 
 		change(&bad)
 		if bad.Validate() == nil {
 			t.Fatal("invalid application coordinates accepted")
+		}
+	}
+}
+
+// Exercise the release verifier's source binding in CI without release keys.
+// Signed manifest and release BuildConfig checks remain in the official test.
+func TestAndroidNativeArchiveBinding(t *testing.T) {
+	if *testAPK == "" || *testAAR == "" {
+		t.Skip("requires an explicit APK and its original AAR")
+	}
+	load := func(path string) map[string]*zip.File {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, err := archiveFiles(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		version, err := archiveSourceVersion(files)
+		if err != nil || version != clientcomponent.AndroidDataPlaneVersion {
+			t.Fatalf("unexpected Android source %q in %s: %v", version, path, err)
+		}
+		return files
+	}
+	apk, aar := load(*testAPK), load(*testAAR)
+	for _, arch := range []string{"amd64", "arm64"} {
+		path := libraryPath(arch)
+		app, lib := apk[path], aar["jni/"+strings.TrimPrefix(path, "lib/")]
+		if app == nil || lib == nil {
+			t.Fatalf("missing Android library for %s", arch)
+		}
+		got, err := readEntry(app, maxAPK)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := readEntry(lib, maxAPK)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("packaged Android library differs for %s: %v", arch, err)
 		}
 	}
 }

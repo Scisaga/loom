@@ -224,7 +224,8 @@ func TestAndroidSharesAuthorityAndDerivesOnlyHostRuntime(t *testing.T) {
 		len(capture.Inbounds[0].Exclusions) != 1 || capture.Inbounds[0].Exclusions[0] != state.LKG.View.Endpoints[0].Host+"/32" {
 		t.Fatal("Android captured its libbox or private management underlay")
 	}
-	if in := capture.Inbounds[0]; in.Type != "tun" || in.Stack != "gvisor" || in.MTU != androidTunMTU {
+	// Check the projected local segment size independently of the renderer.
+	if in := capture.Inbounds[0]; in.Type != "tun" || in.Stack != "gvisor" || in.MTU != 16<<10 {
 		t.Fatal("ordinary capture lost the local gVisor TUN configuration")
 	}
 	after, err := deviceclient.EncodeIdentityState(state)

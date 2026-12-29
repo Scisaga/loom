@@ -122,8 +122,12 @@ GO = {
             "TestAndroidNamedPolicyReusesOnlyUnchangedSource",
             "TestMissingAndroidProjectionCannotPrepareOrAuthorize",
             "TestAndroidCaptureKeepsVerifiedRangesAcrossLocalEdits",
+            "TestAndroidSharesAuthorityAndDerivesOnlyHostRuntime",
             "TestInternetOnlyActivationUsesTheAuthenticatedProjection",
         ),
+    },
+    "android-archive": {
+        "loom/internal/androidrelease": ("TestAndroidNativeArchiveBinding",),
     },
     "android-native": {
         "github.com/sagernet/sing-quic/hysteria2": (
