@@ -430,8 +430,8 @@ class AndroidUpgradeTests(unittest.TestCase):
         def check(**kwargs):
             release.check(plan, "demo-commit", "android", self.root, **kwargs)
 
-        with patch.object(release, "check_startup", return_value="demo-dev"), \
-                patch.object(release, "check_early", return_value="demo-dev"), \
+        with patch.object(release, "check_startup", return_value="demo-apk"), \
+                patch.object(release, "check_early", return_value="demo-apk"), \
                 patch.object(release, "android_version", return_value=("demo-next", 88)), \
                 patch.object(release.subprocess, "run"):
             check(candidate=True)
@@ -456,7 +456,7 @@ class AndroidUpgradeTests(unittest.TestCase):
             release.check_upgrades(self.root, self.upgrades(results), version, candidate=False, apk=self.target)
 
         check(self.results)
-        for version in (("demo-next", 87), ("0.5.78", 88), ("demo-next-dev", 88)):
+        for version in (("demo-next", 87), ("0.5.78", 88), ("", 88)):
             with self.assertRaises(ValueError):
                 check(self.results, version)
         for change in (dict(before_sha256=self.results[1]["before_sha256"]), dict(after_sha256="a" * 64),

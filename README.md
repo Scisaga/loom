@@ -9,9 +9,9 @@
 Loom 的控制、Enrollment、客户端运行和界面以[同一套设计](docs/README.md)为准。
 正式业务链的实施与验收进度见[实施状态](docs/progress.md)。
 
-第 191 代签名目录提供 Android 0.5.42（版本码 51）和 Windows 安装版 0.13.191。
+Android 和 Windows 当前可下载的版本以[下载页](https://control.loom/releases)的已验签目录为准。
 Windows 安装版、Portable TUN 和 Portable Mixed 均提供 x64 与 ARM64 包。
-[下载页](https://control.loom/releases) · [发布与验收记录](docs/progress.md#android-和-windows-固定出口路径界面发布)
+[历史发布与验收记录](docs/progress.md#android-和-windows-固定出口路径界面发布)
 
 ## 产品模型
 

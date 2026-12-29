@@ -70,9 +70,6 @@ android {
     }
 
     buildTypes {
-        debug {
-            versionNameSuffix = "-dev"
-        }
         release {
             signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = false

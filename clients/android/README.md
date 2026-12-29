@@ -167,7 +167,8 @@ ANDROID_HOME=/opt/android-sdk bash ./gradlew --no-daemon --max-workers=4 \
   testDebugUnitTest lintDebug assembleDebug
 ```
 
-Debug builds have a `-dev` version suffix. Release signing uses the ignored operator-owned
+All Android builds use the same `versionName` and `versionCode` from `defaultConfig`.
+Use the APK digest to identify the exact file tested. Release signing uses the ignored operator-owned
 `../../deploy/android/android-signing.env`. `build-release.sh` refuses staged,
 unstaged or untracked Android and shared Go inputs, rebuilds the AAR from `HEAD`, embeds the source commit
 and AAR digest, runs unit tests and release lint, signs the APK, verifies its

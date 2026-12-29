@@ -287,7 +287,7 @@ def check_upgrades(root, evidence, version, *, candidate, apk=None):
     """The two delivered builds with code 86 are distinct upgrade paths."""
     record = read(check_file(root, evidence))
     if (not isinstance(record["baselines"], list) or not isinstance(record["upgrades"], list)
-            or version[0].endswith("-dev") or not 0 < version[1] <= 2147483647):
+            or not isinstance(version[0], str) or not version[0] or not 0 < version[1] <= 2147483647):
         raise ValueError("invalid Android upgrade evidence or release version")
     builds, versions = set(), Counter()
     for item in record["baselines"]:
