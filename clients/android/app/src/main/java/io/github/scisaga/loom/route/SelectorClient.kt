@@ -99,7 +99,32 @@ internal class SelectorClient(
     var readbackChoices: Map<String,RouteChoices> = emptyMap()
         private set
 
-    suspend fun apply(targets: List<AppliedSelector>, initial: Map<String, String> = emptyMap()): Map<String, String> {
+    // Local to one ordered startup pass over this exact host. The first
+    // non-reject write reconciles the whole sender description set. Each
+    // native CAS still checks its own grant, prepares the requested senders
+    // and verifies their authentication digests before publishing a choice.
+    inner class InitialSelection(
+        private val reconcile: suspend (AppliedSelector) -> Unit = ::prepareResources,
+    ) {
+        private var descriptionsConfirmed = false
+
+        suspend fun apply(target: AppliedSelector, current: Map<String, String>): Map<String, String> =
+            applyTargets(listOf(target), current) {
+                if (!descriptionsConfirmed) {
+                    reconcile(it)
+                    descriptionsConfirmed = true
+                }
+            }
+    }
+
+    suspend fun apply(targets: List<AppliedSelector>, initial: Map<String, String> = emptyMap()): Map<String, String> =
+        applyTargets(targets, initial, ::prepareResources)
+
+    private suspend fun applyTargets(
+        targets: List<AppliedSelector>,
+        initial: Map<String, String>,
+        prepare: suspend (AppliedSelector) -> Unit,
+    ): Map<String, String> {
         if (targets.isEmpty()) { checkHealth(); return emptyMap() }
         val confirmed = linkedMapOf<String, String>()
         planScopes(targets.map { it.selector })
@@ -129,7 +154,7 @@ internal class SelectorClient(
             val changed = current != target.candidate || currentTargets != target.targets || currentPolicy != target.policyID || currentChoices != target.choices
             var appliedRevision = revision
             if (changed || target.forceCAS || scopes.requiresCAS(target.selector)) {
-                prepareResources(target)
+                if (target.candidate != "reject") prepare(target)
                 synchronized(socketLock) {
                     if (cancelled) throw SelectionSuperseded()
                     // Record the possible write before its socket is opened.
@@ -157,7 +182,6 @@ internal class SelectorClient(
     }
 
     private suspend fun prepareResources(target: AppliedSelector) {
-        if (target.candidate == "reject") return
         currentCoroutineContext().ensureActive()
         val body = JSONObject().put("scope", target.selector).put("policy_id", target.policyID)
             .put("candidate_id", target.candidate).put("revision", "")

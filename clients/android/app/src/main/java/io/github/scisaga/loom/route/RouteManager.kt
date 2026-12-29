@@ -586,6 +586,7 @@ class RouteManager private constructor(context: Context) {
         var nativeEvents = if ("access" in input.profile.selectorScopes) null else emptyNativeEvents
         var window: RouteEvaluationWindow? = null
         var confirmed = 0
+        var initial = if (input.previousProfile == null) input.client.InitialSelection() else null
         applyScopesIndependently(scopes, apply = { scope ->
             val placeholder = AppliedSelector(scope, "reject", emptyList(), "")
             val current = input.client.readCurrent(listOf(placeholder))
@@ -600,7 +601,7 @@ class RouteManager private constructor(context: Context) {
                 evaluate(profileId, runtime, input.profile, runtime.actual, nativeEvents = checkNotNull(nativeEvents), inputs = inputs, onlyScope = scope)
             }
             val selected = desired.execution().single { it.selector == scope }
-            val actual = input.client.apply(listOf(selected), current)
+            val actual = initial?.apply(selected, current) ?: input.client.apply(listOf(selected), current)
             operation.withLock {
                 requireSelectorInput(profileId, runtime, input)
                 readbackScopes(runtime, input.client, actual)
@@ -612,6 +613,8 @@ class RouteManager private constructor(context: Context) {
                 confirmed++
             }
         }, failed = { scope, error ->
+            // A failed scope ends reuse. A reread also starts a fresh pass.
+            initial = null
             if (error is RuntimeResourcesPending) {
                 LoomVpnService.runtimeResourcesPending(profileId, input.profile)
                 // Preparation precedes PUT. Read the actual old/reject snapshot,

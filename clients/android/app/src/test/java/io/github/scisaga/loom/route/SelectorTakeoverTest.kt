@@ -343,6 +343,79 @@ class SelectorTakeoverTest {
         }
     }
 
+    @Test
+    fun startupReconcilesOnceButChecksAndReadsBackEveryScope(): Unit = runBlocking {
+        val prepared = mutableListOf<String>()
+        val calls = mutableListOf<String>()
+        val client = selectingClient(calls)
+        val initial = client.InitialSelection { prepared += it.selector }
+        val blocked = reject("internet:demo-off").copy(forceCAS = true)
+        initial.apply(blocked, emptyMap())
+        assertTrue(prepared.isEmpty())
+        val scopes = listOf("internet:demo-web", "local_network:demo-lan", "node:demo-node")
+        for (scope in scopes) {
+            val target = selected(scope)
+            val actual = initial.apply(target, emptyMap())
+            assertEquals(mapOf(scope to target.candidate), actual)
+            assertEquals(target.choices, client.readbackChoices[scope])
+            assertEquals("demo-new", client.readbackRevisions[scope])
+            client.confirmed(scope)
+        }
+        assertEquals(listOf(scopes.first()), prepared)
+        assertEquals((listOf(blocked.selector) + scopes).flatMap { listOf("GET $it", "PUT $it", "GET $it") }, calls)
+        client.InitialSelection { prepared += it.selector }.apply(selected("access"), emptyMap())
+        assertEquals(listOf(scopes.first(), "access"), prepared)
+    }
+
+    @Test
+    fun failedPreparationConflictAndCancellationCannotConfirmAnotherScope(): Unit = runBlocking {
+        val calls = mutableListOf<String>()
+        val conflict = "internet:demo-conflict"
+        val client = selectingClient(calls, conflict)
+        var attempts = 0
+        val initial = client.InitialSelection {
+            if (++attempts == 1) throw RuntimeResourcesPending()
+        }
+        suspend fun attempt(scope: String) = runCatching { initial.apply(selected(scope), emptyMap()) }.exceptionOrNull()
+        assertTrue(attempt("access") is RuntimeResourcesPending)
+        assertEquals(listOf("GET access"), calls)
+        assertTrue(client.uncertainScopes().isEmpty())
+        assertEquals(null, attempt("local_network:demo-lan"))
+        assertTrue(attempt(conflict) is SelectionSuperseded)
+        assertEquals(2, attempts)
+        assertEquals("demo-old", client.readbackRevisions[conflict])
+        assertTrue(conflict in client.uncertainScopes())
+        client.cancel()
+        val before = calls.size
+        assertTrue(attempt("node:demo-other") is SelectionSuperseded)
+        assertEquals(before, calls.size)
+    }
+
+    private fun selected(scope: String) = AppliedSelector(
+        scope, "demo-route", listOf("demo-entry"), "demo-exit", policyID = "demo-policy",
+        choices = mapOf("demo-route" to mapOf("entry_node_id" to "demo-entry",
+            "first_resource_id" to "demo-sender", "final_exit" to "demo-exit")),
+    )
+
+    private fun selectingClient(calls: MutableList<String>, conflict: String? = null): SelectorClient {
+        val running = mutableMapOf<String, JSONObject>()
+        val config = SelectorConfig("""{"experimental":{"clash_api":{"external_controller":"127.0.0.1:61800","secret":"demo-secret"}}}""")
+        return SelectorClient(config) { _, method, path, body, _, _ ->
+            val scope = URLDecoder.decode(path.substringAfterLast('/'), "UTF-8")
+            calls += "$method $scope"
+            if (method == "PUT") {
+                val write = JSONObject(checkNotNull(body).decodeToString())
+                assertEquals("demo-old", write.getString("expected_revision"))
+                assertEquals("reject", write.getString("expected_name"))
+                if (scope == conflict) return@SelectorClient LoopbackHttpResponse(409, byteArrayOf())
+                running[scope] = rejected("demo-new").put("now", write.getString("name"))
+                    .put("policy_id", write.getString("policy_id")).put("choices", write.getJSONObject("choices"))
+                    .put("targets", write.getJSONObject("targets"))
+            }
+            LoopbackHttpResponse(200, (running[scope] ?: rejected("demo-old")).toString().encodeToByteArray())
+        }
+    }
+
     private fun client(port: Int = 61800) = SelectorClient(
         SelectorConfig("""{"experimental":{"clash_api":{"external_controller":"127.0.0.1:61800","secret":"demo-secret"}}}"""),
     ) { secret, method, path, body, maximum, socket ->

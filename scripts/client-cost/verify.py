@@ -124,6 +124,11 @@ GO = {
         ),
     },
     "android-native": {
+        "github.com/sagernet/sing-box/protocol/group": (
+            "TestAccessRejectsForeignPolicyEntryExitAndTarget",
+            "TestAccessRevocationCommitsBeforeUnmaterializedResourcePreparation",
+            "TestSupersededOptimizationCannotOverwritePolicyOrTargetChoice",
+        ),
         "github.com/sagernet/sing-box/experimental/libbox": (
             "TestLoomDNSUsesCapturedLinkAndPrioritizesOnlyMappedRoutes",
             "TestLoomCaptureRequiresExplicitActivation",
@@ -208,6 +213,10 @@ ANDROID = {
     "io.github.scisaga.loom.BusinessEvidenceTimeTest": (
         "stoppedRowsSkipDeadlinesAndResumeWithTheCurrentTime",
         "noEarlyWakeupForPartialMillisecondsAndNoTimerAfterLeavingThePage",
+    ),
+    "io.github.scisaga.loom.route.SelectorTakeoverTest": (
+        "startupReconcilesOnceButChecksAndReadsBackEveryScope",
+        "failedPreparationConflictAndCancellationCannotConfirmAnotherScope",
     ),
     "io.github.scisaga.loom.route.SelectorLoopbackHttpTest": (
         "smallSelectorPutWritesHeaderAndBodyTogetherOnReusedSocket",
