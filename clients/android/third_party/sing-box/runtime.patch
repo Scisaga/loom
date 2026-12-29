@@ -1798,3 +1798,43 @@ new file mode 100644
 +		t.Fatal("started after revocation")
 +	}
 +}
+diff --git a/.loom-sing/common/bufio/nat_wait.go b/.loom-sing/common/bufio/nat_wait.go
+--- a/.loom-sing/common/bufio/nat_wait.go
++++ b/.loom-sing/common/bufio/nat_wait.go
+@@ -6,17 +6,21 @@
+ 	N "github.com/sagernet/sing/common/network"
+ )
+ 
+-func (c *bidirectionalNATPacketConn) CreatePacketReadWaiter() (N.PacketReadWaiter, bool) {
+-	waiter, created := CreatePacketReadWaiter(c.NetPacketConn)
++// Address translation sits above the traffic tracker. Preserve its read
++// counters when taking ownership of a queued datagram, including the first.
++func (c *bidirectionalNATPacketConn) CreateReadWaiter() (N.PacketReadWaiter, bool) {
++	reader, counters := N.UnwrapCountPacketReader(c.NetPacketConn, nil)
++	waiter, created := CreatePacketReadWaiter(reader)
+ 	if !created {
+ 		return nil, false
+ 	}
+-	return &waitBidirectionalNATPacketConn{c, waiter}, true
++	return &waitBidirectionalNATPacketConn{c, waiter, counters}, true
+ }
+ 
+ type waitBidirectionalNATPacketConn struct {
+ 	*bidirectionalNATPacketConn
+ 	readWaiter N.PacketReadWaiter
++	counters   []N.CountFunc
+ }
+ 
+ func (c *waitBidirectionalNATPacketConn) InitializeReadWaiter(options N.ReadWaitOptions) (needCopy bool) {
+@@ -28,6 +32,11 @@
+ 	if err != nil {
+ 		return
+ 	}
++	if n := buffer.Len(); n > 0 {
++		for _, count := range c.counters {
++			count(int64(n))
++		}
++	}
+ 	if socksaddrWithoutPort(destination) == c.origin {
+ 		destination = M.Socksaddr{
+ 			Addr: c.destination.Addr,

@@ -45,6 +45,11 @@ type reviewedArtifact struct {
 }
 
 var reviewedArtifacts = map[string]reviewedArtifact{
+	"1.11.4-loom.120": {
+		sources: map[string]string{
+			"source-provenance.json": "ad80fa01432e84d726191ef0b17ecd2cf84128e8cd692b38e2ec9f06d5845fb9",
+		},
+	},
 	"1.11.4-loom.119": {
 		sources: map[string]string{
 			"source-provenance.json": "80f7cdbc1e895186306cb8928454e9ce0a9668a662c1799a4f62eb43de0fa383",

@@ -177,6 +177,7 @@ GO = {
             "TestLoomCaptureRequiresExplicitActivation",
             "TestLoomCaptureRangesPreserveExclusionsAndOrder",
             "TestLoomNativeServiceInstallsOnlyTheBoundTable",
+            "TestLoomMappedCaptureDeliversWholeDatagrams",
         ),
         "github.com/sagernet/sing-box/common/nodeservice": (
             "TestScreenOffDrainsOnlyAdmittedStreams",
