@@ -152,6 +152,54 @@ class SelectorOperationInstrumentedTest {
     }
 
     @Test
+    fun retainedResourcesTakeOverMissingSelectionAfterNetworkChange() = runBlocking {
+        val joined = joinedProfile()
+        val routing = joined.routing
+        SelectorServer(joined.profile).use { server ->
+            try {
+                withTimeout(10_000) { routing.applyToRunning(joined.id, joined.profile) }
+                val scopes = joined.report().confirmedScopes()
+                assertTrue(scopes.isNotEmpty())
+                val previous = routing.status(joined.id).value.networkGeneration
+                val network = "demo-network-$previous"
+                assertTrue(routing.beginNetworkGeneration(joined.id, network))
+                val blocked = server.blockNextRead(holdAfterClose = true)
+                val applying = async { runCatching { routing.applyToRunning(joined.id, joined.profile) } }
+                try {
+                    await(blocked.entered, "new network did not start a selector GET")
+                    val retained = joined.profile.copy()
+                    assertFalse(routing.canConfirmInitialSelection(joined.id, joined.profile))
+                    val foreign = retained.copy(nodeID = "demo-other-" + retained.nodeID)
+                    val rejected = runCatching { routing.acceptRetainedRuntime(joined.id, foreign) { true } }
+                    assertTrue(rejected.exceptionOrNull() is IllegalStateException)
+                    assertEquals(1L, blocked.closed.count)
+                    withTimeout(10_000) { routing.acceptRetainedRuntime(joined.id, retained) { true } }
+                    await(blocked.closed, "old selector socket remained open")
+                    assertTrue(withTimeout(2_000) { applying.await() }.exceptionOrNull() is SelectionSuperseded)
+                    assertEquals(1L, blocked.release.count)
+                    assertFalse(routing.status(joined.id).value.busy)
+                    assertTrue(routing.canConfirmInitialSelection(joined.id, retained))
+                    var confirmations = 0
+                    routing.confirmInitialSelection(joined.id, joined.profile, network) { confirmations++ }
+                    routing.confirmInitialSelection(joined.id, retained, "demo-stale") { confirmations++ }
+                    assertEquals(0, confirmations)
+                    routing.confirmInitialSelection(joined.id, retained, network) { confirmations++ }
+                    assertEquals(1, confirmations)
+                    assertEquals(scopes, joined.report().confirmedScopes())
+                    joined.assertIdentityPreserved()
+                    blocked.release.countDown()
+                    server.assertHealthy()
+                } finally {
+                    blocked.release.countDown()
+                    applying.cancel()
+                }
+            } finally {
+                routing.tunnelStopped(joined.id)
+            }
+        }
+    }
+
+    @Test
     fun sameViewPublicationDoesNotConfirmAnUnfinishedSelectorOperation() = runBlocking {
         val joined = joinedProfile()
         SelectorServer(joined.profile).use { server ->

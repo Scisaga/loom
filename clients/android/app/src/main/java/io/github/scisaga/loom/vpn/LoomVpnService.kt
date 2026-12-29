@@ -269,7 +269,9 @@ class LoomVpnService : VpnService(), PlatformInterface {
                 if (!ownsRuntime(owner)) false else { runtimeResourcesReady = resourcesReady; true }
             }) return
         try {
-            RouteManager.get(this).acceptRetainedRuntime(owner.profileID, next) { ownsRuntime(owner) }
+            RouteManager.get(this).acceptRetainedRuntime(owner.profileID, next) {
+                ownsRuntime(owner) && activeManagedProfile === next
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (_: SelectionSuperseded) {
@@ -1177,15 +1179,16 @@ class LoomVpnService : VpnService(), PlatformInterface {
                             if (!retained) return@runCatching
                         }
                         if (generationChanged) {
-                            val apply = lifecycle.withLock {
-                                if (!isCurrent() || !runtimePermissionCurrent) false
-                                else { runtimeResourcesReady = false; true }
-                            }
-                            if (!apply) return@runCatching
-                            // Selection may prepare a missing sender. It must not
-                            // hold the lock used by stop or report snapshots.
-                            routing.applyToRunning(profileID, owner.profile) {
-                                isCurrent() && runtimePermissionCurrent
+                            val active = lifecycle.withLock {
+                                if (!isCurrent() || !runtimePermissionCurrent) return@withLock null
+                                runtimeResourcesReady = false
+                                activeManagedProfile
+                            } ?: return@runCatching
+                            // A concurrent resource update can replace the profile
+                            // on this same Box. Only its current projection may
+                            // take the selector turn. Do I/O outside lifecycle.
+                            routing.applyToRunning(profileID, active) {
+                                isCurrent() && runtimePermissionCurrent && activeManagedProfile === active
                             }
                             val current = lifecycle.withLock {
                                 if (!isCurrent() || !runtimePermissionCurrent) return@withLock null

@@ -307,6 +307,7 @@ INSTRUMENTED = {
         "blockedNativeReadDoesNotHoldReportOrStopAndCannotCommitAfterStop",
         "committedPutWithLostReadbackDoesNotReportOldConfirmationAndCanRecover",
         "sameViewPublicationDoesNotConfirmAnUnfinishedSelectorOperation",
+        "retainedResourcesTakeOverMissingSelectionAfterNetworkChange",
     ),
     "io.github.scisaga.loom.ConnectionLayoutInstrumentedTest": (
         "fixedExitPathsShowBothDirectionsAndOpenPhoneDetails",

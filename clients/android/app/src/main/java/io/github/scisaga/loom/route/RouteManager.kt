@@ -846,49 +846,62 @@ class RouteManager private constructor(context: Context) {
     }
 
     internal suspend fun acceptRetainedRuntime(profileId: String, profile: ManagedProfile, isCurrent: () -> Boolean) {
-        val starting = operation.withLock {
-            if (!isCurrent()) return
-            runtime(profileId).runningProfile == null
-        }
-        if (starting) {
-            applyToRunning(profileId, profile, isCurrent)
-            return
-        }
-        operation.withLock {
-        if (!isCurrent()) return
         val runtime = runtime(profileId)
-        val previous = checkNotNull(runtime.runningProfile)
-        check(profile.nodeID == previous.nodeID)
-        cancelSelector(runtime)
-        val candidates = JSONArray(profile.routes).objects().map { it.getString("id") }.toSet()
-        val retained = observations(profileId).objects().filter {
-            it.getString("scope") in profile.selectorScopes && it.getString("candidate_id") in candidates &&
-                it.getString("network_generation") == runtime.generation
+        val initial = operation.withLock {
+            if (!isCurrent()) return
+            val previous = runtime.runningProfile
+            if (previous != null) check(profile.nodeID == previous.nodeID)
+            if (previous == null || runtime.application == null) {
+                // A network change keeps the Box and profile but invalidates the
+                // selection. Take over the pending GET and its readback together.
+                return@withLock reserveRunningSelection(profileId, runtime, profile, isCurrent)
+            }
+            cancelSelector(runtime)
+            val candidates = JSONArray(profile.routes).objects().map { it.getString("id") }.toSet()
+            val retained = observations(profileId).objects().filter {
+                it.getString("scope") in profile.selectorScopes && it.getString("candidate_id") in candidates &&
+                    it.getString("network_generation") == runtime.generation
+            }
+            saveObservations(profileId, runtime, JSONArray(retained).toString())
+            if (previous.recordID != profile.recordID || previous.viewDigest != profile.viewDigest ||
+                previous.executionDigest != profile.executionDigest || previous.config != profile.config) {
+                // Native permission may already have removed an old choice. Its
+                // earlier cached readback cannot confirm this retained projection.
+                clearReadback(runtime)
+            }
+            runtime.runningProfile = profile
+            runtime.availableProfile = profile
+            runtime.measurementSnapshot = null
+            runtime.application?.let { publish(profileId, runtime, it, running = true, observation = businessObservationDetail(runtime)) }
+            null
         }
-        saveObservations(profileId, runtime, JSONArray(retained).toString())
-        if (previous.recordID != profile.recordID || previous.viewDigest != profile.viewDigest ||
-            previous.executionDigest != profile.executionDigest || previous.config != profile.config) {
-            // Native permission may already have removed an old choice. Its
-            // earlier cached readback cannot confirm this retained projection.
-            clearReadback(runtime)
-        }
-        runtime.runningProfile = profile
+        if (initial != null) applyRunningSelection(profileId, runtime, initial)
+        else applyCurrentRoutes(profileId, profile)
+    }
+
+    // Called under operation. Never suspend between checking whether there is
+    // a selection to refresh and reserving its replacement.
+    private fun reserveRunningSelection(
+        profileId: String, runtime: ProfileRuntime, profile: ManagedProfile, isCurrent: () -> Boolean,
+    ): SelectorInput {
+        ensureNetworkGeneration(profileId, runtime)
+        saveObservations(profileId, runtime, "[]")
+        val input = selectorInput(profileId, runtime, profile, isCurrent)
         runtime.availableProfile = profile
-        runtime.measurementSnapshot = null
-        runtime.application?.let { publish(profileId, runtime, it, running = true, observation = businessObservationDetail(runtime)) }
-        }
-        applyCurrentRoutes(profileId, profile)
+        runtime.mutableStatus.value = runtime.mutableStatus.value.copy(busy = true, detail = "正在应用候选并读回 selector…")
+        return input
     }
 
     internal suspend fun applyToRunning(profileId: String, profile: ManagedProfile, isCurrent: () -> Boolean = { true }): AppliedRoute {
         val runtime = runtime(profileId)
         val input = operation.withLock {
             if (!isCurrent()) throw SelectionSuperseded()
-            ensureNetworkGeneration(profileId, runtime)
-            saveObservations(profileId, runtime, "[]")
-            runtime.mutableStatus.value = runtime.mutableStatus.value.copy(busy = true, detail = "正在应用候选并读回 selector…")
-            selectorInput(profileId, runtime, profile, isCurrent).also { runtime.availableProfile = profile }
+            reserveRunningSelection(profileId, runtime, profile, isCurrent)
         }
+        return applyRunningSelection(profileId, runtime, input)
+    }
+
+    private suspend fun applyRunningSelection(profileId: String, runtime: ProfileRuntime, input: SelectorInput): AppliedRoute {
         return selectorIO(profileId, runtime, input) {
             rereadSelector(profileId, runtime, input) {
                 applySelector(profileId, runtime, it)
