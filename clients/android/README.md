@@ -167,24 +167,28 @@ ANDROID_HOME=/opt/android-sdk bash ./gradlew --no-daemon --max-workers=4 \
   testDebugUnitTest lintDebug assembleDebug
 ```
 
-Release signing uses the ignored operator-owned
+Debug builds have a `-dev` version suffix. Release signing uses the ignored operator-owned
 `../../deploy/android/android-signing.env`. `build-release.sh` refuses staged,
 unstaged or untracked Android and shared Go inputs, rebuilds the AAR from `HEAD`, embeds the source commit
 and AAR digest, runs unit tests and release lint, signs the APK, verifies its
 signature, and confirms both APK native libraries are byte-identical to the
-audited AAR:
+audited AAR. First complete the [candidate review](../../docs/operations/client-efficiency.md#签发前检查).
+Only the upgrade to the signed candidate may still be pending.
 
 ```bash
 ANDROID_HOME=/opt/android-sdk bash ./scripts/build-release.sh
 ```
 
-The AAR and APK carry the same reviewed `assets/loom/source-provenance.json`;
-the release reader binds that record to the actual APK BuildConfig and both
+Keep the resulting APK and AAR in the review's private `candidate/` directory.
+Verify the upgrade from each delivered build to that exact APK, then complete the same review.
+The AAR and APK carry the same reviewed `assets/loom/source-provenance.json`.
+The release reader binds that record to the actual APK BuildConfig and both
 native libraries. From the repository root, package the signed APK with its
-original AAR using `loom release package-android -env .env -pubkey <public-key>
+original AAR using `loom release package-android -review-root "$PWD" -env .env -pubkey <public-key>
 -apk <signed-apk> -aar <original-aar> -sdk <absolute-sdk-directory>
 -generation <application-generation> -o <new-output-directory>`. Pass the
-resulting `loom-android.apk` to the normal `release stage` and `release publish`
+trusted source checkout as the review root. The command runs its full Python review before
+signing a manifest. Pass the resulting `loom-android.apk` to the normal `release stage` and `release publish`
 commands. The adjacent manifest and signature must remain with the APK.
 The private Releases page provides all three files and exposes the original
 component expectations; publication itself does not install an application.

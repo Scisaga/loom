@@ -390,6 +390,86 @@ class StartupTests(unittest.TestCase):
                 release.check(self.plan, self.plan["commit"], "android", self.root)
 
 
+class AndroidUpgradeTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.baselines = [
+            dict(version_name=name, version_code=code, sha256=hashlib.sha256(str(i).encode()).hexdigest())
+            for i, (name, code) in enumerate([("0.5.76", 85), ("0.5.77", 86), ("0.5.77", 86), ("0.5.78", 87)])
+        ]
+        self.target = hashlib.sha256(b"demo-signed-apk").hexdigest()
+        self.results = [dict(before_sha256=r["sha256"], after_sha256=self.target,
+                             identity_preserved=True, configuration_preserved=True) for r in self.baselines]
+
+    def link(self, name, value):
+        file = self.root / name
+        file.write_text(json.dumps(value))
+        return dict(path=name, sha256=release.file_digest(file))
+
+    def upgrades(self, results):
+        links = [self.link(f"demo-run-{i}", result) for i, result in enumerate(results)]
+        return self.link("demo-upgrades", dict(baselines=self.baselines, upgrades=links))
+
+    def test_only_the_signed_upgrade_can_wait_for_the_candidate(self):
+        plan = release.template("demo-commit", "android")
+        ref = self.link("demo-report", {})
+        for name, row in plan["review"].items():
+            row.update(outcome="passed" if name in release.SCENARIOS else "retained", reason="demo", evidence=ref)
+        plan["checks"] = dict.fromkeys(release.SUITES["android"], ref)
+        plan["checks"]["native-race"] = self.link("demo-race", {"race": True})
+        reports = self.root / "demo-unit"
+        reports.mkdir()
+        (reports / "TEST-demo.xml").write_text("<testsuite/>")
+        plan["checks"]["android"] = dict(directory=reports.name,
+            reports={"TEST-demo.xml": release.file_digest(reports / "TEST-demo.xml")})
+        upgrade = plan["review"]["upgrade"]
+        upgrade.update(outcome="pending", evidence=self.upgrades([]))
+
+        def check(**kwargs):
+            release.check(plan, "demo-commit", "android", self.root, **kwargs)
+
+        with patch.object(release, "check_startup", return_value="demo-dev"), \
+                patch.object(release, "check_early", return_value="demo-dev"), \
+                patch.object(release, "android_version", return_value=("demo-next", 88)), \
+                patch.object(release.subprocess, "run"):
+            check(candidate=True)
+            with self.assertRaisesRegex(ValueError, "upgrade"):
+                check(apk=self.target)
+            for case in ("startup", "early-request", "rules", next(iter(release.requirements()))):
+                row = plan["review"][case]
+                prior, row["outcome"] = row["outcome"], "pending"
+                with self.assertRaisesRegex(ValueError, "unresolved"):
+                    check(candidate=True)
+                row["outcome"] = prior
+            upgrade.update(outcome="passed", evidence=self.upgrades(self.results))
+            check(apk=self.target)
+            with self.assertRaisesRegex(ValueError, "unresolved"):
+                check(candidate=True)
+            (self.root / "demo-run-1").write_text("changed")
+            with self.assertRaisesRegex(ValueError, "evidence changed"):
+                check(apk=self.target)
+
+    def test_both_same_number_builds_and_one_exact_upgrade_target(self):
+        def check(results, version=("demo-next", 88)):
+            release.check_upgrades(self.root, self.upgrades(results), version, candidate=False, apk=self.target)
+
+        check(self.results)
+        for version in (("demo-next", 87), ("0.5.78", 88), ("demo-next-dev", 88)):
+            with self.assertRaises(ValueError):
+                check(self.results, version)
+        for change in (dict(before_sha256=self.results[1]["before_sha256"]), dict(after_sha256="a" * 64),
+                       dict(identity_preserved=False), dict(configuration_preserved=False)):
+            with self.assertRaises(ValueError):
+                check([*self.results[:2], dict(self.results[2], **change), self.results[3]])
+        with self.assertRaises(ValueError):
+            check(self.results[:-1])
+        self.baselines.pop(1)
+        with self.assertRaisesRegex(ValueError, "missing delivered"):
+            check(self.results)
+
+
 class ReleaseTests(unittest.TestCase):
     def test_uncommitted_platform_and_review_inputs_block_signing(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(release, "ROOT", Path(tmp)):

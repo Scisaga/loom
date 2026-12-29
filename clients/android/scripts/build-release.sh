@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 android_root=$(cd -- "$script_dir/.." && pwd)
 repo_root=$(cd -- "$android_root/../.." && pwd)
-python3 "$repo_root/scripts/client-cost/release.py" check android
+source_commit=$(python3 "$repo_root/scripts/client-cost/release.py" preflight android)
+[[ "$source_commit" =~ ^[0-9a-f]{40}$ ]]
+candidate="$repo_root/deploy/evidence/client-efficiency/$source_commit/candidate"
 
 signing_env=${LOOM_ANDROID_SIGNING_ENV_FILE:-"$repo_root/deploy/android/android-signing.env"}
 
@@ -38,7 +41,6 @@ if [[ -z "$android_sdk" ]]; then
     exit 1
 fi
 
-source_commit=$(git -C "$repo_root" rev-parse HEAD)
 # The AAR directly imports the root module's control, deviceclient and transport
 # packages as well as the mobile module. Include staged edits and module inputs.
 release_inputs=(mobile/loomcore clients/android internal protocol go.mod go.sum scripts/prepare-sing-box.py scripts/client-cost third_party/sing-box)
@@ -67,6 +69,11 @@ if [[ ! "$workers" =~ ^[1-4]$ ]]; then
 fi
 
 cd -- "$android_root"
+[[ "$(git rev-parse HEAD)" == "$source_commit" ]]
+# Reserve the one private signed candidate for these sources. Never replace it
+# during upgrade tests or rebuild it as part of packaging.
+mkdir -m 0700 "$candidate"
+trap 'rmdir "$candidate" 2>/dev/null || true' EXIT
 ./gradlew --no-daemon --max-workers="$workers" \
     -PloomSourceCommit="$source_commit" -PloomAarSha256="$aar_sha256" \
     testDebugUnitTest lintRelease assembleRelease
@@ -82,6 +89,10 @@ for abi in arm64-v8a x86_64; do
         exit 1
     fi
 done
-echo "source $source_commit"
-echo "aar $aar_sha256"
-sha256sum "$apk"
+[[ "$(git rev-parse HEAD)" == "$source_commit" ]]
+cp "$aar" "$candidate/loom-box.aar"
+cp "$apk" "$candidate/loom-android.apk"
+cmp "$aar" "$candidate/loom-box.aar"
+cmp "$apk" "$candidate/loom-android.apk"
+echo "Private upgrade candidate only. Packaging requires the completed Android review."
+sha256sum "$candidate/loom-android.apk" "$candidate/loom-box.aar"

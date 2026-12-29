@@ -88,7 +88,7 @@ func TestOfficialApplicationArtifactBindings(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if err := AuditAPK(ctx, *testSDK, apk); err != nil {
+	if _, err := AuditAPK(ctx, *testSDK, apk); err != nil {
 		t.Fatal(err)
 	}
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))

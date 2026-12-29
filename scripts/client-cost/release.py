@@ -2,11 +2,13 @@
 """Require a source-specific review of retained client behavior before signing."""
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 
 HERE = Path(__file__).resolve().parent
@@ -56,7 +58,7 @@ def clean_inputs(commit, platform):
     paths = ["internal", "protocol", "go.mod", "go.sum", "go.work", "go.work.sum",
              "third_party", "scripts", "clients/" + platform]
     if platform == "android":
-        paths.append("mobile/loomcore")
+        paths.extend(("mobile/loomcore", "cmd/loom"))
     else:
         paths.extend(("cmd", "assets"))
     tracked = subprocess.check_output(["git", "diff", "--name-only", "-z", commit, "--", *paths], cwd=ROOT)
@@ -274,9 +276,52 @@ def check_startup(root, commit, evidence):
     return record["apk"]
 
 
-def check(review, commit, platform, root):
+def android_version():
+    app = (ROOT / "clients/android/app/build.gradle.kts").read_text()
+    name, = re.findall(r'(?m)^\s*versionName\s*=\s*"([^"]+)"\s*$', app)
+    code, = re.findall(r"(?m)^\s*versionCode\s*=\s*([0-9]+)\s*$", app)
+    return name, int(code)
+
+
+def check_upgrades(root, evidence, version, *, candidate, apk=None):
+    """The two delivered builds with code 86 are distinct upgrade paths."""
+    record = read(check_file(root, evidence))
+    if (not isinstance(record["baselines"], list) or not isinstance(record["upgrades"], list)
+            or version[0].endswith("-dev") or not 0 < version[1] <= 2147483647):
+        raise ValueError("invalid Android upgrade evidence or release version")
+    builds, versions = set(), Counter()
+    for item in record["baselines"]:
+        name, code, digest = item["version_name"], item["version_code"], item["sha256"]
+        if (type(code) is not int or not 0 < code < version[1] or not isinstance(name, str) or not name or name == version[0]
+                or not re.fullmatch("[0-9a-f]{64}", digest) or digest in builds):
+            raise ValueError("invalid or repeated Android baseline, version name or version code")
+        builds.add(digest)
+        versions[name, code] += 1
+    required = Counter({("0.5.76", 85): 1, ("0.5.77", 86): 2, ("0.5.78", 87): 1})
+    if required - versions:
+        raise ValueError("missing delivered Android upgrade baselines")
+    if candidate:
+        if record["upgrades"] or apk is not None:
+            raise ValueError("do not sign another APK after upgrade testing")
+        return
+    if not apk or not re.fullmatch("[0-9a-f]{64}", apk) or apk in builds:
+        raise ValueError("expected the exact new signed Android APK")
+    for link in record["upgrades"]:
+        result = read(check_file(root, link))
+        before = result["before_sha256"]
+        if (before not in builds or result["after_sha256"] != apk
+                or result["identity_preserved"] is not True or result["configuration_preserved"] is not True):
+            raise ValueError("invalid Android upgrade source, target, identity or configuration")
+        builds.remove(before)
+    if builds:
+        raise ValueError("missing Android upgrade results")
+
+
+def check(review, commit, platform, root, *, candidate=False, apk=None):
     if (review["commit"], review["platform"]) != (commit, platform):
         raise ValueError("review does not cover this candidate")
+    if candidate and platform != "android":
+        raise ValueError("only Android requires a local candidate for signed upgrades")
     rows = review["review"]
     required = set(requirements())
     if missing := required.difference(rows):
@@ -292,10 +337,15 @@ def check(review, commit, platform, root):
     unresolved = []
     for name, row in rows.items():
         allowed = {"passed"} if name in SCENARIOS else {"retained", "reimplemented", "retired", "unaffected"}
+        if candidate and name == "upgrade":
+            # Only tests that need the actual signed bytes can wait until packaging.
+            allowed = {"pending"}
         if row["outcome"] not in allowed or not row["reason"].strip():
             unresolved.append(name)
     if unresolved:
-        raise ValueError(f"unresolved client regressions or unverified cases: {unresolved}")
+        cases = [name for name in unresolved if name in SCENARIOS]
+        raise ValueError(f"unresolved client regressions or unverified cases: {len(unresolved) - len(cases)} "
+                         f"historical changes, {len(cases)} scenarios ({', '.join(cases)})")
     for row in rows.values():
         check_file(root, row["evidence"])
     checks = review["checks"]
@@ -313,14 +363,17 @@ def check(review, commit, platform, root):
             path = directory
         else:
             path = check_file(root, entry)
-        subprocess.run(["python3", HERE / "verify.py", suite.removesuffix("-race"), path], check=True)
+        subprocess.run(["python3", HERE / "verify.py", suite.removesuffix("-race"), path],
+                       check=True, stdout=sys.stderr)
     if checks["native"]["sha256"] == checks["native-race"]["sha256"]:
         raise ValueError("native and race reports must be separate runs")
+    if platform == "android":
+        check_upgrades(root, rows["upgrade"]["evidence"], android_version(), candidate=candidate, apk=apk)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("plan", "check", "early", "startup"))
+    parser.add_argument("action", choices=("plan", "preflight", "check", "early", "startup"))
     parser.add_argument("platform", choices=tuple(SUITES))
     parser.add_argument("--candidate", help="tested Android APK label")
     parser.add_argument("--runs", nargs="+", type=Path, help="original Android run directories")
@@ -330,6 +383,8 @@ def main():
             parser.error(f"{args.action} requires android, --candidate and --runs")
     elif args.runs is not None or args.candidate is not None:
         parser.error("--runs and --candidate are only valid for early or startup")
+    if args.action == "preflight" and args.platform != "android":
+        parser.error("preflight is for Android candidate signing only")
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     if args.action == "plan":
         print(json.dumps(template(head, args.platform), indent=2))
@@ -342,9 +397,23 @@ def main():
                                      [p.absolute() for p in args.runs]), indent=2))
             return
         clean_inputs(head, args.platform)
-        check(read(path), head, args.platform, EVIDENCE.resolve(strict=True))
+        candidate = args.action == "preflight"
+        apk = None
+        if args.platform == "android":
+            signed = path.parent / "candidate/loom-android.apk"
+            if candidate and signed.parent.exists():
+                raise ValueError("a candidate directory already exists for this commit")
+            if not candidate and signed.is_file() and signed.resolve() == signed:
+                apk = file_digest(signed)
+        check(read(path), head, args.platform, EVIDENCE.resolve(strict=True), candidate=candidate, apk=apk)
         if subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip() != head:
             raise ValueError("candidate changed during verification")
+        if args.platform == "android":
+            if candidate:
+                print(head)
+            else:
+                # package-android compares this with the actual APK in memory.
+                print(head, *android_version(), apk)
     except (TypeError, KeyError, ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(f"signing blocked: {exc}")
 

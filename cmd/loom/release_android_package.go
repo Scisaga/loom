@@ -8,7 +8,10 @@ import (
 	"flag"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"loom/internal/androidrelease"
@@ -23,18 +26,18 @@ func cmdReleasePackageAndroid(args []string) error {
 	apkPath := fs.String("apk", "", "正式签名 APK")
 	aarPath := fs.String("aar", "", "构建该 APK 的原始已审核 AAR")
 	sdk := fs.String("sdk", "", "本机 Android SDK 绝对路径")
+	reviewRoot := fs.String("review-root", "", "运行发布检查的可信源码工作区绝对路径")
 	generationText := fs.String("generation", "", "Android 应用清单发布代")
 	output := fs.String("o", "", "本次应用清单输出目录")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if !filepath.IsAbs(*reviewRoot) || filepath.Clean(*reviewRoot) != *reviewRoot {
+		return errors.New("package-android 需要 -review-root 指定可信源码工作区的绝对路径")
+	}
 	generation, err := control.ParseU64(*generationText)
 	if err != nil || generation == 0 || fs.NArg() != 0 || *apkPath == "" || *aarPath == "" || *sdk == "" || *output == "" || *pub == "" {
 		return errors.New("package-android 需要 apk、aar、sdk、generation、pubkey 和 o")
-	}
-	key, public, err := releaseSigningKey(*env, *pub)
-	if err != nil {
-		return err
 	}
 	apk, err := readBoundedRegular(*apkPath, 256<<20, false)
 	if err != nil {
@@ -46,7 +49,15 @@ func cmdReleasePackageAndroid(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if err := androidrelease.AuditAPK(ctx, *sdk, apk); err != nil {
+	metadata, err := androidrelease.AuditAPK(ctx, *sdk, apk)
+	if err != nil {
+		return err
+	}
+	if err := checkAndroidReview(ctx, *reviewRoot, metadata, control.ReleaseDigest(apk)); err != nil {
+		return err
+	}
+	key, public, err := releaseSigningKey(*env, *pub)
+	if err != nil {
 		return err
 	}
 	manifest, body, signature, err := androidrelease.Build(apk, aar, generation, key)
@@ -69,6 +80,24 @@ func cmdReleasePackageAndroid(args []string) error {
 		}
 	}
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{"component_id": androidrelease.Kind, "platform": "android-any", "manifest_digest": control.ReleaseDigest(body), "artifact": manifest.Artifact, "source_commit": manifest.SourceCommit, "version": manifest.VersionName, "components": manifest.Components()})
+}
+
+// Run the full review on the workstation before opening the publication key.
+// Compare with the bytes already read, so replacing a path cannot swap the APK.
+func checkAndroidReview(ctx context.Context, root string, app androidrelease.APKMetadata, digest string) error {
+	command := exec.CommandContext(ctx, "python3", "-I", "-B", "scripts/client-cost/release.py", "check", "android")
+	command.Dir = root
+	command.Env = []string{"PATH=" + os.Getenv("PATH"), "LANG=C.UTF-8"}
+	command.Stderr = os.Stderr
+	result, err := command.Output()
+	if err != nil {
+		return errors.New("Android 发布检查未通过")
+	}
+	want := strings.Join([]string{app.Commit, app.VersionName, strconv.Itoa(app.VersionCode), strings.TrimPrefix(digest, "sha256:")}, " ")
+	if string(result) != want+"\n" {
+		return errors.New("Android 源码、版本或 APK 与升级验收记录不一致")
+	}
+	return nil
 }
 
 // Publish complete bytes without replacing a concurrent writer's output.

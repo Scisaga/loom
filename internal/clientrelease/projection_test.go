@@ -26,9 +26,13 @@ func writeProjectionFile(t *testing.T, root, relative string, body []byte) {
 	}
 }
 
+func demoAndroidManifest() androidrelease.Manifest {
+	return androidrelease.Manifest{Schema: 3, Kind: androidrelease.Kind, Generation: 1, ApplicationID: androidrelease.PackageID, VersionCode: 1, VersionName: "demo-version", SourceCommit: strings.Repeat("a", 40), AARSHA256: strings.Repeat("b", 64), SingBoxVersion: "demo-native", Artifact: control.ReleaseArtifact{Name: androidrelease.Name, Digest: control.ReleaseDigest([]byte("demo-missing-artifact")), Size: 100, MediaType: androidrelease.MediaType, Audience: "public"}, NativeLibraries: []androidrelease.NativeLibrary{{Arch: "amd64", Path: "lib/x86_64/libbox.so", SHA256: strings.Repeat("e", 64), Size: 10}, {Arch: "arm64", Path: "lib/arm64-v8a/libbox.so", SHA256: strings.Repeat("f", 64), Size: 11}}}
+}
+
 func TestSignedProjectionAuthenticatesCoordinatesWithoutArtifactsOrPackageLock(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{13}, ed25519.SeedSize))
-	m := androidrelease.Manifest{Schema: 3, Kind: androidrelease.Kind, Generation: 1, ApplicationID: androidrelease.PackageID, VersionCode: 1, VersionName: "demo-version", SourceCommit: strings.Repeat("a", 40), AARSHA256: strings.Repeat("b", 64), SingBoxVersion: "demo-native", Artifact: control.ReleaseArtifact{Name: androidrelease.Name, Digest: control.ReleaseDigest([]byte("demo-missing-artifact")), Size: 100, MediaType: androidrelease.MediaType, Audience: "public"}, NativeLibraries: []androidrelease.NativeLibrary{{Arch: "amd64", Path: "lib/x86_64/libbox.so", SHA256: strings.Repeat("e", 64), Size: 10}, {Arch: "arm64", Path: "lib/arm64-v8a/libbox.so", SHA256: strings.Repeat("f", 64), Size: 11}}}
+	m := demoAndroidManifest()
 	body, err := control.CanonicalEncode(m)
 	if err != nil {
 		t.Fatal(err)

@@ -190,8 +190,11 @@ Git 忽略的部署材料、测量、签名包和构建输入须另行原位保�
 review=deploy/evidence/client-efficiency/$(git rev-parse HEAD)
 mkdir -p -m 0700 "$review"
 (umask 077; set -C; python3 scripts/client-cost/release.py plan android > "$review/android.json")
-python3 scripts/client-cost/release.py check android
 ```
+
+Android 开发包在版本名后显示 `-dev`。正式下载版本及版本码以当前签名清单为准，源码提交、
+数据面组件版本和测试包都不能代表已发布。记录结果时先注明下载版本、下一版是否已签发和实际阻碍，
+源码提交放在相应变更的证据中。Windows 继续运行 `python3 scripts/client-cost/release.py check windows`。
 
 Android 的 `startup` 用同一测试 APK 分别核对已打开页面、同进程重连和冷进程。
 在同一台模拟器、同一身份和出口上，只增删不命中测试请求的规则。先等签报确认换表生效，
@@ -232,9 +235,22 @@ sha256sum "$review/early.json"
   业务场景取得实测证据后才填 `passed`。缺证据或回归未解释时保留 `pending`，写清缺哪项结果。
 - `evidence` 和日志用相对 `deploy/evidence/` 的 `path` 与完整 `sha256`。Android 单测用 `directory` 和
   `reports` 列出每份 JUnit XML 及摘要。设备用 `instrumented`，原生普通与竞态用两份独立的 `native`、`native-race`。
-- [release.py](../../scripts/client-cost/release.py) 检查本提交的构建输入、审核表、证据及指定用例。
-  当前脚本在签发前要求全部场景通过，包含升级。历史包互升只能证明对应版本的结果。尚无新版签名包时，
-  不能把到该包的升级填成已通过。签名、发布与实际安装分别按[发布流程](configuration-model.md#签名发布记录到实际运行的闭环)回读。
+
+Android 分两次检查同一份审核表。应用签名产生供升级验证的本地 APK，发布清单签名使它可进入下载目录。
+
+1. 先核对历史 APK 签名、设备报告和下载清单。`upgrade.evidence` 指向含 `baselines` 和 `upgrades`
+   两个数组的私有 JSON 文件。前者逐包记录 `version_name`、整数 `version_code` 和完整 `sha256`，
+   包含 0.5.76、两份不同的 0.5.77、0.5.78 和后续已交付版本。同号包按摘要区分。
+   新包必须使用新的版本名和更高版本码。此时 `upgrades` 为空，只有 `upgrade` 仍为 `pending`，写明原因。
+2. `clients/android/scripts/build-release.sh` 调用 `python3 scripts/client-cost/release.py preflight android`。
+   所有历史差异、其他场景和指定测试均已验收才能生成一个本地签名候选。APK 和 AAR 保存在
+   `$review/candidate/`。该目录已有候选时不覆盖。签发失败保留已有文件并核对原因。
+3. 从各旧包逐一正常升级到这份 APK，核对原身份、配置与安装后摘要。每次的私有结果保留
+   `before_sha256`、`after_sha256`、`identity_preserved`、`configuration_preserved` 和原始核对依据。
+   `upgrades` 列出这些文件各自的 `path` 和 `sha256`。更新审核表的证据摘要，实际全部通过才能把
+   `upgrade` 填为 `passed`。`python3 scripts/client-cost/release.py check android` 复查全部项目。
+4. [正式打包入口](configuration-model.md#本地签名交付审查与私有下载)执行相同的完整检查，
+   对照实际 APK 的源码、版本名、版本码和整包摘要。通过后才签发发布清单，不重建 APK。
 
 ## 可直接交接的提示词
 

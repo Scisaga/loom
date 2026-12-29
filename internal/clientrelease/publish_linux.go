@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 
+	"loom/internal/androidrelease"
 	"loom/internal/control"
 )
 
@@ -187,6 +188,9 @@ func publishTo(store *Store, body, signature []byte, packages map[string]Input, 
 		}
 		if catalog.Generation < prior.Catalog.Generation || catalog.Generation == prior.Catalog.Generation && id != prior.ID {
 			return zero, errors.New("release publication would roll back or equivocate")
+		}
+		if err := checkAndroidAdvance(prior, verifiedInput, key); err != nil {
+			return zero, err
 		}
 	} else if errors.Is(err, os.ErrNotExist) {
 		if expected != "" {
@@ -378,6 +382,34 @@ func replaceCurrent(root *os.Root, directory string, body []byte) error {
 	}
 	if !bytes.Equal(value, body) {
 		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+
+// A higher catalog generation can carry the same APK. A different APK needs
+// its own visible version and a higher Android upgrade code. Both sets were
+// already checked against their artifacts under the same publication key.
+func checkAndroidAdvance(prior, next control.ReleaseSet, key ed25519.PublicKey) error {
+	for _, current := range prior.Packages {
+		if current.Entry.ComponentID != androidrelease.Kind {
+			continue
+		}
+		for _, update := range next.Packages {
+			if update.Entry.ComponentID != androidrelease.Kind || current.Entry.Artifact.Digest == update.Entry.Artifact.Digest {
+				continue
+			}
+			before, err := androidrelease.VerifyManifest(current.ManifestBody, current.Signature, key)
+			if err != nil {
+				return err
+			}
+			after, err := androidrelease.VerifyManifest(update.ManifestBody, update.Signature, key)
+			if err != nil {
+				return err
+			}
+			if after.VersionCode <= before.VersionCode || after.VersionName == before.VersionName {
+				return errors.New("different Android APK requires a new version name and a higher version code")
+			}
+		}
 	}
 	return nil
 }

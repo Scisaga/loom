@@ -488,9 +488,13 @@ stage 不执行 YAML 的 publish_outputs，不写设备期望事实，不改变�
 输入包含 Linux 包时，同次确定性生成一个通用 bootstrap 脚本及其独立签名 manifest，并引用同一 catalog
 的精确 Linux 包。脚本不包含邀请，生成和读取均不改写那些原包的签名字节；未提供的平台在目标端明确拒绝。
 
-Android 应用先使用 `loom release package-android -env .env -pubkey <带外公钥> -apk <正式 APK>
+Android 应用完成[签名候选和升级检查](client-efficiency.md#签发前检查)后，使用
+`loom release package-android -review-root <可信源码工作区绝对路径> -env .env -pubkey <带外公钥> -apk <已验证候选 APK>
 -aar <原始 AAR> -sdk <本机 SDK 绝对目录> -generation <应用代> -o <新输出目录>`。
-它沿同一 YAML 定位发布签名能力，固定 SDK 验证 APK 签名及实际包身份，共享读取器核对编入版本、
+工作站在显式指定的可信工作区内执行 Python 完整检查，逐项比对升级目标与本次 APK，才读取发布签名能力。
+源码提交号标识一次源码快照，Android 版本名供用户辨认，版本码决定升级次序。正式目录在锁内比较
+前后两份已验证的 Android 清单。替换 APK 时版本名须不同、版本码须更高。其他平台更新可复用原 APK。
+打包工具沿同一 YAML 定位发布签名能力，固定 SDK 验证 APK 签名及实际包身份，共享读取器核对编入版本、
 源码提交、AAR 和两种原生库，再生成 APK 旁的规范 `.manifest.json` 与 `.sig`；不重新签 APK、安装或改变身份。
 将输出的 `loom-android.apk` 传入同一 stage，严格读取同名两个附件并验签；缺少附件拒绝，不猜测版本。
 应用目录只定位本次文件，不成为第二发布 store。节点验签和下载不依赖 SDK，SDK 仅用于工作站签发前审查。
