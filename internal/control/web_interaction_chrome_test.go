@@ -120,8 +120,10 @@ func openCommandChrome(t *testing.T, target string) *chromeDevTools {
 	go func() { _ = command.Wait(); close(processDone) }()
 	t.Cleanup(func() { cancel(); <-processDone })
 	port := 0
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
+	// Browser startup can compete with instrumented packages on a shared
+	// runner. Keep the page readiness budget independent of process startup.
+	launchDeadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(launchDeadline) {
 		body, err := os.ReadFile(filepath.Join(profile, "DevToolsActivePort"))
 		if err == nil {
 			port, _ = strconv.Atoi(strings.Split(string(body), "\n")[0])
@@ -129,13 +131,18 @@ func openCommandChrome(t *testing.T, target string) *chromeDevTools {
 				break
 			}
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-processDone:
+			t.Fatalf("Chrome exited before publishing its debugging port (%v)", command.ProcessState)
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 	if port == 0 {
 		t.Fatal("Chrome did not publish its loopback debugging port")
 	}
 	client := &http.Client{Timeout: time.Second}
 	var socket string
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		response, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/json/list", port))
 		if err == nil {

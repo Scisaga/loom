@@ -71,6 +71,30 @@ func TestCertifiedDNSUsesOnlySuppliedUnderlayAndHandlesTruncation(t *testing.T) 
 	}
 }
 
+func TestCertifiedDNSRejectsOversizedUDPWithoutParsingAPrefix(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var active atomic.Int32
+	for _, size := range []int{512, 513, 1024} {
+		dial := func(_ context.Context, network, _ string) (net.Conn, error) {
+			return certifiedDNSTestPipe(network, &active, func([]byte) []byte {
+				return make([]byte, size)
+			}), nil
+		}
+		answer, err := exchangeDNS(ctx, dial, "udp", "192.0.2.53:53", []byte{1})
+		if active.Load() != 0 {
+			t.Fatalf("retained connection after %d-byte UDP reply", size)
+		}
+		if size == 512 {
+			if err != nil || len(answer) != size {
+				t.Fatalf("full UDP reply length %d, error %v", len(answer), err)
+			}
+		} else if err == nil || len(answer) != 0 || ctx.Err() != nil {
+			t.Fatalf("oversized UDP reply of %d bytes returned %d bytes, error %v", size, len(answer), err)
+		}
+	}
+}
+
 func TestCertifiedDNSNeverFallsBackToHostResolution(t *testing.T) {
 	var calls atomic.Int32
 	dial := func(context.Context, string, string) (net.Conn, error) {

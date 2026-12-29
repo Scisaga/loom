@@ -82,13 +82,15 @@ jobs:
           gcc --version
 
       - name: Test with race detector
+        # The timeout covers every test in a package. Control includes signed
+        # history replay and real browser tests under the race detector.
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test -z "${LOOM_LINUX_MIXED_EXECUTABLE:-}${LOOM_TUN_ROUTING_EXECUTABLE:-}"
           sudo mkdir -m 0700 /ci
           test "$(sudo stat -c '%u:%g:%a' /ci)" = 0:0:700
           sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" \
-            TMPDIR=/ci CGO_ENABLED=1 CC=gcc go test -race ./...
+            TMPDIR=/ci CGO_ENABLED=1 CC=gcc go test -race -timeout=20m ./...
 
   native-dataplane:
     name: Native data plane (pinned sources, race, Linux amd64)

@@ -20,7 +20,21 @@ GO = {
             "TestAndroidCatalogAdvanceChecksTheApplicationVersion",
         ),
         "loom/internal/clientcomponent": (
+            "TestReviewedDataPlaneMatchesRepositoryInputs",
             "TestPublishedReleaseInputsRemainVerifiable",
+        ),
+        "loom/internal/netx": (
+            "TestCertifiedDNSUsesOnlySuppliedUnderlayAndHandlesTruncation",
+            "TestCertifiedDNSRejectsOversizedUDPWithoutParsingAPrefix",
+            "TestCertifiedDNSNeverFallsBackToHostResolution",
+            "TestCertifiedDNSWorkingFamilyRetainsCallerDialBudget",
+            "TestCertifiedDNSWorkingFamilyRetainsCallerDialBudget/A",
+            "TestCertifiedDNSWorkingFamilyRetainsCallerDialBudget/AAAA",
+            "TestCertifiedDNSCancellationClosesAllAttempts",
+        ),
+        "loom/internal/clientmodel": (
+            "TestFixedInternetComparesBestCompletePathsAgainstOneHop",
+            "TestFixedInternetReturnsFromRelayWithFreshEvidenceAndImmediateFailover",
         ),
         "loom/internal/control": (
             "TestDeviceConfigurationWaitRechecksAuthorityAndKeepsAuthenticationProgress",
@@ -59,6 +73,7 @@ GO = {
             "TestWindowsRangeCaptureMatchesCompleteAuthorization",
         ),
         "loom/internal/clientadapter": (
+            "TestHY2DNSCanReadAWhileAAAAIsPending",
             "TestScopedServiceSetPreservesAccessFacilities",
             "TestNativeResourceBaseSeparatesAuthorityFromSenderDescriptions",
             "TestSenderAdditionAndRevocationDoNotReplaceStableFacilities",
@@ -123,6 +138,7 @@ GO = {
             "TestMissingAndroidProjectionCannotPrepareOrAuthorize",
             "TestAndroidCaptureKeepsVerifiedRangesAcrossLocalEdits",
             "TestAndroidSharesAuthorityAndDerivesOnlyHostRuntime",
+            "TestAndroidSniffsOnlyOutsideLiteralLANAccessTCP",
             "TestInternetOnlyActivationUsesTheAuthenticatedProjection",
         ),
     },
