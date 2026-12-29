@@ -258,6 +258,7 @@ ANDROID = {
         "startupRetriesOnlyTransientIoAndNeverASelectionConflict",
     ),
     "io.github.scisaga.loom.vpn.RuntimeResourceApplicationTest": (
+        "missingNetworkKeepsRequestWithoutPublishingAnActiveProfile",
         "pendingInitialReadbackDoesNotBlockReportOrStopAndCannotPublishForStoppedSession",
         "onlyFirstConfirmedSelectionPublishesConnectedAndLaterMeasurementsKeepItConnected",
         "resourceCompletionCannotReplacePermissionConfirmation",

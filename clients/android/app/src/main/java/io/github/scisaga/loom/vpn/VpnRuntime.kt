@@ -22,6 +22,16 @@ data class VpnStatus(
     val alwaysOn: Boolean = false,
 )
 
+internal const val WAITING_FOR_NETWORK = "等待网络恢复"
+
+internal fun VpnStatus.waitingForNetwork(profileId: String): VpnStatus {
+    if (requestedProfileId != profileId || phase != ConnectionPhase.STARTING && phase != ConnectionPhase.CONNECTED) {
+        return this
+    }
+    return copy(phase = ConnectionPhase.STARTING, activeProfileId = "", detail = WAITING_FOR_NETWORK,
+        dnsProbe = "未知：网络已断开", httpsProbe = "未知：网络已断开", trustedReport = "未上报")
+}
+
 object VpnRuntime {
     private val mutable = MutableStateFlow(VpnStatus())
     val status = mutable.asStateFlow()

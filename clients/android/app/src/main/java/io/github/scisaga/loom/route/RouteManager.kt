@@ -767,8 +767,10 @@ class RouteManager private constructor(context: Context) {
     // too, so a concurrent Policy change cannot consume an older ready result.
     // Read the current protected preference and match the actual selector
     // readback on every activation. No selector or measurement network I/O.
-    internal suspend fun confirmInitialSelection(profileId: String, profile: ManagedProfile, connected: () -> Unit) = operation.withLock {
-        if (hasInitialSelectionLocked(profileId, profile)) connected()
+    internal suspend fun confirmInitialSelection(
+        profileId: String, profile: ManagedProfile, networkIdentity: String, connected: () -> Unit,
+    ) = operation.withLock {
+        if (runtime(profileId).networkIdentity == networkIdentity && hasInitialSelectionLocked(profileId, profile)) connected()
     }
 
     fun profileAvailable(profileId: String, profile: ManagedProfile): Job {

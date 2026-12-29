@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.scisaga.loom.profiles.ConnectionProfile
 import io.github.scisaga.loom.vpn.ConnectionPhase
+import io.github.scisaga.loom.vpn.WAITING_FOR_NETWORK
 
 @Composable
 internal fun TabletConnectionPage(
@@ -95,6 +96,7 @@ private fun TabletProfileList(state: HomeUiState, actions: HomeUiActions, modifi
                         profile.id == state.profiles.viewedProfileId && state.join.viewDigest.isNotEmpty()
                     val label = when {
                         stopping && (active || status.requestedProfileId == profile.id) -> "正在断开"
+                        pending && status.detail == WAITING_FOR_NETWORK -> WAITING_FOR_NETWORK
                         pending -> if (status.activeProfileId.isNotEmpty() && !active) "正在切换" else "正在连接"
                         active && status.alwaysOn -> "由系统保持连接"
                         active -> "当前连接"

@@ -121,6 +121,27 @@ class RuntimeResourceApplicationTest {
     }
 
     @Test
+    fun missingNetworkKeepsRequestWithoutPublishingAnActiveProfile() {
+        val connected = VpnStatus(ConnectionPhase.CONNECTED, requestedProfileId = "demo-a",
+            activeProfileId = "demo-a", viewDigest = "demo-view", alwaysOn = true)
+        for (state in listOf(connected, VpnStatus(ConnectionPhase.STARTING, requestedProfileId = "demo-a"))) {
+            val waiting = state.waitingForNetwork("demo-a")
+            assertEquals(ConnectionPhase.STARTING, waiting.phase)
+            assertEquals("", waiting.activeProfileId)
+            assertEquals("demo-a", waiting.requestedProfileId)
+            assertEquals(WAITING_FOR_NETWORK, waiting.detail)
+            assertEquals(state.alwaysOn, waiting.alwaysOn)
+            assertEquals(state.viewDigest, waiting.viewDigest)
+            assertEquals(waiting, waiting.waitingForNetwork("demo-a"))
+            assertEquals(state, state.waitingForNetwork("demo-b"))
+        }
+        for (phase in listOf(ConnectionPhase.DISCONNECTED, ConnectionPhase.STOPPING, ConnectionPhase.ERROR)) {
+            val ended = connected.copy(phase = phase)
+            assertEquals(ended, ended.waitingForNetwork("demo-a"))
+        }
+    }
+
+    @Test
     fun onlyFirstConfirmedSelectionPublishesConnectedAndLaterMeasurementsKeepItConnected() = runBlocking {
         val lock = Mutex()
         var phase = ConnectionPhase.STARTING

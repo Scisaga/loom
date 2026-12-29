@@ -142,6 +142,9 @@ class LoomVpnService : VpnService(), PlatformInterface {
     private val connectivity by lazy { getSystemService<ConnectivityManager>()!! }
     @Volatile private var boxService: BoxService? = null
     @Volatile private var tunnel: ParcelFileDescriptor? = null
+    // Opening the descriptor precedes route confirmation. A running reader
+    // survives underlay loss, and StartLoomTun must only be called once.
+    private var tunStarted = false
     @Volatile private var tunRoutesJob: Job? = null
     private var reportJob: Job? = null
     @Volatile private var runtimeReportWakeups: Channel<Unit>? = null
@@ -294,20 +297,36 @@ class LoomVpnService : VpnService(), PlatformInterface {
         confirmFirstSelection(current)
     }
 
+    private fun waitForNetwork(profileID: String) {
+        val status = VpnRuntime.status.value
+        val waiting = status.waitingForNetwork(profileID)
+        if (status == waiting) return
+        VpnRuntime.update(waiting)
+        updateNotification(waiting.detail)
+    }
+
     private suspend fun confirmFirstSelection(owner: RuntimeOwner, isCurrent: () -> Boolean = { true }) {
         // The existing waiter will recheck the current owner and preference.
         if (tunRoutesJob != null) return
+        val network = selectedUnderlyingNetwork
+        if (network == null) {
+            lifecycle.withLock {
+                if (ownsRuntime(owner) && selectedUnderlyingNetwork == null) waitForNetwork(owner.profileID)
+            }
+            return
+        }
         try {
             confirmInitialSelection(
                 lifecycle,
                 ready = { RouteManager.get(this).canConfirmInitialSelection(owner.profileID, owner.profile) },
                 isCurrent = {
-                    tunRoutesJob == null && isCurrent() && ownsRuntime(owner) && activeManagedProfile === owner.profile && runtimePermissionCurrent &&
+                    tunRoutesJob == null && selectedUnderlyingNetwork == network && isCurrent() &&
+                        ownsRuntime(owner) && activeManagedProfile === owner.profile && runtimePermissionCurrent &&
                         VpnRuntime.status.value.let { it.phase == ConnectionPhase.STARTING && it.requestedProfileId == owner.profileID }
                 },
                 connected = {
-                    RouteManager.get(this).confirmInitialSelection(owner.profileID, owner.profile) capture@{
-                        if (!ownsRuntime(owner) || !runtimePermissionCurrent) return@capture
+                    RouteManager.get(this).confirmInitialSelection(owner.profileID, owner.profile, networkGenerationIdentity(network)) capture@{
+                        if (!ownsRuntime(owner) || !runtimePermissionCurrent || selectedUnderlyingNetwork != network) return@capture
                         try {
                             if (tunnel == null) {
                                 val routes = owner.profile.selectorConfig.mappedRoutes
@@ -318,11 +337,15 @@ class LoomVpnService : VpnService(), PlatformInterface {
                                     return@capture
                                 }
                             }
-                            owner.box.startLoomTun()
+                            if (!tunStarted) {
+                                owner.box.startLoomTun()
+                                tunStarted = true
+                            }
                         } catch (error: Throwable) {
                             failTunStart(owner, error)
                             return@capture
                         }
+                        if (selectedUnderlyingNetwork != network) return@capture
                         connected(owner.profileID, owner.profile,
                             if (runtimeResourcesReady) "认证配置已应用并读回" else "已选路径；其余资源准备中", runtimeResourcesReady)
                     }
@@ -565,11 +588,10 @@ class LoomVpnService : VpnService(), PlatformInterface {
             "网站入口准备需要可用的底层网络"
         } else null
         if (websiteNetwork != null) bindUnderlyingNetwork(websiteNetwork)
-        routing.beginNetworkGeneration(
-            profileID,
-            (websiteNetwork ?: active?.takeIf { activeCapabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true })
-                ?.let(::networkGenerationIdentity),
-        )
+        val initialNetwork = websiteNetwork ?: active?.takeIf {
+            activeCapabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true
+        }
+        routing.beginNetworkGeneration(profileID, initialNetwork?.let(::networkGenerationIdentity))
         ensureConnectionWanted(profileID)
         val prepared = EnrollmentManager.get(this).prepareRuntimeProfile(profileID)
         check(prepared.viewDigest == profile.viewDigest) { "准备运行时认证配置已变化" }
@@ -579,6 +601,11 @@ class LoomVpnService : VpnService(), PlatformInterface {
         ensureConnectionWanted(profileID)
         activate(checkNotNull(prepared.nativeConfig))
         check(websiteNetwork == null || selectedUnderlyingNetwork == websiteNetwork) { "启动网站入口时底层网络已变化，请重试" }
+        // The monitor can select a different interface synchronously during
+        // Box startup, before there is a running profile to notify.
+        selectedUnderlyingNetwork?.takeIf { it != initialNetwork }?.let {
+            routing.beginNetworkGeneration(profileID, networkGenerationIdentity(it))
+        }
         ensureConnectionWanted(profileID)
         activeSourceConfig = checkNotNull(profile.nativeConfig)
         // The same Box owns cancellable first-route reconciliation after the
@@ -844,6 +871,7 @@ class LoomVpnService : VpnService(), PlatformInterface {
         sessionID++
         tunRoutesJob?.cancel()
         tunRoutesJob = null
+        tunStarted = false
         runtimeResourcesReady = false
         runtimePermissionCurrent = false
         permissionRequest?.cancel()
@@ -1166,12 +1194,23 @@ class LoomVpnService : VpnService(), PlatformInterface {
                                 runtimeOwner(profileID)
                             } ?: return@runCatching
                             confirmFirstSelection(current, isCurrent)
+                        } else if (VpnRuntime.status.value.phase == ConnectionPhase.STARTING) {
+                            // The same network can resume after a suspension.
+                            confirmFirstSelection(owner, isCurrent)
                         }
                     }.onFailure { Log.w(TAG, "network-generation route apply failed", it) }
                 }
             }
         }
         if (selected == null) {
+            scope.launch {
+                lifecycle.withLock {
+                    if (monitor.session == sessionID && monitors[listener] === monitor &&
+                        selectedUnderlyingNetwork == null && connectionWanted(runtimeProfileId)) {
+                        waitForNetwork(runtimeProfileId)
+                    }
+                }
+            }
             listener.updateDefaultInterface("", -1, false, false)
         } else {
             listener.updateDefaultInterface(selected.name, selected.index, selected.metered, false)
@@ -1508,7 +1547,8 @@ class LoomVpnService : VpnService(), PlatformInterface {
                 val runtime = JSONObject().put("state", "stopped").put("applied_view_digest", "").put("error_code", "")
                 val permissionView = runtimeReportPermissionViewDigest(active?.viewDigest, service?.runtimePermissionCurrent == true)
                 if (permissionView.isNotEmpty()) runtime.put("permission_view_digest", permissionView)
-                val state = runtimeReportState(active != null, service?.runtimeResourcesReady == true && permissionView.isNotEmpty(),
+                val state = runtimeReportState(active != null, status.phase == ConnectionPhase.CONNECTED &&
+                    service?.selectedUnderlyingNetwork != null && service.runtimeResourcesReady && permissionView.isNotEmpty(),
                     status.phase == ConnectionPhase.ERROR && status.requestedProfileId == profileId)
                 runtime.put("state", state)
                 when (state) {

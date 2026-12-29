@@ -41,6 +41,7 @@ import io.github.scisaga.loom.route.ServicePolicyOption
 import io.github.scisaga.loom.route.ServicePolicyStatus
 import io.github.scisaga.loom.vpn.ConnectionPhase
 import io.github.scisaga.loom.vpn.VpnStatus
+import io.github.scisaga.loom.vpn.waitingForNetwork
 import java.io.File
 import java.time.Instant
 import org.junit.Assert.assertEquals
@@ -232,13 +233,14 @@ class ConnectionLayoutInstrumentedTest {
             wideWindow = true, connectableProfiles = setOf(first.id),
         )
         val cancelled = mutableListOf<String>()
+        val state = mutableStateOf(waiting)
         // Freeze before composition. Auto-advance otherwise cancels infinite
         // animations on entry and two captures of a spinner can look identical.
         compose.mainClock.autoAdvance = false
         val toggle = compose.onNodeWithTag("tablet-switch-${first.id}")
         try {
             compose.setContent {
-                LoomTheme { LoomHomeScreen(waiting, HomeUiActions(onDisconnect = { cancelled += it })) }
+                LoomTheme { LoomHomeScreen(state.value, HomeUiActions(onDisconnect = { cancelled += it })) }
             }
             compose.mainClock.advanceTimeBy(1_000)
             compose.onNodeWithText("正在连接").assertIsDisplayed()
@@ -246,6 +248,10 @@ class ConnectionLayoutInstrumentedTest {
             val before = toggle.captureToImage().asAndroidBitmap()
             compose.mainClock.advanceTimeBy(320)
             assertTrue("pending switch kept animating", before.sameAs(toggle.captureToImage().asAndroidBitmap()))
+            compose.runOnIdle { state.value = waiting.copy(status = waiting.status.waitingForNetwork(first.id)) }
+            compose.mainClock.advanceTimeBy(64)
+            compose.onNodeWithText("等待网络恢复").assertIsDisplayed()
+            toggle.assertIsOff().assertIsEnabled()
         } finally {
             compose.mainClock.autoAdvance = true
         }
