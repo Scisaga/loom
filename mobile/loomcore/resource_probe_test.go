@@ -106,12 +106,37 @@ func TestAndroidFirstHopProtectedAuthenticationCacheAndOriginalReport(t *testing
 		}
 	}
 	selections, _ := json.Marshal([]androidSelection{{Scope: control.AccessSelectorScope, CandidateID: route.ID}})
+	inputs, err := PrepareAndroidRoutes(body)
+	if err != nil {
+		t.Fatal(err)
+	}
 	logging := &androidDiagnosticObserver{}
 	first, err := NewAndroidFirstHopRequest(body, selections, nil, nil, nil, nil, nil, "demo-underlay", true, false, false, logging)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache, err := first.Run()
+
+	// Each fixture represents a new device. Keep all of its probes on one
+	// budget, independent of other tests or repetitions in this process.
+	budget, err := clientadapter.NewMeasurementBudget(clientadapter.MeasurementLimits{
+		Window: time.Minute, Requests: 60, Concurrent: 4, Bytes: 1 << 20, Timeout: 8 * time.Second,
+	}, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probeContext := clientadapter.WithMeasurementBudget(androidNetworkContext(), budget)
+	run := func(request *AndroidDeviceRequest) ([]byte, error) {
+		request.ctx = clientadapter.WithMeasurementBudget(request.ctx, budget)
+		return request.Run()
+	}
+	observe := func(state, selections, previous []byte, generation string) ([]byte, error) {
+		request, err := NewAndroidFirstHopRequest(state, selections, previous, nil, nil, nil, nil, generation, true, false, false, nil)
+		if err != nil {
+			return nil, err
+		}
+		return run(request)
+	}
+	cache, err := run(first)
 	if err != nil || protector.calls.Load() == 0 || requests.Load() != 1 {
 		t.Fatal("Android did not authenticate through its protected socket", err)
 	}
@@ -132,19 +157,34 @@ func TestAndroidFirstHopProtectedAuthenticationCacheAndOriginalReport(t *testing
 			}
 		}
 	}
-	unchanged, err := observeAndroidFirstHopsForTest(body, selections, cache, "demo-underlay")
+	unchanged, err := observe(body, selections, cache, "demo-underlay")
 	if err != nil || !bytes.Equal(cache, unchanged) || requests.Load() != 1 {
 		t.Fatal("valid sample was probed or retimed", err)
 	}
+	// The real measurement and report constructors must share the static
+	// graph. Reserving a sequence changes the identity bytes, not the graph.
+	reserved, err := ReserveAndroidReportSequence(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, _ := json.Marshal(control.RuntimeReadback{State: "running", AppliedViewDigest: state.LKG.ViewDigest})
+	pending, err := NewAndroidReportRequest(reserved, nil, cache, []byte("[]"), selections, runtime, []byte("[]"), nil, nil,
+		"demo-underlay", time.Now().UTC().Format(androidReportTimeLayout))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending.Cancel()
+	if repeated, err := PrepareAndroidRoutes(reserved); err != nil || repeated != inputs || requests.Load() != 1 {
+		t.Fatal("measurement or reporting rebuilt the active routes or repeated the probe", err)
+	}
 	_, refreshed := androidFixture(t, 8, false, configure, func(p *control.Projection) { p.DeviceAuthorizations[0].Name = "Demo renamed" })
-	unchanged, err = observeAndroidFirstHopsForTest(refreshed, selections, cache, "demo-underlay")
+	unchanged, err = observe(refreshed, selections, cache, "demo-underlay")
 	if err != nil || !bytes.Equal(cache, unchanged) || requests.Load() != 1 {
 		t.Fatal("unrelated accepted View invalidated original execution inputs", err)
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	service, _ := json.Marshal([]androidObservation{{CandidateID: route.ID, NetworkGeneration: "demo-underlay", Scope: control.AccessSelectorScope,
 		Result: "unavailable", Action: "https_request", Target: "https://demo.example:8443/health", ObservedAt: now.Format(time.RFC3339), ValidUntil: now.Add(time.Minute).Format(time.RFC3339)}})
-	runtime, _ := json.Marshal(control.RuntimeReadback{State: "running", AppliedViewDigest: state.LKG.ViewDigest})
 	state.ReportSequence = 1
 	report, err := androidReport(state, nil, cache, service, selections, runtime, []byte("[]"), nil, "demo-underlay", now.Format(androidReportTimeLayout))
 	if err != nil || report.Verify(state.PublicKey) != nil || len(report.Observations) != 2 ||
@@ -173,7 +213,7 @@ func TestAndroidFirstHopProtectedAuthenticationCacheAndOriginalReport(t *testing
 		}
 	}
 	protector.allow = false
-	failed, err := observeAndroidFirstHopsForTest(body, selections, cache, "demo-other-underlay")
+	failed, err := observe(body, selections, cache, "demo-other-underlay")
 	failedSamples, decodeErr := clientadapter.DecodeResourceObservations(failed, *state.LKG, "demo-other-underlay", testPolicyIDs(state.LKG.View))
 	if err != nil || decodeErr != nil || len(failedSamples) != 1 || failedSamples[0].Result != "unavailable" || requests.Load() != 1 {
 		t.Fatal("network change reused health or bypassed failed socket protection", err, decodeErr)
@@ -209,29 +249,29 @@ func TestAndroidFirstHopProtectedAuthenticationCacheAndOriginalReport(t *testing
 		t.Fatal("expired authentication failure prevented a new necessary attempt or invented Service health")
 	}
 	calls := protector.calls.Load()
-	unchanged, err = observeAndroidFirstHopsForTest(body, selections, failed, "demo-other-underlay")
+	unchanged, err = observe(body, selections, failed, "demo-other-underlay")
 	if err != nil || !bytes.Equal(failed, unchanged) || protector.calls.Load() != calls {
 		t.Fatal("negative sample was discarded before its original deadline", err)
 	}
 	protector.allow = true
 	later := time.UnixMilli(failedSamples[0].ValidUntil).Add(time.Second)
-	recovered, err := newAndroidRouteProjection(state).observeAndroidFirstHops(androidNetworkContext(), state, selections, failed, nil, "demo-other-underlay", true, false, false, func() time.Time { return later }, nil, nil, nil, nil)
+	recovered, err := newAndroidRouteProjection(state).observeAndroidFirstHops(probeContext, state, selections, failed, nil, "demo-other-underlay", true, false, false, func() time.Time { return later }, nil, nil, nil, nil)
 	recoveredSamples, decodeErr := clientadapter.DecodeResourceObservations(recovered, *state.LKG, "demo-other-underlay", testPolicyIDs(state.LKG.View))
 	if err != nil || decodeErr != nil || len(recoveredSamples) != 1 || recoveredSamples[0].Result != "available" || requests.Load() != 2 {
 		t.Fatal("expired failure did not recover through a new real authentication", err, decodeErr)
 	}
 	_, revoked := androidFixture(t, 9, true, configure)
-	empty, err := observeAndroidFirstHopsForTest(revoked, []byte("[]"), cache, "demo-underlay")
+	empty, err := observe(revoked, []byte("[]"), cache, "demo-underlay")
 	revokedState, _ := decodeState(revoked)
 	remaining, decodeErr := clientadapter.DecodeResourceObservations(empty, *revokedState.LKG, "demo-underlay", testPolicyIDs(revokedState.LKG.View))
 	if err != nil || decodeErr != nil || len(remaining) != 0 || requests.Load() != 2 {
 		t.Fatal("withdrawn resource remained reportable or was probed", err, decodeErr)
 	}
-	if _, err := observeAndroidFirstHopsForTest(body, selections, append(append([]byte{}, cache...), ' '), "demo-underlay"); err == nil {
+	if _, err := observe(body, selections, append(append([]byte{}, cache...), ' '), "demo-underlay"); err == nil {
 		t.Fatal("corrupt cache was accepted")
 	}
 	duplicate, _ := json.Marshal([]androidSelection{{Scope: control.AccessSelectorScope, CandidateID: route.ID}, {Scope: control.AccessSelectorScope, CandidateID: route.ID}})
-	if _, err := observeAndroidFirstHopsForTest(body, duplicate, nil, "demo-underlay"); err == nil || requests.Load() != 2 {
+	if _, err := observe(body, duplicate, nil, "demo-underlay"); err == nil || requests.Load() != 2 {
 		t.Fatal("ambiguous selector readback was sampled")
 	}
 	// A second authenticated resource is silent. The successful protected
@@ -278,7 +318,7 @@ func TestAndroidFirstHopProtectedAuthenticationCacheAndOriginalReport(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = request.Run()
+	_, err = run(request)
 	if !errors.Is(err, replaced) || len(delivered) != 1 || delivered[0].ResourceID != "demo-resource" || delivered[0].Result != "available" {
 		t.Fatal("Android did not deliver the fast original before cancelling silent work", err)
 	}
@@ -288,7 +328,7 @@ func TestAndroidFirstHopProtectedAuthenticationCacheAndOriginalReport(t *testing
 		t.Fatal(err)
 	}
 	request.Cancel()
-	if _, err := request.Run(); err == nil || requests.Load() != beforeCancel {
+	if _, err := run(request); err == nil || requests.Load() != beforeCancel {
 		t.Fatal("cancelled Android request started actual network work")
 	}
 
@@ -299,7 +339,7 @@ func TestAndroidFirstHopProtectedAuthenticationCacheAndOriginalReport(t *testing
 		current := observed.Add(15 * time.Second)
 		watcher := &androidScheduleObserver{}
 		calls := requests.Load()
-		_, err := newAndroidRouteProjection(state).observeAndroidFirstHops(androidNetworkContext(), state, selections, cache, nil,
+		_, err := newAndroidRouteProjection(state).observeAndroidFirstHops(probeContext, state, selections, cache, nil,
 			"demo-underlay", true, true, stable, func() time.Time { return current }, nil, nil, nil, watcher)
 		want := int64(0)
 		if stable {
@@ -319,7 +359,7 @@ func TestAndroidFirstHopProtectedAuthenticationCacheAndOriginalReport(t *testing
 		if interactive {
 			want++
 		}
-		result, err := newAndroidRouteProjection(state).observeAndroidFirstHops(androidNetworkContext(), state, selections, cache, nil,
+		result, err := newAndroidRouteProjection(state).observeAndroidFirstHops(probeContext, state, selections, cache, nil,
 			"demo-underlay", false, interactive, false, clock, nil, nil, nil, nil)
 		values, decodeErr := clientadapter.DecodeResourceObservations(result, *state.LKG, "demo-underlay", testPolicyIDs(state.LKG.View))
 		if err != nil || decodeErr != nil || len(values) != 1 || values[0].Result != "available" || requests.Load() != want {
@@ -413,14 +453,6 @@ func TestAndroidFirstHopRequestOwnsDeferredInputs(t *testing.T) {
 			}
 		})
 	}
-}
-
-func observeAndroidFirstHopsForTest(state, selections, previous []byte, generation string) ([]byte, error) {
-	request, err := NewAndroidFirstHopRequest(state, selections, previous, nil, nil, nil, nil, generation, true, false, false, nil)
-	if err != nil {
-		return nil, err
-	}
-	return request.Run()
 }
 
 func TestAndroidFirstHopPriorityUsesExistingMemoryWithinTheActualPolicy(t *testing.T) {

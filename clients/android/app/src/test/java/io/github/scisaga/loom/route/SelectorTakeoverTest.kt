@@ -28,9 +28,12 @@ class SelectorTakeoverTest {
         val targets = listOf(reject("local_network:demo-lan"), reject("internet:demo-web"))
         val client = client()
         val revisions = targets.associate { it.selector to "demo-${it.selector}" }
+        val reads = mutableListOf<String>()
         val result = client.readRunningSelections(targets) { scope ->
+            reads += scope
             rejected(revisions.getValue(scope)).toString().encodeToByteArray()
         }
+        assertEquals(revisions.keys.sorted(), reads.sorted())
         assertEquals(revisions.keys.associateWith { "reject" }, result)
         assertEquals(revisions, client.readbackRevisions)
         assertTrue(runCatching {

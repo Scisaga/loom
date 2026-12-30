@@ -40,6 +40,8 @@ GO = {
             "TestCertifiedDNSCancellationClosesAllAttempts",
         ),
         "loom/internal/clientmodel": (
+            "TestRoutingMeasurementsKeepTimeAndServiceTargetsIndependent",
+            "TestRoutingMeasurementsKeepConflictsAndRejectInvalidInputs",
             "TestFixedInternetComparesBestCompletePathsAgainstOneHop",
             "TestFixedInternetReturnsFromRelayWithFreshEvidenceAndImmediateFailover",
         ),
@@ -161,6 +163,8 @@ GO = {
     },
     "mobile": {
         "loom/mobile/loomcore": (
+            "TestAndroidRoutingUsesOnlyTheAuthenticatedViewAndPreference",
+            "TestAndroidFirstHopProtectedAuthenticationCacheAndOriginalReport",
             "TestAndroidDeviceRequestReleasesCallRegardlessOfOutcome",
             "TestAndroidDeviceRequestCancellationDuringCall",
             "TestAndroidReportReservationDoesNotChangeActiveProfileOrPermitStaleWrites",
@@ -286,6 +290,8 @@ ANDROID = {
         "noEarlyWakeupForPartialMillisecondsAndNoTimerAfterLeavingThePage",
     ),
     "io.github.scisaga.loom.route.SelectorTakeoverTest": (
+        "liveReviewReadsEachScopeAndRejectsAnIncompleteReply",
+        "cancellationDuringLiveReadCannotConfirmThisOrAnotherScope",
         "startupReconcilesOnceButChecksAndReadsBackEveryScope",
         "failedPreparationConflictAndCancellationCannotConfirmAnotherScope",
     ),
@@ -318,6 +324,8 @@ ANDROID = {
     ),
     "io.github.scisaga.loom.route.MeasurementSelectionTest": (
         "reservedReadbackSkipsOnlyTheImmediateCheckAndAlwaysReleases",
+        "waitingForReadbackRequiresFreshOwnershipBeforeIO",
+        "completeReadOnlyCheckRequiresExactRevisionAndAllExecutionFields",
     ),
 }
 INSTRUMENTED = {
