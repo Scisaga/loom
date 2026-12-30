@@ -208,7 +208,13 @@ class EnrollmentManager private constructor(context: Context) {
         var requestRound = round
         while (true) {
             val envelope: ByteArray? = try {
-                val request = Loomcore.newAndroidConfigurationRequestWithRanges(input.first, background, requestRound, store.rangeDirectory)
+                // Only the connected configuration follower waits for a change.
+                // Restoring missing files for the current View is an immediate
+                // authenticated fetch, even when the service runs it in the background.
+                val waitForChange = nextAfterConfirmation != null
+                val request = Loomcore.newAndroidConfigurationRequestWithRanges(
+                    input.first, waitForChange, requestRound, store.rangeDirectory,
+                )
                 privateCall(request::run, request::cancel)
             } catch (cancelled: CancellationException) {
                 throw cancelled

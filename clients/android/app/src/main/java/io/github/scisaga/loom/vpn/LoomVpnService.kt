@@ -489,7 +489,8 @@ class LoomVpnService : VpnService(), PlatformInterface {
         super.onDestroy()
     }
 
-    private suspend fun startTunnel(profileID: String) = lifecycle.withLock {
+    private suspend fun startTunnel(profileID: String, expectedSession: Long? = null) = lifecycle.withLock {
+        if (expectedSession != null && expectedSession != sessionID) return@withLock
         if (!connectionWanted(profileID)) return@withLock
         if (canReuseVpnRuntime(boxService != null, runtimeProfileId == profileID,
                 activeManagedProfile != null, VpnRuntime.status.value.phase)) return@withLock
@@ -569,15 +570,12 @@ class LoomVpnService : VpnService(), PlatformInterface {
         val enrollment = EnrollmentManager.get(this)
         reportJob?.cancel()
         reportJob = scope.launch {
-            var round = 0L
-            while (isActive && sessionID == pendingSession && connectionWanted(profileID)) {
-                if (runCatching { !enrollment.internetRangeContentPending(profileID) }.getOrDefault(false)) {
-                    scope.launch { startTunnel(profileID) }
-                    return@launch
-                }
-                enrollment.refreshConfigurationInBackground(profileID, round++)
-                delay(5_000L)
-            }
+            val ready = awaitInternetRangeContent(
+                current = { sessionID == pendingSession && connectionWanted(profileID) },
+                available = { runCatching { !enrollment.internetRangeContentPending(profileID) }.getOrDefault(false) },
+                fetch = { round -> enrollment.refreshConfigurationInBackground(profileID, round) },
+            )
+            if (ready) scope.launch { startTunnel(profileID, pendingSession) }
         }
     }
 

@@ -20,6 +20,41 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class RuntimeConfigurationLoopTest {
     @Test
+    fun repairedRangeStartsImmediatelyOnlyAfterCurrentFileReadback() = runTest {
+        var present = false
+        val calls = mutableListOf<Pair<Long, Long>>()
+        val ready = awaitInternetRangeContent({ true }, { present }) { round ->
+            calls += round to currentTime
+            // A completed request with no usable file must still back off.
+            if (round == 1L) present = true
+        }
+        assertEquals(true, ready)
+        assertEquals(listOf(0L to 0L, 1L to 5_000L), calls)
+        assertEquals(5_000L, currentTime)
+        assertEquals(true, awaitInternetRangeContent({ true }, { present }) { error("already repaired") })
+    }
+
+    @Test
+    fun replacedOrCancelledConnectionCannotStartAfterRangeRepair() = runTest {
+        var current = true
+        var present = false
+        val stale = awaitInternetRangeContent({ current }, { present }) {
+            present = true
+            current = false
+        }
+        assertEquals(false, stale)
+        var attempts = 0
+        val job = launch {
+            awaitInternetRangeContent({ true }, { false }) { attempts++ }
+            error("cancelled repair returned")
+        }
+        runCurrent()
+        job.cancelAndJoin()
+        assertEquals(1, attempts)
+        assertEquals(0L, currentTime)
+    }
+
+    @Test
     fun changingABindingInterruptsTheBlockingPrivateCallOnTheServiceDispatcher() = runBlocking {
         val binding = MutableStateFlow<Any?>(Any())
         val entered = CountDownLatch(1)

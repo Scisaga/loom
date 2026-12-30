@@ -314,6 +314,8 @@ ANDROID = {
         "websiteOrLocalServiceStartRequiresUnderlayPreparation",
     ),
     "io.github.scisaga.loom.vpn.RuntimeConfigurationLoopTest": (
+        "repairedRangeStartsImmediatelyOnlyAfterCurrentFileReadback",
+        "replacedOrCancelledConnectionCannotStartAfterRangeRepair",
         "continuedWaitResetsRetryAndDoesNotCrossBindingOrSessionChanges",
         "networkLossCancelsAnActiveWaitAndTheNextBindingResumesImmediately",
         "changingABindingInterruptsTheBlockingPrivateCallOnTheServiceDispatcher",

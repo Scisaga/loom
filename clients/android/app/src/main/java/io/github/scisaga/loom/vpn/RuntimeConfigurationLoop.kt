@@ -10,6 +10,26 @@ import kotlinx.coroutines.yield
 private const val INITIAL_RETRY_MILLIS = 5_000L
 private const val MAX_RETRY_MILLIS = 30_000L
 
+// A successful request alone does not establish that the currently authorized
+// files are complete. Retry only while this same connection still needs them.
+internal suspend fun awaitInternetRangeContent(
+    current: () -> Boolean,
+    available: () -> Boolean,
+    fetch: suspend (Long) -> Unit,
+): Boolean {
+    val context = currentCoroutineContext()
+    fun active() = context.isActive && current()
+    var round = 0L
+    while (active()) {
+        if (available()) return active()
+        fetch(round++)
+        if (!active()) return false
+        if (available()) return active()
+        delay(INITIAL_RETRY_MILLIS)
+    }
+    return false
+}
+
 /**
  * Each completed underlay binding has its own token. A replacement cancels the
  * previous private call or retry delay. A missing binding waits for the monitor.

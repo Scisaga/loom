@@ -174,6 +174,9 @@ Git 忽略的部署材料、测量、签名包和构建输入须另行原位保�
 手机宽度运行 `SelectorOperationInstrumentedTest`、`EncryptedWaitReadInstrumentedTest` 和
 `ConnectionLayoutInstrumentedTest` 的手机及通用用例。平板运行 `INSTRUMENTED` 中所有以 `tablet` 开头的用例。
 连接耗时分别点击窄屏按钮和宽屏配置行的开关。宽屏从松手计时，等待开关实际选中且目标行显示当前连接。
+另在隔离来宾中暂存并移开一份已验明的合成规则原文，保持认证配置不变。分开记录点击、补领落盘、
+VPN 建立、开关确认和正确正文。核对补回的原文字节、当前授权、报告序列和实际选择，验证取消和换代。
+这组恢复样本单列，不计入文件完整时的启动对照。
 等待时核对开关未选中、提示可取消、点击确实取消。用相同显示尺寸和渲染后端交错复测，另记帧数与进程 CPU。
 按 `INSTRUMENTED` 名单保留并拼接各次 `am instrument -w -r` 完整输出，用
 `python3 scripts/client-cost/verify.py instrumented "$log"` 核对。写入后只丢失一个范围的回读时，
