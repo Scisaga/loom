@@ -77,6 +77,19 @@ def check_file(root, link):
     return path
 
 
+def device_timer(label, output, raw):
+    lines = output.splitlines()
+    prefix = "INSTRUMENTATION_RESULT: sample="
+    if len(lines) != 2 or not lines[0].startswith(prefix) or lines[1] != "INSTRUMENTATION_CODE: -1":
+        raise ValueError(f"{label} incomplete startup measurement")
+    row = json.loads(lines[0][len(prefix):], object_pairs_hook=unique)
+    if (not isinstance(row, dict) or not {"mode", "error", "digest"} <= row.keys()
+            or any(type(row.get(k)) is not int for k in ("t", "vpn", "ui", "start", "dns", "first", "done", "tries", "bytes"))
+            or any(k not in raw or type(raw[k]) is not type(v) or raw[k] != v for k, v in row.items())):
+        raise ValueError(f"{label} inconsistent device timer")
+    return row
+
+
 def early_evidence(root, commit, candidate, directories):
     """Pin the raw inputs consumed by android-early, including failed repeats."""
     if not isinstance(candidate, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", candidate):
@@ -93,23 +106,42 @@ def early_evidence(root, commit, candidate, directories):
         series = directory / "series"
         scale = series / "large-demo-range.json"
         files = [apk, scale, series / "origin-requests.log"]
-        for suffix in ("-ungated.json", "-accepted.json", "-timeline"):
-            files.extend(sorted(series.glob("first[0-9]*-" + candidate + suffix)))
+        suffixes = ("-ungated.json", "-accepted.json", "-timeline", "-timer.stdout",
+                    "-install.stdout", "-apk-hash.stdout", "-digest.stdout")
+        labels = set()
+        for suffix in suffixes:
+            for path in sorted(series.glob("first[0-9]*-" + candidate + suffix)):
+                files.append(path)
+                labels.add(path.name.removesuffix(suffix))
         if any(path.resolve(strict=True) != path or not path.is_file() for path in files):
             raise ValueError("expected original early request files")
         fields = apk.read_text().split(maxsplit=1)
         if not fields or not re.fullmatch(r"[a-f0-9]{64}", fields[0]):
             raise ValueError("invalid early request APK digest")
+        for label in sorted(labels):
+            raw = read(series / (label + "-ungated.json"))
+            timer = device_timer(label, (series / (label + "-timer.stdout")).read_text(), raw)
+            # A swap records the previous package in digest.stdout. Use the
+            # post-install readback whenever the observer installed an APK.
+            installed = series / (label + "-apk-hash.stdout")
+            if not installed.exists() and not (series / (label + "-install.stdout")).exists():
+                installed = series / (label + "-digest.stdout")
+            if not installed.is_file():
+                raise ValueError(f"{label} missing installed APK readback")
+            if installed.read_text().split()[:1] != [fields[0]] or raw["apk"] != fields[0]:
+                raise ValueError(f"{label} early measurements must use the same APK")
+            if timer["mode"] != "early" or timer["bytes"] < 256 * 1024 or not timer["digest"]:
+                raise ValueError(f"{label} inconsistent early workload")
         apks.add(fields[0])
         rules = read(scale)["rules"]
         if type(rules) is not int or rules < 1:
             raise ValueError("invalid early request rule count")
         sizes.add(rules)
         runs[name] = {str(path.relative_to(directory)): file_digest(path) for path in files}
-        raw = {digest for filename, digest in runs[name].items() if filename.endswith("-ungated.json")}
-        if not raw or samples.intersection(raw):
+        timers = [digest for filename, digest in runs[name].items() if filename.endswith("-timer.stdout")]
+        if not timers or len(timers) != len(set(timers)) or samples.intersection(timers):
             raise ValueError("missing or reused early request sample")
-        samples.update(raw)
+        samples.update(timers)
     # The small fixture has just the two business rules. The full fixture
     # adds synthetic names without changing the selected service.
     if 2 not in sizes or max(sizes) < 119_964 or len(apks) != 1:
@@ -162,7 +194,7 @@ def check_early(root, commit, evidence):
 
 def startup_run(directory, candidate, apk):
     """Replay the observer's click times, independent of any edited summary."""
-    files, timings = {}, {}
+    files, timings, clicks = {}, {}, {}
 
     def original(name):
         path = directory / "series" / name
@@ -183,31 +215,33 @@ def startup_run(directory, candidate, apk):
         nonlocal previous
         raw = data(label + "-ungated")
         accepted = data(label + "-accepted")
-        timer = original(label + "-timer.stdout").splitlines()
-        prefix = "INSTRUMENTATION_RESULT: sample="
-        if len(timer) != 2 or not timer[0].startswith(prefix) or timer[1] != "INSTRUMENTATION_CODE: -1":
-            raise ValueError(f"{label} incomplete startup measurement")
-        row = json.loads(timer[0][len(prefix):], object_pairs_hook=unique)
+        row = device_timer(label, original(label + "-timer.stdout"), raw)
         cold = case == "cold"
         installed = original(label + ("-apk-hash.stdout" if cold else "-digest.stdout")).split()
         if cold and original(label + "-no-process.stdout").strip():
             raise ValueError(f"{label} application already running at cold launch")
         if (not installed or installed[0] != apk
                 or raw["sample"] != label or raw["apk"] != apk or raw["flavor"] != candidate
-                or any(raw.get(k) != v for k, v in row.items())
                 or any(accepted.get(k) != v for k, v in raw.items())
                 or accepted["verified"] is not True or accepted["services"] != 4
                 or row["mode"] != "on-ui" or row["cold"] is not cold
+                or any(type(row.get(k)) is not int for k in ("launchToTap", "request", "headers"))
                 or (row["launchToTap"] > 0) != cold or row["tries"] != 1 or row["error"] != ""
                 or row["bytes"] < 256 * 1024 or not row["digest"]
-                or any(type(row[k]) is not int for k in ("t", "vpn", "ui", "start", "dns", "first", "done"))
                 or row["t"] <= previous
-                or not 0 < row["vpn"] <= row["ui"] <= row["start"] <= row["dns"] <= row["first"] <= row["done"]
+                or not 0 < row["vpn"] <= row["ui"] <= row["start"] <= row["dns"] <= row["request"]
+                or not row["request"] <= row["headers"] <= row["first"] <= row["done"]
                 or re.findall(r"GET /first-" + re.escape(label) + r"(\?\S*)? ", origin) != ["?try=1"]):
             raise ValueError(f"{label} inconsistent startup timing, APK or delivery")
+        # A phone button or a cold launch cannot stand in for a user toggling
+        # an already open tablet page. Require the observer's original event.
+        if not cold and (row.get("tabletSwitch") is not True or
+                         any(type(row.get(k)) is not int or row[k] <= 0 for k in ("x", "y"))):
+            raise ValueError(f"{label} missing tablet switch click")
         previous = row["t"] + row["done"]
         identities.add((accepted["uid"], accepted["receiver"], accepted["kind"], row["bytes"], row["digest"]))
         timings.setdefault(case + "-" + size, []).append(row["ui"])
+        clicks[label] = {key: row[key] for key in ("vpn", "ui", "start", "dns", "request", "headers", "first", "done")}
 
     count = data("large-demo-range")["rules"]
     if type(count) is not int or (count != 2 and count < 119964):
@@ -256,7 +290,7 @@ def startup_run(directory, candidate, apk):
             raise ValueError("unreviewed startup samples")
     if len(identities) != 1:
         raise ValueError("startup app, workload or exit changed")
-    return dict(files=files, ui_ms=timings)
+    return dict(files=files, ui_ms=timings, click_ms=clicks)
 
 
 def check_startup_times(name, run):

@@ -195,8 +195,12 @@ class EarlyRequestTests(unittest.TestCase):
         origin = series / "origin-requests.log"
         for index in range(1, 5):
             label = f"first{index}-demo"
-            raw = dict(self.sample, t=index * 100 + offset, sample=label, apk=apk, flavor="demo")
-            del raw["verified"]
+            sample = dict(self.sample, t=index * 100 + offset, bytes=262144, digest="demo-body")
+            del sample["verified"]
+            (series / (label + "-timer.stdout")).write_text(
+                f"INSTRUMENTATION_RESULT: sample={json.dumps(sample)}\nINSTRUMENTATION_CODE: -1\n")
+            (series / (label + "-digest.stdout")).write_text(apk)
+            raw = dict(sample, sample=label, apk=apk, flavor="demo")
             (series / (label + "-ungated.json")).write_text(json.dumps(raw))
             receipt = series / (label + "-accepted.json")
             receipt.write_text(json.dumps(dict(raw, verified=True, kind="hysteria2", resource="demo-hop")))
@@ -228,6 +232,37 @@ class EarlyRequestTests(unittest.TestCase):
                 (series / (label + suffix)).unlink()
             with self.assertRaisesRegex(ValueError, "missing early"):
                 verify.verify_early_requests(root, "demo")
+
+    def test_early_signing_replays_original_attempt_and_installed_package(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            small, large = root / "small", root / "large"
+            for folder, offset, rules in [(small, 0, 2), (large, 1000, 119964)]:
+                self.write_series(folder, offset)
+                (folder / "series/large-demo-range.json").write_text(json.dumps(dict(rules=rules)))
+            series = large / "series"
+            old = series / "first1-demo-digest.stdout"
+            installed = series / "first1-demo-apk-hash.stdout"
+            installed.write_text(old.read_text())
+            old.write_text(hashlib.sha256(b"previous").hexdigest())
+            args = (root, "demo-commit", "demo", [small, large])
+            record = release.early_evidence(*args)
+            self.assertIn("series/first1-demo-timer.stdout", record["runs"]["large"])
+            timer = series / "first1-demo-timer.stdout"
+            for path, changed in [(installed, old.read_text()), (timer, timer.read_text().replace('"tries": 1', '"tries": 2')),
+                                  (timer, timer.read_text().replace('"tries": 1', '"other": 1'))]:
+                saved = path.read_text()
+                path.write_text(changed)
+                with self.subTest(change=changed), self.assertRaisesRegex(ValueError, "first1-demo"):
+                    release.early_evidence(*args)
+                path.write_text(saved)
+            # Even when the app had the same digest before reinstalling it,
+            # the observer must have read the package back after installation.
+            old.write_text(installed.read_text())
+            (series / "first1-demo-install.stdout").write_text("Success")
+            installed.unlink()
+            with self.assertRaisesRegex(ValueError, "missing installed APK"):
+                release.early_evidence(*args)
 
     def test_signing_requires_startup_traffic_before_business_at_both_sizes(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -344,7 +379,8 @@ class StartupTests(unittest.TestCase):
     def observe(self, series, label, cold=False):
         self.time += 10000
         sample = dict(t=self.time, cold=cold, launchToTap=100 if cold else -1, mode="on-ui",
-                      vpn=40, ui=60, start=62, dns=65, first=73, done=82, tries=1, error="", bytes=262144, digest="demo")
+                      tabletSwitch=not cold, x=12, y=35, vpn=40, ui=60, start=62, dns=65, request=66,
+                      headers=70, first=73, done=82, tries=1, error="", bytes=262144, digest="demo")
         (series / (label + ("-apk-hash.stdout" if cold else "-digest.stdout"))).write_text(self.apk)
         if cold:
             (series / (label + "-no-process.stdout")).touch()
@@ -371,6 +407,25 @@ class StartupTests(unittest.TestCase):
         timer.write_text(timer.read_text().replace('"ui": 60', '"ui": 20'))
         with self.assertRaisesRegex(ValueError, "volume1-large"):
             release.check(self.plan, self.plan["commit"], "android", self.root)
+
+    def test_switch_observation_and_response_must_come_from_original_timer(self):
+        run = release.startup_run(self.runs[0], "demo", self.apk)
+        self.assertEqual(len(run["click_ms"]), 16)
+        self.assertEqual(run["click_ms"]["warmvolume1-small"],
+                         dict(vpn=40, ui=60, start=62, dns=65, request=66, headers=70, first=73, done=82))
+        for label in ("volume2-large", "warmvolume3-small"):
+            for old, new in [('"tabletSwitch": true', '"tabletSwitch": false'), ('"x": 12', '"x": 0'),
+                             ('"headers": 70', '"headers": 74'), ('"request": 66', '"request": 64')]:
+                with self.subTest(label=label, change=new):
+                    paths = [self.runs[0] / "series" / (label + suffix)
+                             for suffix in ("-timer.stdout", "-ungated.json", "-accepted.json")]
+                    saved = {path: path.read_text() for path in paths}
+                    for path, text in saved.items():
+                        path.write_text(text.replace(old, new))
+                    with self.assertRaisesRegex(ValueError, label):
+                        self.seal()
+                    for path, text in saved.items():
+                        path.write_text(text)
 
     def test_missing_cold_size_changed_apk_and_duplicate_delivery(self):
         with self.assertRaisesRegex(ValueError, "cold"):
@@ -415,7 +470,8 @@ class StartupTests(unittest.TestCase):
             for suffix in ("-timer.stdout", "-ungated.json", "-accepted.json"):
                 path = series / (label + suffix)
                 text = path.read_text()
-                for key, ms in [("ui", 60), ("start", 62), ("dns", 65), ("first", 73), ("done", 82)]:
+                for key, ms in [("ui", 60), ("start", 62), ("dns", 65), ("request", 66),
+                                ("headers", 70), ("first", 73), ("done", 82)]:
                     text = text.replace(f'"{key}": {ms}', f'"{key}": {ms + 4000}')
                 path.write_text(text)
             self.seal()
