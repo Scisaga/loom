@@ -233,6 +233,24 @@ class EarlyRequestTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing early"):
                 verify.verify_early_requests(root, "demo")
 
+    def test_retry_before_delivery_does_not_hide_a_later_dns_failure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.write_series(root)
+            series = root / "series"
+            for suffix in ("-ungated.json", "-accepted.json"):
+                path = series / ("first1-demo" + suffix)
+                path.write_text(json.dumps(dict(json.loads(path.read_bytes()), tries=3, error="UnknownHostException")))
+            timer = series / "first1-demo-timer.stdout"
+            timer.write_text(timer.read_text().replace('"tries": 1', '"tries": 3')
+                             .replace('"error": ""', '"error": "UnknownHostException"'))
+            origin = series / "origin-requests.log"
+            origin.write_text(origin.read_text().replace("first1-demo?try=1", "first1-demo?try=3"))
+            path = series / "first4-demo-timeline"
+            path.write_text(path.read_text().replace("tun0", "wlan0", 1))
+            with self.assertRaisesRegex(ValueError, "single origin request on attempt 3.*first4-demo first request left the VPN"):
+                verify.verify_early_requests(root, "demo")
+
     def test_early_signing_replays_original_attempt_and_installed_package(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()

@@ -531,8 +531,15 @@ def verify_early_requests(directory, candidate):
                 or any(sample.get(k) != v for k, v in raw.items())):
             raise ValueError(f"{label} inconsistent application evidence")
         previous = sample["t"]
-        if re.findall(r"GET /first-" + re.escape(label) + r"(\?\S*)? ", origin) != ["?try=1"]:
-            raise ValueError(f"{label} missing or repeated delivery")
+        deliveries = re.findall(r"GET /first-" + re.escape(label) + r"(\?\S*)? ", origin)
+        if len(deliveries) != 1:
+            failures.append(f"{label} expected one origin request, got {len(deliveries)}")
+        elif deliveries != ["?try=1"]:
+            # DNS can fail before any HTTP request reaches the origin. Count
+            # retries separately and still check the remaining observations.
+            attempt = re.fullmatch(r"\?try=([1-9][0-9]*)", deliveries[0])
+            detail = f"on attempt {attempt[1]}" if attempt else "without a valid attempt number"
+            failures.append(f"{label} single origin request {detail}")
         with (series / (label + "-timeline")).open() as trace:
             try:
                 verify_early_packets(dict(raw, verified=sample["verified"]), trace)
