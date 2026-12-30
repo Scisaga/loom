@@ -65,6 +65,7 @@ GO = {
             "TestManualInternetRangeCompilation",
             "TestInternetRangePresetImportAndManualEdits",
             "TestInternetRangeDeviceDeliveryAppliesDeltaFromAuthenticatedBase",
+            "TestRangeDeliverySkipsOversizedDeltas",
         ),
         "loom/internal/deviceclient": (
             "TestConfigurationFollowDetectsChangedRangeFilesWithoutAuthorizingContent",

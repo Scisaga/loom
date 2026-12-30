@@ -64,28 +64,9 @@ func (server *Server) deviceInternetRange(w http.ResponseWriter, r *http.Request
 		http.Error(w, "authenticated range unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if input.BaseDigest != "" {
-		var base protocol.InternetRangeManifest
-		if input.BaseDigest == ref.Digest {
-			base = manifest
-		} else if input.BaseDigest == emptyInternetRangeManifestDigest {
-			base = emptyInternetRangeManifest()
-		} else {
-			path, _ := rangeOriginalPath(request.authority.root, "manifests", input.BaseDigest)
-			if original, err := readProtectedControlFile(path); err == nil {
-				base, _ = DecodeInternetRangeContent(original, input.BaseDigest)
-			}
-		}
-		// Deltas must never disclose another Service's current or historical
-		// rules. The base must be a digest from this same Service's signed chain.
-		if base.Schema == 3 && request.input.ranges.hadDigest(ref.ServiceID, input.BaseDigest) {
-			if delta, err := DiffInternetRanges(base, manifest); err == nil {
-				if encoded, err := CanonicalEncode(delta); err == nil && len(encoded) < len(body) {
-					body = encoded
-					w.Header().Set(InternetRangeDeltaHeader, "1")
-				}
-			}
-		}
+	if delta := request.input.ranges.smallerDelta(request.authority.root, input, manifest, len(body)); delta != nil {
+		body = delta
+		w.Header().Set(InternetRangeDeltaHeader, "1")
 	}
 	if request.current() != nil {
 		http.Error(w, "authenticated range changed", http.StatusConflict)
@@ -94,10 +75,46 @@ func (server *Server) deviceInternetRange(w http.ResponseWriter, r *http.Request
 	writeReportBody(w, r, body)
 }
 
-func (ranges confirmedInternetRanges) hadDigest(serviceID, digest string) bool {
-	if digest == emptyInternetRangeManifestDigest {
-		return true
+// The caller has already authorized the exact Service and result digest.
+func (ranges confirmedInternetRanges) smallerDelta(root string, input DeviceInternetRangeRequest, manifest protocol.InternetRangeManifest, fullSize int) []byte {
+	// A delta always carries both digests. Even retaining every rule in
+	// the base saves at most the length of its canonical body. The delta
+	// envelope without the digests is already larger than a manifest's.
+	digests := len(input.BaseDigest) + len(input.Digest)
+	if input.BaseDigest == "" || input.BaseDigest == emptyInternetRangeManifestDigest || fullSize <= digests {
+		return nil
 	}
+	// Deltas can disclose removed rules. Only consult this Service's signed chain.
+	if !ranges.hadDigest(input.ServiceID, input.BaseDigest) {
+		return nil
+	}
+	base := manifest
+	if input.BaseDigest != input.Digest {
+		path, err := rangeOriginalPath(root, "manifests", input.BaseDigest)
+		if err != nil {
+			return nil
+		}
+		original, err := readProtectedControlFile(path)
+		if err != nil || len(original) <= digests {
+			return nil
+		}
+		base, err = DecodeInternetRangeContent(original, input.BaseDigest)
+		if err != nil {
+			return nil
+		}
+	}
+	delta, err := DiffInternetRanges(base, manifest)
+	if err != nil {
+		return nil
+	}
+	encoded, err := CanonicalEncode(delta)
+	if err != nil || len(encoded) >= fullSize {
+		return nil
+	}
+	return encoded
+}
+
+func (ranges confirmedInternetRanges) hadDigest(serviceID, digest string) bool {
 	for _, cert := range ranges.proof {
 		for _, change := range cert.Proposal.Services {
 			if change.ServiceID == serviceID && change.AfterDigest == digest {

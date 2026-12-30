@@ -420,6 +420,32 @@ func TestInternetRangeDeviceDeliveryAppliesDeltaFromAuthenticatedBase(t *testing
 	if err != nil || len(current.Services) != 1 || current.Services[0].ID != "demo-service" {
 		t.Fatal("historical ordinary Internet blocked or bypassed current scope projection", err)
 	}
+
+	// A tiny body cannot pay for both digest strings, whether it is
+	// the base or the result. Verify the exact authorized response in
+	// both directions and when the claimed digest is outside this chain.
+	full := func(old, next string, want protocol.InternetRangeManifest) {
+		t.Helper()
+		request.BaseDigest, request.Digest = old, next
+		response := enrollmentHTTP(t, server, "/device/internet-range", request, identity)
+		expected, err := encodeInternetRangeManifest(want)
+		if err != nil || response.Code != http.StatusOK || response.Header().Get(InternetRangeDeltaHeader) != "" ||
+			!bytes.Equal(response.Body.Bytes(), expected) {
+			t.Fatalf("expected the complete canonical Internet range: %v, status %d", err, response.Code)
+		}
+	}
+	tiny := protocol.InternetRangeManifest{Schema: 3, Rules: rules[:2]}
+	third := commit("demo-shrink-device-range", result, tiny.Rules, false)
+	full(second, third, tiny)
+	larger := protocol.InternetRangeManifest{Schema: 3, Rules: append(slices.Clone(updated), "demo-next.example")}
+	fourth := commit("demo-grow-device-range", tiny, larger.Rules, false)
+	full(third, fourth, larger)
+	full(emptyInternetRangeManifestDigest, fourth, larger)
+	unknown, err := InternetRangeDigest(protocol.InternetRangeManifest{Schema: 3, Rules: updated[:len(updated)-2]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	full(unknown, fourth, larger)
 }
 
 func TestInternetRangeMemberChangeRecoversAndTransfersSealedPrefix(t *testing.T) {

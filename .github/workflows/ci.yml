@@ -50,6 +50,10 @@ jobs:
         shell: bash
         run: |
           go test ./internal/control -run '^$' -bench '^Benchmark(RangeWrite|CompileManualInternetRange)120K$' -count=2 -benchmem
+          go test ./internal/control -run '^$' -bench '^BenchmarkRangeDelivery120K$' -count=2 -benchmem | tee "$RUNNER_TEMP/range-response.log"
+          for change in grow shrink one; do
+            test "$(grep -Ec "^BenchmarkRangeDelivery120K/$change(-[0-9]+)?[[:space:]].*ns/op.*B/op.*allocs/op" "$RUNNER_TEMP/range-response.log")" = 2
+          done
           go test ./internal/deviceclient -run '^$' -bench '^BenchmarkInternetRangeDownloadAndReadback$' -count=2 -benchmem | tee "$RUNNER_TEMP/range-delivery.log"
           test "$(grep -Ec '^BenchmarkInternetRangeDownloadAndReadback(-[0-9]+)?[[:space:]].*ns/op.*B/op.*allocs/op' "$RUNNER_TEMP/range-delivery.log")" = 2
           go test ./internal/clientadapter -run '^$' -bench '^BenchmarkRuntimeRangeProjection$' -count=2 -benchmem
