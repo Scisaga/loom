@@ -10,6 +10,8 @@ import re
 import subprocess
 import sys
 
+from verify import device_timer, unique
+
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -20,15 +22,6 @@ SUITES = {
 }
 SCENARIOS = ("startup", "early-request", "rules", "revoke", "idle", "transfer", "playback",
              "recovery", "upgrade", "memory", "inbound", "service-policy")
-
-
-def unique(items):
-    result = {}
-    for key, value in items:
-        if key in result:
-            raise ValueError(f"duplicate review key {key}")
-        result[key] = value
-    return result
 
 
 def read(path):
@@ -77,19 +70,6 @@ def check_file(root, link):
     return path
 
 
-def device_timer(label, output, raw):
-    lines = output.splitlines()
-    prefix = "INSTRUMENTATION_RESULT: sample="
-    if len(lines) != 2 or not lines[0].startswith(prefix) or lines[1] != "INSTRUMENTATION_CODE: -1":
-        raise ValueError(f"{label} incomplete startup measurement")
-    row = json.loads(lines[0][len(prefix):], object_pairs_hook=unique)
-    if (not isinstance(row, dict) or not {"mode", "error", "digest"} <= row.keys()
-            or any(type(row.get(k)) is not int for k in ("t", "vpn", "ui", "start", "dns", "first", "done", "tries", "bytes"))
-            or any(k not in raw or type(raw[k]) is not type(v) or raw[k] != v for k, v in row.items())):
-        raise ValueError(f"{label} inconsistent device timer")
-    return row
-
-
 def early_evidence(root, commit, candidate, directories):
     """Pin the raw inputs consumed by android-early, including failed repeats."""
     if not isinstance(candidate, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", candidate):
@@ -106,7 +86,7 @@ def early_evidence(root, commit, candidate, directories):
         series = directory / "series"
         scale = series / "large-demo-range.json"
         files = [apk, scale, series / "origin-requests.log"]
-        suffixes = ("-ungated.json", "-accepted.json", "-timeline", "-timer.stdout",
+        suffixes = ("-ungated.json", "-accepted.json", "-timeline", "-timer.stdout", "-system",
                     "-install.stdout", "-apk-hash.stdout", "-digest.stdout")
         labels = set()
         for suffix in suffixes:
@@ -175,12 +155,17 @@ def check_early(root, commit, evidence):
     if record != early_evidence(root, commit, record["candidate"], directories):
         raise ValueError("early request inputs changed")
     failures = []
+    samples = Counter()
     for directory in directories:
         result = subprocess.run(["python3", HERE / "verify.py", "android-early", directory,
                                  "--candidate", record["candidate"]], capture_output=True, text=True)
         if result.returncode:
             detail = result.stderr.strip().splitlines()
             failures.append(f"{directory.name}: {detail[-1] if detail else 'verification failed'}")
+        else:
+            rules = read(directory / "series/large-demo-range.json")["rules"]
+            files = record["runs"][str(directory.relative_to(root))]
+            samples[rules] += sum(path.endswith("-timer.stdout") for path in files)
     if failures:
         raise ValueError("early request verification failed for " + ", ".join(failures))
     # Check that the real startup path still reaches the optimization.
@@ -189,6 +174,8 @@ def check_early(root, commit, evidence):
                 if observed_hy2_start(d / "series", record["candidate"])}
     if 2 not in prepared or max(prepared) < 119_964:
         raise ValueError("missing pre-SYN Hy2 startup traffic at small or large rule count")
+    if samples[2] < 20 or sum(count for rules, count in samples.items() if rules >= 119_964) < 20:
+        raise ValueError("need at least 20 early requests at each of the small and large rule counts")
     return record["apk"]
 
 

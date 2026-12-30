@@ -22,7 +22,8 @@ def load(name):
 lineage = load("lineage")
 playback = load("playback")
 verify = load("verify")
-release = load("release")
+with patch.dict(sys.modules, verify=verify):
+    release = load("release")
 
 
 class PlaybackTests(unittest.TestCase):
@@ -187,15 +188,21 @@ class EarlyRequestTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 verify.verify_early_packets(dict(self.sample, **change), self.trace)
 
-    def write_series(self, root, offset=0):
+    def write_series(self, root, offset=0, count=4):
         series = root / "series"
         series.mkdir(parents=True)
         apk = hashlib.sha256(b"demo").hexdigest()
         (root / "demo.apk.sha").write_text(apk)
         origin = series / "origin-requests.log"
-        for index in range(1, 5):
+        for index in range(1, count + 1):
             label = f"first{index}-demo"
-            sample = dict(self.sample, t=index * 100 + offset, bytes=262144, digest="demo-body")
+            click = index * 100 + offset
+            sample = dict(self.sample, t=click, bytes=262144, digest="demo-body",
+                          appUid=10010, vpnNumber="4", attemptTimes=[click + 11], networkEvents=[
+                              dict(network="4", at=click + 11, kind="available"),
+                              dict(network="4", at=click + 12, kind="capabilities", vpn=True),
+                              dict(network="4", at=click + 14, kind="link", iface="tun0",
+                                   dns=["192.0.2.1"], routes=2)])
             del sample["verified"]
             (series / (label + "-timer.stdout")).write_text(
                 f"INSTRUMENTATION_RESULT: sample={json.dumps(sample)}\nINSTRUMENTATION_CODE: -1\n")
@@ -205,10 +212,72 @@ class EarlyRequestTests(unittest.TestCase):
             receipt = series / (label + "-accepted.json")
             receipt.write_text(json.dumps(dict(raw, verified=True, kind="hysteria2", resource="demo-hop")))
             packet_log = series / (label + "-timeline")
-            lines = ["105000 carrier out bytes=1200", *self.trace]
-            packet_log.write_text("\n".join(str(index + offset // 100) + line[1:] for line in lines))
+            lines = ["100000 ready pid=1", "105000 carrier out bytes=1200", *self.trace,
+                     "142000 end complete drops=0 carrier_drops=0"]
+            packet_log.write_text("\n".join(f"{int(l[:6]) + (click - 100) * 1000}{l[6:]}" for l in lines))
+            sec, ms = divmod(click + 11, 1000)
+            (series / (label + "-system")).write_text(
+                f"{sec}.{ms:03d}432 GetAddrInfoHandler::run: {{0 0 4 0 10010 0}}\n")
             with origin.open("a") as stream:
                 stream.write(f"GET /first-{label}?try=1 HTTP/1.1\n")
+
+    def test_early_capture_covers_entire_request_without_drops_or_restarts(self):
+        start = "100000 ready pid=5"
+        end = "142000 end complete drops=0 carrier_drops=0"
+        verify.verify_capture_window(self.sample, [start, *self.trace, end])
+        for lines in ([start, *self.trace], [*self.trace, end], [start, start, end],
+                      [start, end, end], ["101000 ready pid=5", end],
+                      [start, end.replace("142000", "139999")],
+                      [start, end.replace("complete", "timeout")],
+                      [start, end.replace("drops=0", "drops=4")],
+                      [start, end.replace("carrier_drops=0", "carrier_drops=2")]):
+            with self.subTest(lines=lines), self.assertRaisesRegex(ValueError, "capture"):
+                verify.verify_capture_window(self.sample, lines)
+
+    def test_early_dns_requires_system_choice_and_actual_vpn_interface(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.write_series(root)
+            series = root / "series"
+            path = series / "first1-demo-system"
+            original = path.read_text()
+            for replacement in ("", original * 2, original.replace(" 4 ", " 5 "),
+                                original.replace("10010", "10011"), original.replace("0.111", "0.711")):
+                path.write_text(replacement)
+                with self.subTest(value=replacement), self.assertRaisesRegex(ValueError, "system lookup"):
+                    verify.verify_early_requests(root, "demo")
+            raw = json.loads((series / "first1-demo-ungated.json").read_bytes())
+            for change in (dict(networkEvents=[]), dict(vpnNumber="5"), dict(attemptTimes=[111, 115])):
+                with self.assertRaises(ValueError):
+                    verify.verify_early_network(dict(raw, **change), [original], "tun0")
+            with self.assertRaises(ValueError):
+                verify.verify_early_network(raw, [original], "tun1")
+
+    def test_observer_may_finish_after_body_but_must_describe_the_same_network(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.write_series(root)
+            series = root / "series"
+            raw = json.loads((series / "first1-demo-ungated.json").read_bytes())
+            events = raw["networkEvents"]
+            system = (series / "first1-demo-system").read_text().splitlines()
+            verify.verify_early_network(dict(raw, networkEvents=[dict(e, at=e["at"] + 100) for e in events]),
+                                        system, "tun0")
+            for bad in (events[1:], [dict(events[0], at=90), *events[1:]],
+                        [*events, dict(kind="lost", at=118, network="4")],
+                        [*events[:-1], dict(events[-1], dns=[""])]):
+                with self.assertRaises(ValueError):
+                    verify.verify_early_network(dict(raw, networkEvents=bad), system, "tun0")
+            path = series / "first1-demo-timer.stdout"
+            original = path.read_text()
+            for field in ("appUid", "attemptTimes", "networkEvents", "vpnNumber"):
+                path.write_text(original.replace(field, "omitted"))
+                with self.assertRaisesRegex(ValueError, "device timer"):
+                    verify.verify_early_requests(root, "demo")
+            path.write_text(original)
+            (series / "first1-demo-system").unlink()
+            with self.assertRaisesRegex(ValueError, "missing early request observations"):
+                verify.verify_early_requests(root, "demo")
 
     def test_requires_original_series_matching_apk_and_one_delivery(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -286,8 +355,8 @@ class EarlyRequestTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             small, large = root / "small", root / "large"
-            for folder, offset, rules in [(small, 0, 2), (large, 1000, 119964)]:
-                self.write_series(folder, offset)
+            for folder, offset, rules in [(small, 0, 2), (large, 3000, 119964)]:
+                self.write_series(folder, offset, 20)
                 (folder / "series/large-demo-range.json").write_text(json.dumps(dict(rules=rules)))
 
             def check():
@@ -301,7 +370,7 @@ class EarlyRequestTests(unittest.TestCase):
                 traces = {path: path.read_text() for path in (folder / "series").glob("*-timeline")}
                 for case in ("absent", "before click", "incoming", "after SYN"):
                     for path, text in traces.items():
-                        first, rest = text.split("\n", 1)
+                        opening, first, rest = text.split("\n", 2)
                         stamp, payload = first.split(" ", 1)
                         packet = {
                             "absent": "",
@@ -309,18 +378,26 @@ class EarlyRequestTests(unittest.TestCase):
                             "incoming": first.replace("out", "in"),
                             "after SYN": f"{int(stamp) + 13000} {payload}",
                         }[case]
-                        path.write_text(packet + "\n" + rest)
+                        path.write_text(opening + "\n" + packet + "\n" + rest)
                     with self.subTest(folder=folder.name, case=case), self.assertRaisesRegex(ValueError, "pre-SYN"):
                         check()
                 for path, text in traces.items():
                     path.write_text(text)
+            for path in (large / "series").glob("first20-demo-*"):
+                path.unlink()
+            with self.assertRaisesRegex(ValueError, "missing early request samples from origin"):
+                check()
+            log = large / "series/origin-requests.log"
+            log.write_text("".join(log.read_text().splitlines(keepends=True)[:-1]))
+            with self.assertRaisesRegex(ValueError, "at least 20"):
+                check()
 
     def test_android_signing_rechecks_all_early_runs_even_if_marked_passed(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             small, large, repeat = (root / name for name in ("small", "large", "repeat"))
-            for folder, offset, rules in [(small, 0, 2), (large, 1000, 119964), (repeat, 2000, 2)]:
-                self.write_series(folder, offset)
+            for folder, offset, rules in [(small, 0, 2), (large, 3000, 119964), (repeat, 6000, 2)]:
+                self.write_series(folder, offset, 20 if folder == large else 10)
                 (folder / "series/large-demo-range.json").write_text(json.dumps(dict(rules=rules)))
             plan = release.template("demo-commit", "android")
             evidence = root / "early.json"

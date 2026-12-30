@@ -457,6 +457,29 @@ def verify_instrumented(lines):
     return len(required)
 
 
+def unique(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError(f"duplicate review key {key}")
+        result[key] = value
+    return result
+
+
+def device_timer(label, output, raw):
+    lines = output.splitlines()
+    prefix = "INSTRUMENTATION_RESULT: sample="
+    if len(lines) != 2 or not lines[0].startswith(prefix) or lines[1] != "INSTRUMENTATION_CODE: -1":
+        raise ValueError(f"{label} incomplete startup measurement")
+    row = json.loads(lines[0][len(prefix):], object_pairs_hook=unique)
+    if (not isinstance(row, dict) or not {"mode", "error", "digest"} <= row.keys()
+            or (row.get("mode") == "early" and not {"networkEvents", "vpnNumber", "attemptTimes", "appUid"} <= row.keys())
+            or any(type(row.get(k)) is not int for k in ("t", "vpn", "ui", "start", "dns", "first", "done", "tries", "bytes"))
+            or any(k not in raw or type(raw[k]) is not type(v) or raw[k] != v for k, v in row.items())):
+        raise ValueError(f"{label} inconsistent device timer")
+    return row
+
+
 def verify_early_packets(sample, lines):
     """Check the isolated dual-stack workload from the first system VPN event.
 
@@ -504,6 +527,56 @@ def verify_early_packets(sample, lines):
             raise ValueError("unmatched or repeated DNS packet")
     if not syn:
         raise ValueError("missing first TCP connection")
+    return tunnel
+
+
+def verify_capture_window(sample, lines):
+    """Capture must bracket the click and the complete body on the device boot clock."""
+    opening = re.fullmatch(r"(\d+) ready pid=[1-9]\d*", lines[0]) if lines else None
+    closing = re.fullmatch(r"(\d+) end complete drops=0 carrier_drops=0", lines[-1]) if lines else None
+    if (not opening or not closing or int(opening[1]) > sample["t"] * 1000
+            or int(closing[1]) < (sample["t"] + sample["done"]) * 1000
+            or int(closing[1]) - int(opening[1]) > 35_000_000
+            or any(re.match(r"^\d+ (ready|end)\b", line) for line in lines[1:-1])):
+        raise ValueError("incomplete or lossy capture window")
+
+
+def verify_early_network(sample, system, interface):
+    """Correlate the observer's VPN with the resolver choice. No callbacks gate the request."""
+    events = sample.get("networkEvents")
+    net = sample.get("vpnNumber")
+    uid = sample.get("appUid")
+    attempts = sample.get("attemptTimes")
+    if (not isinstance(net, str) or not re.fullmatch(r"[1-9]\d*", net)
+            or type(uid) is not int or uid <= 0 or not isinstance(events, list)
+            or not isinstance(attempts, list) or len(attempts) != 1
+            or type(attempts[0]) is not int
+            or not sample["t"] + sample["start"] <= attempts[0] <= sample["t"] + sample["dns"]):
+        raise ValueError("missing network observation or repeated application attempt")
+    current = [event for event in events if isinstance(event, dict) and event.get("network") == net]
+    times = [event.get("at") for event in current]
+    if (any(type(at) is not int or at < sample["t"] for at in times) or times != sorted(times)
+            or not current or current[0].get("kind") != "available"
+            or any(event.get("kind") == "lost" and event["at"] <= sample["t"] + sample["done"] for event in current)
+            or not any(event.get("kind") == "capabilities" and event.get("vpn") is True for event in current)
+            or not any(event.get("kind") == "link" and event.get("iface") == interface
+                       and isinstance(event.get("dns"), list) and event["dns"]
+                       and all(isinstance(ip, str) and ip.strip() for ip in event["dns"])
+                       and type(event.get("routes")) is int and event["routes"] > 0 for event in current)):
+        raise ValueError("missing matching VPN link properties")
+
+    # GetAddrInfoHandler prints app network, mark, DNS network, mark, UID, flags.
+    # Include the sub-millisecond interval hidden by elapsedRealtime() truncation.
+    start = (sample["t"] + sample["start"]) * 1000
+    end = (sample["t"] + sample["dns"] + 1) * 1000
+    lookups = []
+    for line in system:
+        call = re.match(r"^\s*(\d+)\.(\d{6})\s+.*GetAddrInfoHandler::run: "
+                        r"\{\d+ \d+ (\d+) \d+ (\d+) \d+\}", line)
+        if call and int(call[4]) == uid and start <= int(call[1]) * 1_000_000 + int(call[2]) < end:
+            lookups.append(call[3])
+    if lookups != [net]:
+        raise ValueError("missing, repeated or off-VPN system lookup")
 
 
 def verify_early_requests(directory, candidate):
@@ -515,17 +588,24 @@ def verify_early_requests(directory, candidate):
         raise ValueError("invalid candidate digest")
     series = directory / "series"
     origin = (series / "origin-requests.log").read_text()
-    labels = set()
-    for suffix in ("-ungated.json", "-accepted.json", "-timeline"):
-        labels.update(p.name.removesuffix(suffix) for p in series.glob("first[0-9]*-" + candidate + suffix))
+    labels = None
+    for suffix in ("-ungated.json", "-accepted.json", "-timeline", "-system", "-timer.stdout"):
+        found = {p.name.removesuffix(suffix) for p in series.glob("first[0-9]*-" + candidate + suffix)}
+        if labels is not None and labels != found:
+            raise ValueError("missing early request observations")
+        labels = found
     if len(labels) < 4 or labels != {f"first{i}-{candidate}" for i in range(1, len(labels) + 1)}:
         raise ValueError("missing early request samples")
+    observed = set(re.findall(r"GET /first-(first[0-9]+-" + re.escape(candidate) + r")(?=[? ])", origin))
+    if observed - labels:
+        raise ValueError("missing early request samples from origin log")
     previous = -1
     failures = []
     for i in range(1, len(labels) + 1):
         label = f"first{i}-{candidate}"
-        raw = json.loads((series / (label + "-ungated.json")).read_bytes())
-        sample = json.loads((series / (label + "-accepted.json")).read_bytes())
+        raw = json.loads((series / (label + "-ungated.json")).read_bytes(), object_pairs_hook=unique)
+        device_timer(label, (series / (label + "-timer.stdout")).read_text(), raw)
+        sample = json.loads((series / (label + "-accepted.json")).read_bytes(), object_pairs_hook=unique)
         if (sample["sample"] != label or sample["flavor"] != candidate or sample["apk"] != apk
                 or raw["sample"] != label or raw["apk"] != apk or raw["t"] <= previous
                 or any(sample.get(k) != v for k, v in raw.items())):
@@ -540,11 +620,17 @@ def verify_early_requests(directory, candidate):
             attempt = re.fullmatch(r"\?try=([1-9][0-9]*)", deliveries[0])
             detail = f"on attempt {attempt[1]}" if attempt else "without a valid attempt number"
             failures.append(f"{label} single origin request {detail}")
-        with (series / (label + "-timeline")).open() as trace:
-            try:
-                verify_early_packets(dict(raw, verified=sample["verified"]), trace)
-            except ValueError as error:
-                failures.append(f"{label} {error}")
+        trace = (series / (label + "-timeline")).read_text().splitlines()
+        try:
+            verify_capture_window(raw, trace)
+        except ValueError as error:
+            failures.append(f"{label} {error}")
+        try:
+            interface = verify_early_packets(dict(raw, verified=sample["verified"]), trace)
+            with (series / (label + "-system")).open() as system:
+                verify_early_network(raw, system, interface)
+        except ValueError as error:
+            failures.append(f"{label} {error}")
     if failures:
         raise ValueError(", ".join(failures))
     return len(labels)
