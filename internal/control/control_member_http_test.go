@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/base64"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -27,9 +28,17 @@ func membershipTLSPeersWithHandler(t *testing.T, f materialFixture, dropProofOn 
 	a, configs := materialAuthorities(t, f)
 	parent := t.TempDir()
 	ca := testTransportCA(t, parent)
-	addresses := make([]string, len(f.members))
-	for i := range addresses {
-		addresses[i] = testLoopbackAddress(t)
+	// Hold every address while configuring the other members. Closing a
+	// temporary listener here lets the kernel assign its port to another
+	// member before any channel has started.
+	listeners := make([]net.Listener, len(f.members))
+	for i := range listeners {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		listeners[i] = listener
 	}
 	peers := []reportTestPeer{}
 	for i, member := range f.members {
@@ -48,10 +57,20 @@ func membershipTLSPeersWithHandler(t *testing.T, f materialFixture, dropProofOn 
 		privatePeers := []PrivatePeer{}
 		for j, peer := range f.members {
 			if i != j {
-				privatePeers = append(privatePeers, PrivatePeer{Node: peer.NodeID, Addresses: []string{addresses[j]}})
+				privatePeers = append(privatePeers, PrivatePeer{Node: peer.NodeID, Addresses: []string{listeners[j].Addr().String()}})
 			}
 		}
-		channel, err := OpenPrivateChannel(PrivateChannelConfig{Schema: 3, Node: member.NodeID, Listen: []string{addresses[i]}, Peers: privatePeers}, configs[i])
+		reserved := listeners[i]
+		address := reserved.Addr().String()
+		listen := func(network, addr string) (net.Listener, error) {
+			if reserved != nil && network == "tcp" && addr == address {
+				first := reserved
+				reserved = nil
+				return first, nil
+			}
+			return net.Listen(network, addr)
+		}
+		channel, err := openPrivateChannel(PrivateChannelConfig{Schema: 3, Node: member.NodeID, Listen: []string{address}, Peers: privatePeers}, configs[i], listen, 5*time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}
