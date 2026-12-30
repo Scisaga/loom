@@ -637,7 +637,7 @@ class AndroidUpgradeTests(unittest.TestCase):
         links = [self.link(f"demo-run-{i}", result) for i, result in enumerate(results)]
         return self.link("demo-upgrades", dict(baselines=self.baselines, upgrades=links))
 
-    def test_only_the_signed_upgrade_can_wait_for_the_candidate(self):
+    def test_pending_android_costs_do_not_waive_upgrade_or_verification(self):
         plan = release.template("demo-commit", "android")
         ref = self.link("demo-report", {})
         for name, row in plan["review"].items():
@@ -660,14 +660,27 @@ class AndroidUpgradeTests(unittest.TestCase):
                 patch.object(release, "android_version", return_value=("demo-next", 88)), \
                 patch.object(release.subprocess, "run"):
             check(candidate=True)
-            with self.assertRaisesRegex(ValueError, "upgrade"):
-                check(apk=self.target)
+            with patch.dict(upgrade, issue="https://github.com/Scisaga/loom/issues/1"):
+                with self.assertRaisesRegex(ValueError, "upgrade"):
+                    check(apk=self.target)
             for case in ("startup", "early-request", "rules", next(iter(release.requirements()))):
                 row = plan["review"][case]
-                prior, row["outcome"] = row["outcome"], "pending"
+                row["outcome"] = "pending"
                 with self.assertRaisesRegex(ValueError, "unresolved"):
                     check(candidate=True)
-                row["outcome"] = prior
+                row["issue"] = "https://github.com/Scisaga/loom/issues/1"
+                check(candidate=True)
+                self.assertEqual(row["outcome"], "pending")
+                row["reason"] = ""
+                with self.assertRaisesRegex(ValueError, "unresolved"):
+                    check(candidate=True)
+                row["reason"] = "demo"
+            with patch.dict(plan["review"]["rules"], evidence=dict(path=ref["path"], sha256="0" * 64)):
+                with self.assertRaisesRegex(ValueError, "evidence changed"):
+                    check(candidate=True)
+            with patch.object(release.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "verify")):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    check(candidate=True)
             upgrade.update(outcome="passed", evidence=self.upgrades(self.results))
             check(apk=self.target)
             with self.assertRaisesRegex(ValueError, "unresolved"):
@@ -696,6 +709,11 @@ class AndroidUpgradeTests(unittest.TestCase):
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_packager_can_import_the_reviewed_verifier_in_isolated_mode(self):
+        plan = subprocess.check_output(
+            [sys.executable, "-I", "-B", release.__file__, "plan", "android"], cwd=release.ROOT)
+        self.assertEqual(json.loads(plan)["platform"], "android")
+
     def test_uncommitted_platform_and_review_inputs_block_signing(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(release, "ROOT", Path(tmp)):
             root = Path(tmp)

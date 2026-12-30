@@ -10,10 +10,15 @@ import re
 import subprocess
 import sys
 
+# package-android uses Python's isolated mode. Only add the directory
+# containing the reviewed verifier, never the caller's working directory.
+HERE = Path(__file__).resolve().parent
+if sys.flags.isolated:
+    sys.path.insert(0, str(HERE))
+
 from verify import device_timer, unique
 
 
-HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 EVIDENCE = ROOT / "deploy/evidence"
 SUITES = {
@@ -364,29 +369,32 @@ def check_upgrades(root, evidence, version, *, candidate, apk=None):
         raise ValueError("missing Android upgrade results")
 
 
-def check(review, commit, platform, root, *, candidate=False, apk=None):
-    if (review["commit"], review["platform"]) != (commit, platform):
-        raise ValueError("review does not cover this candidate")
-    if candidate and platform != "android":
-        raise ValueError("only Android requires a local candidate for signed upgrades")
+def check_review(review, root, *, candidate):
+    """Keep measurements separate from the ability to sign an Android upgrade."""
     rows = review["review"]
+    android = review["platform"] == "android"
     required = set(requirements())
     if missing := required.difference(rows):
         raise ValueError(f"missing review entries: {sorted(missing)}")
-    if platform == "android":
-        startup_apk = None
-        if rows["startup"]["outcome"] == "passed":
-            startup_apk = check_startup(root, commit, rows["startup"]["evidence"])
-        if rows["early-request"]["outcome"] == "passed":
-            early_apk = check_early(root, commit, rows["early-request"]["evidence"])
-            if startup_apk is not None and startup_apk != early_apk:
-                raise ValueError("startup and early requests must use the same APK")
+    if rows.keys() - required:
+        raise ValueError("unknown review entries")
+
+    if android:
+        # A claimed success must still reproduce from the original observations.
+        apks = {check(root, review["commit"], rows[name]["evidence"])
+                for name, check in (("startup", check_startup), ("early-request", check_early))
+                if rows[name]["outcome"] == "passed"}
+        if len(apks) > 1:
+            raise ValueError("startup and early requests must use the same APK")
+
     unresolved = []
     for name, row in rows.items():
         allowed = {"passed"} if name in SCENARIOS else {"retained", "reimplemented", "retired", "unaffected"}
-        if candidate and name == "upgrade":
-            # Only tests that need the actual signed bytes can wait until packaging.
-            allowed = {"pending"}
+        if android and name == "upgrade":
+            allowed = {"pending"} if candidate else {"passed"}
+        elif android and re.fullmatch(r"https://github\.com/Scisaga/loom/issues/[1-9][0-9]*", row.get("issue", "")):
+            # Tracked work stays pending. This never waives a required test or upgrade.
+            allowed.add("pending")
         if row["outcome"] not in allowed or not row["reason"].strip():
             unresolved.append(name)
     if unresolved:
@@ -395,6 +403,14 @@ def check(review, commit, platform, root, *, candidate=False, apk=None):
                          f"historical changes, {len(cases)} scenarios ({', '.join(cases)})")
     for row in rows.values():
         check_file(root, row["evidence"])
+
+
+def check(review, commit, platform, root, *, candidate=False, apk=None):
+    if (review["commit"], review["platform"]) != (commit, platform):
+        raise ValueError("review does not cover this candidate")
+    if candidate and platform != "android":
+        raise ValueError("only Android requires a local candidate for signed upgrades")
+    check_review(review, root, candidate=candidate)
     checks = review["checks"]
     if set(checks) != set(SUITES[platform]):
         raise ValueError("missing required client test reports")
@@ -415,7 +431,7 @@ def check(review, commit, platform, root, *, candidate=False, apk=None):
     if checks["native"]["sha256"] == checks["native-race"]["sha256"]:
         raise ValueError("native and race reports must be separate runs")
     if platform == "android":
-        check_upgrades(root, rows["upgrade"]["evidence"], android_version(), candidate=candidate, apk=apk)
+        check_upgrades(root, review["review"]["upgrade"]["evidence"], android_version(), candidate=candidate, apk=apk)
 
 
 def main():
