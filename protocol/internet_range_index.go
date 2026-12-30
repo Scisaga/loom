@@ -3,6 +3,8 @@ package protocol
 import (
 	"errors"
 	"fmt"
+	"hash/maphash"
+	"math/bits"
 	"net/netip"
 	"sort"
 	"strings"
@@ -28,11 +30,66 @@ type internetDomainEndpoint struct {
 	port uint16
 }
 
+// A domain key is already part of its immutable rule. Only store the
+// match once and keep one-based offsets in a sparse, pointer-free array.
+// The input size is known up front and no entry is ever removed.
+type internetDomainRules struct {
+	seed    maphash.Seed
+	matches []InternetRangeMatch
+	slots   []int
+}
+
+func newInternetDomainRules(count int) internetDomainRules {
+	if count == 0 {
+		return internetDomainRules{}
+	}
+	// Keep the load below two thirds. The sizing pass counts every
+	// possible key, so a miss always reaches an empty slot, even if the
+	// probe crosses the end of the array.
+	return internetDomainRules{
+		seed:    maphash.MakeSeed(),
+		matches: make([]InternetRangeMatch, 0, count),
+		slots:   make([]int, 1<<bits.Len(uint(count+count/2))),
+	}
+}
+
+func (d *internetDomainRules) find(host string) (int, InternetRangeMatch) {
+	if len(d.slots) == 0 {
+		return 0, InternetRangeMatch{}
+	}
+	mask := len(d.slots) - 1
+	for pos := int(maphash.String(d.seed, host)) & mask; ; pos = (pos + 1) & mask {
+		offset := d.slots[pos]
+		if offset == 0 {
+			return pos, InternetRangeMatch{}
+		}
+		match := d.matches[offset-1]
+		if strings.TrimPrefix(string(match.Rule), "+.") == host {
+			return pos, match
+		}
+	}
+}
+
+func (d *internetDomainRules) add(host string, entry InternetRangeMatch) error {
+	// Invalid input or a future change to rule classification must
+	// never overfill the fixed table or silently overwrite an owner.
+	if len(d.matches) == cap(d.matches) {
+		return errors.New("Internet domain index capacity exceeded")
+	}
+	pos, prior := d.find(host)
+	if prior.ServiceID != "" {
+		return &InternetRangeConflict{Rule: entry.Rule, OwnerServiceID: prior.ServiceID, RequestedServiceID: entry.ServiceID}
+	}
+	d.matches = append(d.matches, entry)
+	d.slots[pos] = len(d.matches)
+	return nil
+}
+
 type InternetRangeIndex struct {
 	emptyScopes     map[string]bool
 	domainEndpoints map[internetDomainEndpoint]InternetRangeMatch
-	domains         map[string]InternetRangeMatch
-	suffixes        map[string]InternetRangeMatch
+	domains         internetDomainRules
+	suffixes        internetDomainRules
 	ipEndpoints     map[netip.AddrPort]InternetRangeMatch
 	prefixes        map[netip.Prefix]InternetRangeMatch
 	ipv4Lengths     []int
@@ -47,8 +104,9 @@ func (index *InternetRangeIndex) ServiceRange(serviceID string) (empty, present 
 // NewInternetRangeIndex copies rule ownership into an immutable search index.
 // Callers may share it across concurrent connections or replace it as a unit.
 func NewInternetRangeIndex(manifests map[string]InternetRangeManifest) (*InternetRangeIndex, error) {
-	// Count shapes only for capacity. visitRules still validates the
-	// canonical values and rejects duplicate ownership before publication.
+	// Exact domains have neither a port nor a slash. Count their slots
+	// separately from suffixes. visitRules still validates every rule
+	// and rejects duplicate ownership before publication.
 	var domains, suffixes int
 	for _, manifest := range manifests {
 		for _, rule := range manifest.Rules {
@@ -62,8 +120,8 @@ func NewInternetRangeIndex(manifests map[string]InternetRangeManifest) (*Interne
 	index := &InternetRangeIndex{
 		emptyScopes:     make(map[string]bool),
 		domainEndpoints: make(map[internetDomainEndpoint]InternetRangeMatch),
-		domains:         make(map[string]InternetRangeMatch, domains),
-		suffixes:        make(map[string]InternetRangeMatch, suffixes),
+		domains:         newInternetDomainRules(domains),
+		suffixes:        newInternetDomainRules(suffixes),
 		ipEndpoints:     make(map[netip.AddrPort]InternetRangeMatch),
 		prefixes:        make(map[netip.Prefix]InternetRangeMatch),
 	}
@@ -91,11 +149,11 @@ func NewInternetRangeIndex(manifests map[string]InternetRangeManifest) (*Interne
 			case parsed.address.IsValid():
 				return addInternetRangeRule(index.ipEndpoints, netip.AddrPortFrom(parsed.address, parsed.port), entry)
 			case parsed.suffix:
-				return addInternetRangeRule(index.suffixes, parsed.host, entry)
+				return index.suffixes.add(parsed.host, entry)
 			case parsed.port != 0:
 				return addInternetRangeRule(index.domainEndpoints, internetDomainEndpoint{parsed.host, parsed.port}, entry)
 			default:
-				return addInternetRangeRule(index.domains, parsed.host, entry)
+				return index.domains.add(parsed.host, entry)
 			}
 		})
 		if err != nil {
@@ -152,11 +210,11 @@ func (index *InternetRangeIndex) matchDomain(host string, port uint16, eligible 
 	if entry := index.domainEndpoints[internetDomainEndpoint{host, port}]; permitsRangeMatch(entry, eligible) {
 		return entry, true
 	}
-	if entry := index.domains[host]; permitsRangeMatch(entry, eligible) {
+	if _, entry := index.domains.find(host); permitsRangeMatch(entry, eligible) {
 		return entry, true
 	}
 	for {
-		if entry := index.suffixes[host]; permitsRangeMatch(entry, eligible) {
+		if _, entry := index.suffixes.find(host); permitsRangeMatch(entry, eligible) {
 			return entry, true
 		}
 		_, rest, ok := strings.Cut(host, ".")

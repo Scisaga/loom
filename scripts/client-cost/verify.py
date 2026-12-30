@@ -13,6 +13,13 @@ from xml.etree import ElementTree
 # a test. A renamed, skipped or removed case must not silently turn green.
 GO = {
     "shared": {
+        "loom/protocol": (
+            "TestInternetRangeDomainIndexKeepsOwnersAndExactKeys",
+            "TestInternetRangeDomainIndexStorage",
+            "TestInternetRangeMatchSpecificityAndEligibility",
+            "TestInternetRangeRejectsDuplicateOwnershipAndMissingManifest",
+            "TestInternetRangeSelectionUsesEachDevicesOwnFallback",
+        ),
         "loom/cmd/loom": (
             "TestAndroidPackagingRequiresExactUpgradeTarget",
         ),
