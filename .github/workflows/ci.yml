@@ -46,9 +46,12 @@ jobs:
           sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" \
             TMPDIR=/ci go test -count=1 -json ./... | python3 scripts/client-cost/verify.py shared
 
-      - name: Record rule write and projection costs
+      - name: Record rule write, delivery and projection costs
+        shell: bash
         run: |
           go test ./internal/control -run '^$' -bench '^Benchmark(RangeWrite|CompileManualInternetRange)120K$' -count=2 -benchmem
+          go test ./internal/deviceclient -run '^$' -bench '^BenchmarkInternetRangeDownloadAndReadback$' -count=2 -benchmem | tee "$RUNNER_TEMP/range-delivery.log"
+          test "$(grep -Ec '^BenchmarkInternetRangeDownloadAndReadback(-[0-9]+)?[[:space:]].*ns/op.*B/op.*allocs/op' "$RUNNER_TEMP/range-delivery.log")" = 2
           go test ./internal/clientadapter -run '^$' -bench '^BenchmarkRuntimeRangeProjection$' -count=2 -benchmem
 
       - name: Vet

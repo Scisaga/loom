@@ -46,6 +46,7 @@ GO = {
             "TestFixedInternetReturnsFromRelayWithFreshEvidenceAndImmediateFailover",
         ),
         "loom/internal/control": (
+            "TestInternetRangeDeltaRequiresAnAuthenticatedBaseAndResult",
             "TestDeviceConfigurationWaitRechecksAuthorityAndKeepsAuthenticationProgress",
             "TestDeviceConfigurationWaitRejectsAmbiguousAndUnboundedRequests",
             "TestDeviceConfigurationWaitDoesNotAdvertiseOnAnImmediateRead",
