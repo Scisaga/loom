@@ -320,6 +320,46 @@ class EarlyRequestTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "single origin request on attempt 3.*first4-demo first request left the VPN"):
                 verify.verify_early_requests(root, "demo")
 
+    def test_single_lookup_can_stall_before_the_first_captured_packet(self):
+        # One lookup, one complete in-tunnel exchange, one HTTP delivery.
+        for delay in (4999, 5000):
+            with self.subTest(delay=delay), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                self.sample.update(dns=self.sample["start"] + delay, first=delay + 25, done=delay + 35)
+                self.write_series(root)
+                for path in (root / "series").glob("*-timeline"):
+                    lines = path.read_text().splitlines()
+                    for index in range(2, len(lines)):
+                        stamp, rest = lines[index].split(" ", 1)
+                        lines[index] = f"{int(stamp) + (delay - 5) * 1000} {rest}"
+                    path.write_text("\n".join(lines))
+                if delay < 5000:
+                    self.assertEqual(verify.verify_early_requests(root, "demo"), 4)
+                    continue
+                with self.assertRaises(ValueError) as rejected:
+                    verify.verify_early_requests(root, "demo")
+                self.assertEqual(str(rejected.exception), ", ".join(
+                    f"first{i}-demo DNS waited 5000 ms" for i in range(1, 5)))
+
+    def test_wrong_first_network_and_packet_failure_are_independent(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.write_series(root)
+            series = root / "series"
+            path = series / "first1-demo-system"
+            original = path.read_text()
+            # Resolver log lines can arrive out of timestamp order.
+            path.write_text(original.replace(".111", ".113") + original.replace(" 4 ", " 5 "))
+            trace = series / "first1-demo-timeline"
+            trace.write_text(trace.read_text().replace("tun0", "wlan0", 1))
+            with self.assertRaises(ValueError) as rejected:
+                verify.verify_early_requests(root, "demo")
+            message = str(rejected.exception)
+            self.assertIn("first request left the VPN", message)
+            self.assertIn("first system lookup selected another network", message)
+            self.assertIn("repeated system lookup", message)
+            self.assertNotIn("missing matching VPN link", message)
+
     def test_early_signing_replays_original_attempt_and_installed_package(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()

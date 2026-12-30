@@ -551,22 +551,26 @@ def verify_early_network(sample, system, interface):
     uid = sample.get("appUid")
     attempts = sample.get("attemptTimes")
     if (not isinstance(net, str) or not re.fullmatch(r"[1-9]\d*", net)
-            or type(uid) is not int or uid <= 0 or not isinstance(events, list)
-            or not isinstance(attempts, list) or len(attempts) != 1
+            or type(uid) is not int or uid <= 0 or not isinstance(events, list)):
+        raise ValueError("missing network observation")
+    failures = []
+    if (not isinstance(attempts, list) or len(attempts) != 1
             or type(attempts[0]) is not int
             or not sample["t"] + sample["start"] <= attempts[0] <= sample["t"] + sample["dns"]):
-        raise ValueError("missing network observation or repeated application attempt")
+        failures.append("missing or repeated application attempt")
     current = [event for event in events if isinstance(event, dict) and event.get("network") == net]
     times = [event.get("at") for event in current]
     if (any(type(at) is not int or at < sample["t"] for at in times) or times != sorted(times)
             or not current or current[0].get("kind") != "available"
             or any(event.get("kind") == "lost" and event["at"] <= sample["t"] + sample["done"] for event in current)
             or not any(event.get("kind") == "capabilities" and event.get("vpn") is True for event in current)
-            or not any(event.get("kind") == "link" and event.get("iface") == interface
+            or not any(event.get("kind") == "link" and isinstance(event.get("iface"), str)
+                       and re.fullmatch(r"tun[0-9]+", event["iface"])
+                       and (interface is None or event["iface"] == interface)
                        and isinstance(event.get("dns"), list) and event["dns"]
                        and all(isinstance(ip, str) and ip.strip() for ip in event["dns"])
                        and type(event.get("routes")) is int and event["routes"] > 0 for event in current)):
-        raise ValueError("missing matching VPN link properties")
+        failures.append("missing matching VPN link properties")
 
     # GetAddrInfoHandler prints app network, mark, DNS network, mark, UID, flags.
     # Include the sub-millisecond interval hidden by elapsedRealtime() truncation.
@@ -576,10 +580,19 @@ def verify_early_network(sample, system, interface):
     for line in system:
         call = re.match(r"^\s*(\d+)\.(\d{6})\s+.*GetAddrInfoHandler::run: "
                         r"\{\d+ \d+ (\d+) \d+ (\d+) \d+\}", line)
-        if call and int(call[4]) == uid and start <= int(call[1]) * 1_000_000 + int(call[2]) < end:
-            lookups.append(call[3])
-    if lookups != [net]:
-        raise ValueError("missing, repeated or off-VPN system lookup")
+        if not call or int(call[4]) != uid:
+            continue
+        stamp = int(call[1]) * 1_000_000 + int(call[2])
+        if start <= stamp < end:
+            lookups.append((stamp, call[3]))
+    if not lookups:
+        failures.append("missing system lookup")
+    elif min(lookups, key=lambda lookup: lookup[0])[1] != net:
+        failures.append("first system lookup selected another network")
+    if len(lookups) > 1:
+        failures.append(f"repeated system lookup ({len(lookups)})")
+    if failures:
+        raise ValueError(", ".join(failures))
 
 
 def verify_early_requests(directory, candidate):
@@ -628,8 +641,18 @@ def verify_early_requests(directory, candidate):
             verify_capture_window(raw, trace)
         except ValueError as error:
             failures.append(f"{label} {error}")
+        # A stalled first lookup can eventually produce a single, perfectly
+        # paired exchange on the TUN. Keep that delay and all independent
+        # observations even when one of the other checks already failed.
+        dns_ms = raw["dns"] - raw["start"]
+        if dns_ms >= 5_000:
+            failures.append(f"{label} DNS waited {dns_ms} ms")
+        interface = None
         try:
             interface = verify_early_packets(dict(raw, verified=sample["verified"]), trace)
+        except ValueError as error:
+            failures.append(f"{label} {error}")
+        try:
             with (series / (label + "-system")).open() as system:
                 verify_early_network(raw, system, interface)
         except ValueError as error:
